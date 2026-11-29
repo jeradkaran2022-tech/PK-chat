@@ -44,21 +44,26 @@ jobs:
         run: npx cap sync android
 
       - name: Optional Firebase google-services.json from GitHub Secret
-        if: ${{ secrets.GOOGLE_SERVICES_JSON_B64 != '' }}
         env:
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
-        run: echo "$GOOGLE_SERVICES_JSON_B64" | base64 -d > android/app/google-services.json
+        run: |
+          if [ -n "${GOOGLE_SERVICES_JSON_B64:-}" ]; then
+            mkdir -p android/app
+            printf '%s' "$GOOGLE_SERVICES_JSON_B64" | base64 -d > android/app/google-services.json
+            echo "Decoded android/app/google-services.json from secret."
+          else
+            echo "GOOGLE_SERVICES_JSON_B64 secret not set; skipping native google-services.json."
+          fi
 
-      - name: Build Debug & Release APKs
+      - name: Build Debug APK (com.pkset.app)
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug assembleRelease
+          ./gradlew assembleDebug
 
-      - name: Upload PK Chat APKs
+      - name: Upload PK Chat Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: pk-chat-android-apks
-          path: |
-            android/app/build/outputs/apk/debug/*.apk
-            android/app/build/outputs/apk/release/*.apk
+          name: pk-chat-debug-apk
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
