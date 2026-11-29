@@ -9,9 +9,17 @@ export interface RingtoneConfig {
  * - Rhythmic phrasing inspired by the shared marimba reference style,
  *   composed as a distinct sequence for PK Chat.
  */
+const ENGINE_BASE_URL =
+  ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+const PRIMARY_RINGTONE_URL = `${ENGINE_BASE_URL}sounds/pk_full_ringtone.mp3`;
+const FALLBACK_RINGTONE_URL = `${ENGINE_BASE_URL}assets/aistudio/WhatsApp_Audio_2026-11-29_at_10.52.08_PM_2d9392f8.mpeg`;
+
 export class PKChatSignatureAudioEngine {
   private audioCtx: AudioContext | null = null;
   private ringIntervalId: ReturnType<typeof setInterval> | null = null;
+  private ringAudioEl: HTMLAudioElement | null = null;
+  private notifyAudioEl: HTMLAudioElement | null = null;
+  private notifyStopTimer: ReturnType<typeof setTimeout> | null = null;
   private isPlayingRingtone = false;
 
   private readonly config: RingtoneConfig = {
@@ -128,10 +136,51 @@ export class PKChatSignatureAudioEngine {
 
   /**
    * Starts looping the incoming call ringtone until stopIncomingRingtone() is called.
+   * Uses the sole PK Chat default ringtone file (pk_full_ringtone.mp3) in browsers.
    */
   public startIncomingRingtone(): void {
     this.stopIncomingRingtone();
     this.isPlayingRingtone = true;
+
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      const startFile = (useFallback: boolean) => {
+        try {
+          const audio = new Audio(useFallback ? FALLBACK_RINGTONE_URL : PRIMARY_RINGTONE_URL);
+          audio.preload = 'auto';
+          audio.loop = true;
+          audio.playbackRate = 1.0;
+          audio.defaultPlaybackRate = 1.0;
+          audio.volume = 1.0;
+          audio.addEventListener('ended', () => {
+            if (this.ringAudioEl === audio && this.isPlayingRingtone) {
+              try {
+                audio.currentTime = 0;
+                void audio.play().catch(() => {});
+              } catch {
+                // ignore
+              }
+            }
+          });
+          if (!useFallback) {
+            audio.addEventListener(
+              'error',
+              () => {
+                if (this.ringAudioEl === audio && this.isPlayingRingtone) {
+                  startFile(true);
+                }
+              },
+              { once: true }
+            );
+          }
+          this.ringAudioEl = audio;
+          void audio.play().catch(() => {});
+        } catch {
+          if (!useFallback) startFile(true);
+        }
+      };
+      startFile(false);
+      return;
+    }
 
     this.playRingtonePhraseOnce();
 
@@ -153,6 +202,31 @@ export class PKChatSignatureAudioEngine {
   public stopIncomingRingtone(): void {
     this.isPlayingRingtone = false;
 
+    if (this.ringAudioEl) {
+      try {
+        this.ringAudioEl.pause();
+        this.ringAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.ringAudioEl = null;
+    }
+
+    if (this.notifyStopTimer !== null) {
+      clearTimeout(this.notifyStopTimer);
+      this.notifyStopTimer = null;
+    }
+
+    if (this.notifyAudioEl) {
+      try {
+        this.notifyAudioEl.pause();
+        this.notifyAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.notifyAudioEl = null;
+    }
+
     if (this.ringIntervalId !== null) {
       if (typeof window !== 'undefined' && typeof window.clearInterval === 'function') {
         window.clearInterval(this.ringIntervalId as unknown as number);
@@ -164,9 +238,47 @@ export class PKChatSignatureAudioEngine {
   }
 
   /**
-   * Plays a short, clear marimba notification chime for incoming messages.
+   * Plays a notification alert using the sole PK Chat default ringtone file in browsers.
    */
   public playNotificationTone(): void {
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      if (this.notifyStopTimer !== null) {
+        clearTimeout(this.notifyStopTimer);
+        this.notifyStopTimer = null;
+      }
+      if (this.notifyAudioEl) {
+        try {
+          this.notifyAudioEl.pause();
+          this.notifyAudioEl.currentTime = 0;
+        } catch {
+          // ignore
+        }
+        this.notifyAudioEl = null;
+      }
+      try {
+        const audio = new Audio(PRIMARY_RINGTONE_URL);
+        audio.preload = 'auto';
+        audio.loop = false;
+        audio.volume = 0.85;
+        this.notifyAudioEl = audio;
+        void audio.play().catch(() => {});
+        this.notifyStopTimer = setTimeout(() => {
+          if (this.notifyAudioEl === audio) {
+            try {
+              audio.pause();
+              audio.currentTime = 0;
+            } catch {
+              // ignore
+            }
+            this.notifyAudioEl = null;
+          }
+        }, 4500);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
     const gain = this.config.masterGain * 0.85;
     this.triggerMarimbaNote(783.99, 0.0, 0.14, gain * 0.9);
     this.triggerMarimbaNote(1046.5, 0.13, 0.22, gain);

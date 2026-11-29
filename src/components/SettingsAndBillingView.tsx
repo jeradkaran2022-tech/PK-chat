@@ -83,9 +83,9 @@ import {
   getSelectedNotificationTonePreset,
   getSelectedRingtonePreset,
   isMasterSoundEnabled,
-  pkSignatureAudio,
   playNotificationTone,
   playRingtonePreview,
+  resetToPrimaryDefaultRingtone,
   setCustomAudioTrack,
   setMasterSoundEnabled,
   setSelectedNotificationTonePreset,
@@ -1714,6 +1714,76 @@ export function SettingsAndBillingView() {
                 </div>
               )}
 
+              {/* Sole App-Wide Default Ringtone Card (pk_full_ringtone.mp3) */}
+              <div className="p-3.5 rounded-2xl bg-[#e3f3ff]/90 dark:bg-slate-900/80 border border-[#38bdf8]/75 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-xs font-bold text-[#0369a1] dark:text-[#38bdf8]">
+                      Sole App-Wide Default Ringtone · pk_full_ringtone.mp3
+                    </p>
+                    {directCallPreset === 'pk_signature_call' &&
+                      groupCallPreset === 'pk_group_call' &&
+                      directMsgPreset === 'pk_direct_chime' &&
+                      groupMsgPreset === 'pk_group_chime' && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold">
+                          Sole Default Active
+                        </span>
+                      )}
+                  </div>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                    Active out of the box for all incoming calls, outgoing ringing, group calls, and notification alerts. You can manually pick another tone below anytime.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    id="preview-full-default-ringtone-btn"
+                    onClick={() => {
+                      if (audioPreviewActive === 'direct_call') {
+                        isLocalPreviewActiveRef.current = false;
+                        stopRingingLoop();
+                        setAudioPreviewActive(null);
+                        return;
+                      }
+                      const started = playRingtonePreview('pk_signature_call', 'direct_call');
+                      isLocalPreviewActiveRef.current = started;
+                      setAudioPreviewActive(started ? 'direct_call' : null);
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition-colors ${
+                      audioPreviewActive === 'direct_call'
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'bg-[#0284c7] hover:bg-[#0369a1] text-white'
+                    }`}
+                  >
+                    {audioPreviewActive === 'direct_call'
+                      ? 'Stop Preview'
+                      : 'Preview Full Ringtone'}
+                  </button>
+                  {(directCallPreset !== 'pk_signature_call' ||
+                    groupCallPreset !== 'pk_group_call' ||
+                    directMsgPreset !== 'pk_direct_chime' ||
+                    groupMsgPreset !== 'pk_group_chime') && (
+                    <button
+                      type="button"
+                      id="restore-full-default-ringtone-btn"
+                      onClick={() => {
+                        resetToPrimaryDefaultRingtone();
+                        setDirectCallPreset('pk_signature_call');
+                        setGroupCallPreset('pk_group_call');
+                        setDirectMsgPreset('pk_direct_chime');
+                        setGroupMsgPreset('pk_group_chime');
+                        const started = playRingtonePreview('pk_signature_call', 'direct_call');
+                        isLocalPreviewActiveRef.current = started;
+                        setAudioPreviewActive(started ? 'direct_call' : null);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-[#eef8ff] hover:bg-[#cdeaff] border border-[#0284c7] text-[#0369a1] text-[11px] font-bold transition-colors"
+                    >
+                      Switch Back to Default
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="grid md:grid-cols-2 gap-4">
                 {(
                   [
@@ -1918,46 +1988,6 @@ export function SettingsAndBillingView() {
                     </div>
                   );
                 })}
-              </div>
-
-              <div className="mt-3 p-3 rounded-xl bg-[#dff1ff]/75 dark:bg-slate-900/80 border border-[#7dd3fc]/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="text-[11px] font-bold text-[#0369a1] dark:text-[#38bdf8]">
-                    PK Chat Signature Instrumental Marimba Engine (2-Phrase Motif)
-                  </p>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    Pure warm marimba ringtone cadence (2100ms loop) and crisp message chime.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopRingingLoop();
-                      pkSignatureAudio.startIncomingRingtone();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-semibold transition-colors"
-                  >
-                    Preview Marimba Ring
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      stopRingingLoop();
-                      pkSignatureAudio.playNotificationTone();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-[#e3f3ff] hover:bg-[#cdeaff] text-[#0369a1] border border-[#7dd3fc]/80 text-[11px] font-semibold transition-colors"
-                  >
-                    Marimba Chime
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => stopRingingLoop()}
-                    className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold transition-colors"
-                  >
-                    Stop
-                  </button>
-                </div>
               </div>
             </div>
 

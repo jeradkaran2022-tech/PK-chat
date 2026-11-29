@@ -116,8 +116,43 @@ export class PKChatSoundEngine {
     return anyPlayed;
   }
 
+  private ringAudioEl: HTMLAudioElement | null = null;
+  private notifyAudioEl: HTMLAudioElement | null = null;
+  private notifyStopTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private getPrimaryRingtoneUrl(): string {
+    const base =
+      ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+    return `${base}sounds/pk_full_ringtone.mp3`;
+  }
+
   public startIncomingRingtone(): boolean {
     this.stopIncomingRingtone();
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      try {
+        const audio = new Audio(this.getPrimaryRingtoneUrl());
+        audio.preload = 'auto';
+        audio.loop = true;
+        audio.playbackRate = 1.0;
+        audio.defaultPlaybackRate = 1.0;
+        audio.volume = 1.0;
+        audio.addEventListener('ended', () => {
+          if (this.ringAudioEl === audio) {
+            try {
+              audio.currentTime = 0;
+              void audio.play().catch(() => {});
+            } catch {
+              // ignore
+            }
+          }
+        });
+        this.ringAudioEl = audio;
+        void audio.play().catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
+    }
     this.playRingCycle();
     const setTimer =
       typeof window !== 'undefined' && typeof window.setInterval === 'function'
@@ -130,6 +165,28 @@ export class PKChatSoundEngine {
   }
 
   public stopIncomingRingtone(): void {
+    if (this.ringAudioEl) {
+      try {
+        this.ringAudioEl.pause();
+        this.ringAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.ringAudioEl = null;
+    }
+    if (this.notifyStopTimer !== null) {
+      clearTimeout(this.notifyStopTimer);
+      this.notifyStopTimer = null;
+    }
+    if (this.notifyAudioEl) {
+      try {
+        this.notifyAudioEl.pause();
+        this.notifyAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.notifyAudioEl = null;
+    }
     if (this.loopId !== null) {
       clearInterval(this.loopId);
       this.loopId = null;
@@ -137,6 +194,39 @@ export class PKChatSoundEngine {
   }
 
   public playNotificationTone(): boolean {
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      try {
+        if (this.notifyStopTimer !== null) {
+          clearTimeout(this.notifyStopTimer);
+          this.notifyStopTimer = null;
+        }
+        if (this.notifyAudioEl) {
+          this.notifyAudioEl.pause();
+          this.notifyAudioEl.currentTime = 0;
+          this.notifyAudioEl = null;
+        }
+        const audio = new Audio(this.getPrimaryRingtoneUrl());
+        audio.preload = 'auto';
+        audio.loop = false;
+        audio.volume = 0.85;
+        this.notifyAudioEl = audio;
+        void audio.play().catch(() => {});
+        this.notifyStopTimer = setTimeout(() => {
+          if (this.notifyAudioEl === audio) {
+            try {
+              audio.pause();
+              audio.currentTime = 0;
+            } catch {
+              // ignore
+            }
+            this.notifyAudioEl = null;
+          }
+        }, 4500);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const first = this.playNote(659.25, 0, 0.14, 0.2);
     const second = this.playNote(1046.5, 0.12, 0.22, 0.2);
     return first || second;

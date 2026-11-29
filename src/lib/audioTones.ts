@@ -15,6 +15,12 @@ import {
   type RingtoneConfig,
 } from './pkSignatureAudioEngine';
 
+const AUDIO_BASE_URL =
+  ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+
+export const PK_FULL_RINGTONE_URL = `${AUDIO_BASE_URL}sounds/pk_full_ringtone.mp3`;
+export const PK_PROVIDED_RINGTONE_FALLBACK_URL = `${AUDIO_BASE_URL}assets/aistudio/WhatsApp_Audio_2026-11-29_at_10.52.08_PM_2d9392f8.mpeg`;
+
 export {
   PK_APP_EXPERIENCE,
   PKChatSignatureAudioEngine,
@@ -72,7 +78,7 @@ export const DIRECT_CALL_PRESETS: AudioToneOption<RingtonePresetId>[] = [
   {
     id: 'pk_signature_call',
     label: 'PK Chat Default (Signature)',
-    subtitle: 'Original soft marimba, gentle crystal bell & warm ambient notes',
+    subtitle: 'Primary app-wide PK Chat full ringtone (pk_full_ringtone.mp3) for voice & video calls',
   },
   {
     id: 'harbor_chimes',
@@ -100,7 +106,7 @@ export const GROUP_CALL_PRESETS: AudioToneOption<RingtonePresetId>[] = [
   {
     id: 'pk_group_call',
     label: 'PK Chat Default (Signature)',
-    subtitle: 'Uplifting group marimba cascade with soft ambient bell harmony',
+    subtitle: 'Primary app-wide PK Chat full ringtone (pk_full_ringtone.mp3) for group calls',
   },
   {
     id: 'harbor_chimes',
@@ -128,17 +134,17 @@ export const DIRECT_MESSAGE_PRESETS: AudioToneOption<NotificationTonePresetId>[]
   {
     id: 'pk_direct_chime',
     label: 'PK Chat Default (Signature)',
-    subtitle: 'Exclusive 1.3s pleasant soft marimba & bell notification chime',
+    subtitle: 'Primary app-wide PK Chat default ringtone alert (pk_full_ringtone.mp3)',
   },
   {
     id: 'dewdrop_pluck',
     label: 'Morning Marimba',
-    subtitle: 'Soft two-step marimba & ambient sparkle',
+    subtitle: 'Optional soft two-step marimba & ambient sparkle',
   },
   {
     id: 'warm_bell',
     label: 'Warm Bell Glow',
-    subtitle: 'Gentle soft resolving bell chime',
+    subtitle: 'Optional gentle soft resolving bell chime',
   },
   {
     id: 'silent',
@@ -156,7 +162,7 @@ export const GROUP_MESSAGE_PRESETS: AudioToneOption<NotificationTonePresetId>[] 
   {
     id: 'pk_group_chime',
     label: 'PK Chat Default (Signature)',
-    subtitle: 'Distinct ascending three-note PK Chat group marimba chime',
+    subtitle: 'Primary app-wide PK Chat default ringtone alert (pk_full_ringtone.mp3) for groups',
   },
   {
     id: 'dewdrop_pluck',
@@ -191,25 +197,35 @@ const GROUP_RINGTONE_STORAGE_KEY = 'pk_group_ringtone_preset';
 const NOTIFICATION_STORAGE_KEY = 'pk_notification_tone_preset';
 const GROUP_NOTIFICATION_STORAGE_KEY = 'pk_group_notification_tone_preset';
 const CUSTOM_AUDIO_PREFIX = 'pk_custom_audio_';
+const SOLE_DEFAULT_MIGRATION_KEY = 'pk_ringtone_sole_default_v1';
 
 export const AUDIO_SETTINGS_CHANGED_EVENT = 'pkchat-audio-settings-changed';
 export const RINGTONE_STATE_EVENT = 'pkchat-ringtone-state';
 export const MAX_CUSTOM_AUDIO_BYTES = 2_500_000;
 export const DEFAULT_RING_TIMEOUT_MS = 45_000;
+export const FULL_TRACK_RING_TIMEOUT_MS = 125_000;
 
 let sharedAudioCtx: AudioContext | null = null;
 let sharedCompressor: DynamicsCompressorNode | null = null;
 let sharedMasterGain: GainNode | null = null;
 let gestureUnlockInstalled = false;
+let soleDefaultMigrated = false;
 
 let activeRingInterval: ReturnType<typeof setInterval> | null = null;
 let ringingActive = false;
 let activeCustomAudioEl: HTMLAudioElement | null = null;
+let activeDefaultRingtoneEl: HTMLAudioElement | null = null;
+let preloadedDefaultRingtoneEl: HTMLAudioElement | null = null;
+let activeNotificationAudioEl: HTMLAudioElement | null = null;
+let activeNotificationStopTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingRingtoneAutoplayRetry: (() => void) | null = null;
+let pendingRingbackAutoplayRetry: (() => void) | null = null;
 let activeScheduledNodes: Array<{ stop?: (when?: number) => void; disconnect: () => void }> = [];
 
 let activeRingbackInterval: ReturnType<typeof setInterval> | null = null;
 let ringbackActive = false;
 let ringbackSpeakerOn = false;
+let activeRingbackAudioEl: HTMLAudioElement | null = null;
 let ringbackNodes: Array<{ stop?: (when?: number) => void; disconnect: () => void }> = [];
 let ringbackMasterGain: GainNode | null = null;
 
@@ -325,9 +341,28 @@ function normalizeNotificationId(
   return fallback;
 }
 
+function ensureSoleDefaultRingtoneMigration(): void {
+  if (soleDefaultMigrated || typeof window === 'undefined') return;
+  soleDefaultMigrated = true;
+  try {
+    if (!window.localStorage) return;
+    if (window.localStorage.getItem(SOLE_DEFAULT_MIGRATION_KEY) === 'applied') return;
+    // One-time upgrade so every device starts with pk_full_ringtone.mp3 as the sole default;
+    // users can still manually pick any other tone in Settings afterward.
+    window.localStorage.setItem(RINGTONE_STORAGE_KEY, 'pk_signature_call');
+    window.localStorage.setItem(GROUP_RINGTONE_STORAGE_KEY, 'pk_group_call');
+    window.localStorage.setItem(NOTIFICATION_STORAGE_KEY, 'pk_direct_chime');
+    window.localStorage.setItem(GROUP_NOTIFICATION_STORAGE_KEY, 'pk_group_chime');
+    window.localStorage.setItem(SOLE_DEFAULT_MIGRATION_KEY, 'applied');
+  } catch {
+    // ignore storage access issues
+  }
+}
+
 export function getSelectedRingtonePreset(
   channel: 'direct_call' | 'group_call' = 'direct_call'
 ): RingtonePresetId {
+  ensureSoleDefaultRingtoneMigration();
   if (channel === 'group_call') {
     return normalizeRingtoneId(safeGetStorage(GROUP_RINGTONE_STORAGE_KEY), 'pk_group_call');
   }
@@ -338,6 +373,7 @@ export function setSelectedRingtonePreset(
   preset: RingtonePresetId,
   channel: 'direct_call' | 'group_call' = 'direct_call'
 ): RingtonePresetId {
+  ensureSoleDefaultRingtoneMigration();
   const normalized = normalizeRingtoneId(
     preset,
     channel === 'group_call' ? 'pk_group_call' : 'pk_signature_call'
@@ -352,6 +388,7 @@ export function setSelectedRingtonePreset(
 export function getSelectedNotificationTonePreset(
   channel: 'direct_message' | 'group_message' = 'direct_message'
 ): NotificationTonePresetId {
+  ensureSoleDefaultRingtoneMigration();
   if (channel === 'group_message') {
     return normalizeNotificationId(
       safeGetStorage(GROUP_NOTIFICATION_STORAGE_KEY),
@@ -368,6 +405,7 @@ export function setSelectedNotificationTonePreset(
   preset: NotificationTonePresetId,
   channel: 'direct_message' | 'group_message' = 'direct_message'
 ): NotificationTonePresetId {
+  ensureSoleDefaultRingtoneMigration();
   const normalized = normalizeNotificationId(
     preset,
     channel === 'group_message' ? 'pk_group_chime' : 'pk_direct_chime'
@@ -440,6 +478,13 @@ export function clearCustomAudioTrack(channel: AudioChannelId): void {
   }
 }
 
+export function resetToPrimaryDefaultRingtone(): void {
+  setSelectedRingtonePreset('pk_signature_call', 'direct_call');
+  setSelectedRingtonePreset('pk_group_call', 'group_call');
+  setSelectedNotificationTonePreset('pk_direct_chime', 'direct_message');
+  setSelectedNotificationTonePreset('pk_group_chime', 'group_message');
+}
+
 export function getRingtoneLabel(
   preset?: RingtonePresetId,
   channel: 'direct_call' | 'group_call' = 'direct_call'
@@ -470,6 +515,19 @@ export function isRingingActive(): boolean {
   return ringingActive;
 }
 
+function preloadPrimaryDefaultRingtone(): void {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined' || preloadedDefaultRingtoneEl) {
+    return;
+  }
+  try {
+    const audio = new Audio(PK_FULL_RINGTONE_URL);
+    audio.preload = 'auto';
+    preloadedDefaultRingtoneEl = audio;
+  } catch {
+    // ignore in restricted environments
+  }
+}
+
 function installAudioGestureUnlock(): void {
   if (
     gestureUnlockInstalled ||
@@ -480,8 +538,19 @@ function installAudioGestureUnlock(): void {
   }
   gestureUnlockInstalled = true;
   const unlock = () => {
+    preloadPrimaryDefaultRingtone();
     if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
       void sharedAudioCtx.resume().catch(() => {});
+    }
+    if (pendingRingtoneAutoplayRetry) {
+      const retry = pendingRingtoneAutoplayRetry;
+      pendingRingtoneAutoplayRetry = null;
+      retry();
+    }
+    if (pendingRingbackAutoplayRetry) {
+      const retry = pendingRingbackAutoplayRetry;
+      pendingRingbackAutoplayRetry = null;
+      retry();
     }
   };
   window.addEventListener('pointerdown', unlock, { passive: true });
@@ -785,6 +854,186 @@ function stopCustomAudioElement(): void {
   }
 }
 
+function stopPrimaryDefaultRingtoneElement(): void {
+  pendingRingtoneAutoplayRetry = null;
+  if (activeDefaultRingtoneEl) {
+    try {
+      activeDefaultRingtoneEl.pause();
+      activeDefaultRingtoneEl.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeDefaultRingtoneEl = null;
+  }
+}
+
+function stopNotificationAudioElement(): void {
+  if (activeNotificationStopTimer !== null) {
+    clearTimeout(activeNotificationStopTimer);
+    activeNotificationStopTimer = null;
+  }
+  if (activeNotificationAudioEl) {
+    try {
+      activeNotificationAudioEl.pause();
+      activeNotificationAudioEl.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeNotificationAudioEl = null;
+  }
+}
+
+function isPrimaryDefaultRingtonePreset(preset: RingtonePresetId): boolean {
+  return (
+    preset === 'pk_signature_call' ||
+    preset === 'pk_group_call' ||
+    preset === 'pk_signature_ring_v2' ||
+    preset === 'ringtone_038'
+  );
+}
+
+function isPrimaryDefaultNotificationPreset(preset: NotificationTonePresetId): boolean {
+  return (
+    preset === 'pk_direct_chime' ||
+    preset === 'pk_group_chime' ||
+    preset === 'pk_signature_notify_v2' ||
+    preset === 'notification_051'
+  );
+}
+
+function createProvidedRingtoneAudio(volume: number, loop: boolean, useFallbackSource = false): HTMLAudioElement {
+  const sourceUrl = useFallbackSource ? PK_PROVIDED_RINGTONE_FALLBACK_URL : PK_FULL_RINGTONE_URL;
+  // Always instantiate a clean native HTMLAudioElement (HTTP-cached after preload)
+  // so the music plays naturally from start to finish with zero cadence chopping or pulsing.
+  const audio = new Audio(sourceUrl);
+  audio.preload = 'auto';
+  audio.loop = loop;
+  audio.playbackRate = 1.0;
+  audio.defaultPlaybackRate = 1.0;
+  audio.currentTime = 0;
+  audio.volume = Math.max(0.05, Math.min(1, volume));
+  return audio;
+}
+
+function playPrimaryDefaultRingtoneFile(options: {
+  loop?: boolean;
+  volume?: number;
+} = {}): boolean {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
+  installAudioGestureUnlock();
+  const loop = Boolean(options.loop);
+  const volume = options.volume ?? PK_APP_EXPERIENCE.audio.ringtoneVolume;
+
+  const attemptStart = (useFallbackSource: boolean): boolean => {
+    try {
+      stopPrimaryDefaultRingtoneElement();
+      const audio = createProvidedRingtoneAudio(volume, loop, useFallbackSource);
+      if (loop) {
+        // Safeguard for mobile WebViews: if native loop fires 'ended' at the track's natural end,
+        // seamlessly restart from 0:00 and continue full-length natural playback.
+        audio.addEventListener('ended', () => {
+          if (activeDefaultRingtoneEl === audio && ringingActive) {
+            try {
+              audio.currentTime = 0;
+              void audio.play().catch(() => {});
+            } catch {
+              // ignore
+            }
+          }
+        });
+      }
+      if (!useFallbackSource) {
+        audio.addEventListener(
+          'error',
+          () => {
+            if (activeDefaultRingtoneEl === audio && (ringingActive || !loop)) {
+              attemptStart(true);
+            }
+          },
+          { once: true }
+        );
+      }
+      activeDefaultRingtoneEl = audio;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        void playPromise.catch((err: unknown) => {
+          if (activeDefaultRingtoneEl !== audio) return;
+          const errName = (err as { name?: string } | null)?.name;
+          if (!useFallbackSource && errName !== 'NotAllowedError') {
+            attemptStart(true);
+            return;
+          }
+          // Autoplay blocked prior to first gesture: never play a synthesized tone —
+          // resume pk_full_ringtone.mp3 immediately on the next user interaction.
+          if (ringingActive) {
+            pendingRingtoneAutoplayRetry = () => {
+              if (ringingActive && activeDefaultRingtoneEl === audio) {
+                void audio.play().catch(() => {});
+              }
+            };
+          }
+        });
+      }
+      return true;
+    } catch {
+      return !useFallbackSource ? attemptStart(true) : false;
+    }
+  };
+
+  return attemptStart(false);
+}
+
+function playPrimaryDefaultNotificationFile(options: {
+  volume?: number;
+  maxDurationMs?: number;
+} = {}): boolean {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return false;
+  installAudioGestureUnlock();
+  const volume = options.volume ?? PK_APP_EXPERIENCE.audio.notificationVolume;
+  const maxDurationMs = options.maxDurationMs ?? 4500;
+
+  const attemptStart = (useFallbackSource: boolean): boolean => {
+    try {
+      stopNotificationAudioElement();
+      const audio = createProvidedRingtoneAudio(volume, false, useFallbackSource);
+      if (!useFallbackSource) {
+        audio.addEventListener(
+          'error',
+          () => {
+            if (activeNotificationAudioEl === audio) {
+              attemptStart(true);
+            }
+          },
+          { once: true }
+        );
+      }
+      activeNotificationAudioEl = audio;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        void playPromise.catch((err: unknown) => {
+          if (activeNotificationAudioEl !== audio) return;
+          const errName = (err as { name?: string } | null)?.name;
+          if (!useFallbackSource && errName !== 'NotAllowedError') {
+            attemptStart(true);
+          }
+        });
+      }
+      if (maxDurationMs > 0) {
+        activeNotificationStopTimer = setTimeout(() => {
+          if (activeNotificationAudioEl === audio) {
+            stopNotificationAudioElement();
+          }
+        }, maxDurationMs);
+      }
+      return true;
+    } catch {
+      return !useFallbackSource ? attemptStart(true) : false;
+    }
+  };
+
+  return attemptStart(false);
+}
+
 const RINGTONE_LOOP_INTERVAL_MS = 2900;
 
 function playRingtoneCycle(
@@ -888,6 +1137,22 @@ export function playRingtonePreview(
     return started;
   }
 
+  if (isPrimaryDefaultRingtonePreset(effective)) {
+    // Sole default ringtone: strictly play pk_full_ringtone.mp3 with zero synthesized fallback
+    const started = playPrimaryDefaultRingtoneFile({
+      loop: shouldLoop,
+      volume: PK_APP_EXPERIENCE.audio.ringtoneVolume,
+    });
+    if (started) {
+      ringingActive = shouldLoop;
+      if (shouldLoop) {
+        emitRingtoneState(true);
+      }
+      return true;
+    }
+    return false;
+  }
+
   const graph = getAudioGraph();
   if (!graph) return false;
 
@@ -913,7 +1178,8 @@ export function startRingingLoop(
   channel: 'direct_call' | 'group_call' = 'direct_call',
   options?: { isZoomClassCall?: boolean; isSosOverride?: boolean }
 ): void {
-  // Always stop any prior ringtone immediately so ringtones never overlap
+  // Always stop any prior incoming/outgoing call audio immediately so music never overlaps
+  stopOutgoingRingbackLoop();
   stopRingingLoop();
 
   if (
@@ -928,6 +1194,19 @@ export function startRingingLoop(
   const effective = preset ?? getSelectedRingtonePreset(channel);
   if (effective === 'silent' || typeof window === 'undefined') return;
 
+  const startWebAudioLoop = (targetPreset: RingtonePresetId) => {
+    ringingActive = true;
+    if (!playRingtoneCycle(targetPreset, channel, true)) {
+      ringingActive = false;
+      return;
+    }
+    emitRingtoneState(true);
+    activeRingInterval = setInterval(() => {
+      if (!ringingActive) return;
+      playRingtoneCycle(targetPreset, channel, true);
+    }, RINGTONE_LOOP_INTERVAL_MS);
+  };
+
   if (effective === 'custom') {
     const started = playCustomAudioFile(channel, { loop: true, volume: 0.9 });
     if (started) {
@@ -935,31 +1214,32 @@ export function startRingingLoop(
       emitRingtoneState(true);
       return;
     }
-    // Fallback cleanly to signature Web Audio ringtone if custom file missing
-    const fallbackPreset = channel === 'group_call' ? 'pk_group_call' : 'pk_signature_call';
-    ringingActive = true;
-    if (!playRingtoneCycle(fallbackPreset, channel, true)) {
-      ringingActive = false;
-      return;
+    // If custom file is missing, strictly play the sole default ringtone (pk_full_ringtone.mp3)
+    const startedPrimary = playPrimaryDefaultRingtoneFile({
+      loop: true,
+      volume: PK_APP_EXPERIENCE.audio.ringtoneVolume,
+    });
+    if (startedPrimary) {
+      ringingActive = true;
+      emitRingtoneState(true);
     }
-    emitRingtoneState(true);
-    activeRingInterval = setInterval(() => {
-      if (!ringingActive) return;
-      playRingtoneCycle(fallbackPreset, channel, true);
-    }, RINGTONE_LOOP_INTERVAL_MS);
     return;
   }
 
-  ringingActive = true;
-  if (!playRingtoneCycle(effective, channel, true)) {
-    ringingActive = false;
+  if (isPrimaryDefaultRingtonePreset(effective)) {
+    // Sole default ringtone: strictly play pk_full_ringtone.mp3 (never synthesize fallback tones)
+    const startedPrimary = playPrimaryDefaultRingtoneFile({
+      loop: true,
+      volume: PK_APP_EXPERIENCE.audio.ringtoneVolume,
+    });
+    if (startedPrimary) {
+      ringingActive = true;
+      emitRingtoneState(true);
+    }
     return;
   }
-  emitRingtoneState(true);
-  activeRingInterval = setInterval(() => {
-    if (!ringingActive) return;
-    playRingtoneCycle(effective, channel, true);
-  }, RINGTONE_LOOP_INTERVAL_MS);
+
+  startWebAudioLoop(effective);
 }
 
 export function stopRingingLoop(): void {
@@ -967,6 +1247,8 @@ export function stopRingingLoop(): void {
     ringingActive ||
     activeRingInterval !== null ||
     activeCustomAudioEl !== null ||
+    activeDefaultRingtoneEl !== null ||
+    activeNotificationAudioEl !== null ||
     pkSound.isRinging ||
     pkChatMirrorSound.isRinging ||
     pkSignatureAudio.isRinging;
@@ -979,6 +1261,8 @@ export function stopRingingLoop(): void {
     activeRingInterval = null;
   }
   stopCustomAudioElement();
+  stopPrimaryDefaultRingtoneElement();
+  stopNotificationAudioElement();
   if (activeScheduledNodes.length > 0) {
     for (const node of activeScheduledNodes) {
       try {
@@ -1077,6 +1361,13 @@ function playOutgoingMmmMmmCycle(): void {
 
 export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
   ringbackSpeakerOn = speakerOn;
+  if (activeRingbackAudioEl) {
+    try {
+      activeRingbackAudioEl.volume = speakerOn ? 0.78 : 0.42;
+    } catch {
+      // ignore volume adjustment failure
+    }
+  }
   if (sharedAudioCtx && ringbackMasterGain) {
     try {
       ringbackMasterGain.gain.setTargetAtTime(
@@ -1092,19 +1383,120 @@ export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
 }
 
 export function startOutgoingRingbackLoop(options?: { speakerOn?: boolean }): void {
+  stopRingingLoop();
   stopOutgoingRingbackLoop();
   if (typeof window === 'undefined') return;
+  installAudioGestureUnlock();
   ringbackSpeakerOn = Boolean(options?.speakerOn);
   ringbackActive = true;
-  playOutgoingMmmMmmCycle();
-  activeRingbackInterval = setInterval(() => {
-    if (!ringbackActive) return;
-    playOutgoingMmmMmmCycle();
-  }, 2900);
+
+  if (!isMasterSoundEnabled() || typeof Audio === 'undefined') {
+    return;
+  }
+
+  const selectedPreset = getSelectedRingtonePreset('direct_call');
+  if (selectedPreset === 'silent') {
+    return;
+  }
+
+  if (selectedPreset === 'custom') {
+    const customTrack = getCustomAudioTrack('direct_call');
+    if (customTrack?.dataUrl) {
+      try {
+        const customAudio = new Audio(customTrack.dataUrl);
+        customAudio.preload = 'auto';
+        customAudio.loop = true;
+        customAudio.playbackRate = 1.0;
+        customAudio.defaultPlaybackRate = 1.0;
+        customAudio.volume = ringbackSpeakerOn ? 0.78 : 0.42;
+        customAudio.addEventListener('ended', () => {
+          if (activeRingbackAudioEl === customAudio && ringbackActive) {
+            try {
+              customAudio.currentTime = 0;
+              void customAudio.play().catch(() => {});
+            } catch {
+              // ignore
+            }
+          }
+        });
+        activeRingbackAudioEl = customAudio;
+        void customAudio.play().catch(() => {});
+        return;
+      } catch {
+        // Fall through cleanly to the sole default music file if custom track fails
+      }
+    }
+  }
+
+  const attemptStart = (useFallbackSource: boolean): void => {
+    try {
+      const audio = createProvidedRingtoneAudio(
+        ringbackSpeakerOn ? 0.78 : 0.42,
+        true,
+        useFallbackSource
+      );
+      // Natural full-length repeat at the end of the music file (zero chopping or cadence pulsing)
+      audio.addEventListener('ended', () => {
+        if (activeRingbackAudioEl === audio && ringbackActive) {
+          try {
+            audio.currentTime = 0;
+            void audio.play().catch(() => {});
+          } catch {
+            // ignore
+          }
+        }
+      });
+      if (!useFallbackSource) {
+        audio.addEventListener(
+          'error',
+          () => {
+            if (activeRingbackAudioEl === audio && ringbackActive) {
+              attemptStart(true);
+            }
+          },
+          { once: true }
+        );
+      }
+      activeRingbackAudioEl = audio;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        void playPromise.catch((err: unknown) => {
+          if (activeRingbackAudioEl !== audio || !ringbackActive) return;
+          const errName = (err as { name?: string } | null)?.name;
+          if (!useFallbackSource && errName !== 'NotAllowedError') {
+            attemptStart(true);
+            return;
+          }
+          // Autoplay restricted before gesture: retry pk_full_ringtone.mp3 on next gesture, never synthesize
+          pendingRingbackAutoplayRetry = () => {
+            if (ringbackActive && activeRingbackAudioEl === audio) {
+              void audio.play().catch(() => {});
+            }
+          };
+        });
+      }
+    } catch {
+      if (!useFallbackSource) {
+        attemptStart(true);
+      }
+    }
+  };
+
+  attemptStart(false);
 }
 
 export function stopOutgoingRingbackLoop(): void {
   ringbackActive = false;
+  pendingRingbackAutoplayRetry = null;
+  if (activeRingbackAudioEl) {
+    try {
+      activeRingbackAudioEl.pause();
+      activeRingbackAudioEl.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    activeRingbackAudioEl = null;
+  }
   if (activeRingbackInterval !== null) {
     clearInterval(activeRingbackInterval);
     activeRingbackInterval = null;
@@ -1256,6 +1648,14 @@ export function playNotificationTone(
     return playCustomAudioFile(channel, {
       loop: false,
       volume: PK_APP_EXPERIENCE.audio.notificationVolume,
+    });
+  }
+
+  if (isPrimaryDefaultNotificationPreset(effective)) {
+    // Sole default alert sound: play pk_full_ringtone.mp3 cleanly with zero synthesized fallback
+    return playPrimaryDefaultNotificationFile({
+      volume: PK_APP_EXPERIENCE.audio.notificationVolume,
+      maxDurationMs: 4500,
     });
   }
 

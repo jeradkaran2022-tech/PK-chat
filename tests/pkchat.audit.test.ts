@@ -2733,11 +2733,11 @@ async function main() {
     const storeModalSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/StoreDownloadModal.tsx'), 'utf8');
     const incomingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/IncomingCallOverlay.tsx'), 'utf8');
 
-    // Exclusive warm marimba + bell + ambient pad audio design
-    assert.ok(audioSrc.includes('playWarmMarimbaNote'));
-    assert.ok(audioSrc.includes('playAmbientPadTone'));
-    assert.ok(audioSrc.includes('playCrystalBellTone'));
-    assert.ok(incomingSrc.includes('marimba, bell'));
+    // Sole default ringtone asset (pk_full_ringtone.mp3) wired in audio engine & IncomingCallOverlay
+    assert.ok(audioSrc.includes('PK_FULL_RINGTONE_URL'));
+    assert.ok(audioSrc.includes('PK_PROVIDED_RINGTONE_FALLBACK_URL'));
+    assert.ok(audioSrc.includes('playPrimaryDefaultNotificationFile'));
+    assert.ok(incomingSrc.includes('pk_full_ringtone.mp3'));
 
     // Zero names next to VIP numbers
     const vipSubBlock = billingSrc.slice(0, 650);
@@ -3463,13 +3463,14 @@ async function main() {
       pkSignatureAudio.dispose();
     }
 
-    // Verify SettingsAndBillingView wires preview controls cleanly
+    // Verify SettingsAndBillingView wires sole default ringtone preview & reset controls cleanly
     const settingsSrc = fs.readFileSync(
       path.join(process.cwd(), 'src/components/SettingsAndBillingView.tsx'),
       'utf8'
     );
-    assert.ok(settingsSrc.includes('pkSignatureAudio.startIncomingRingtone()'));
-    assert.ok(settingsSrc.includes('pkSignatureAudio.playNotificationTone()'));
+    assert.ok(settingsSrc.includes('preview-full-default-ringtone-btn'));
+    assert.ok(settingsSrc.includes('resetToPrimaryDefaultRingtone()'));
+    assert.equal(settingsSrc.includes('Preview Marimba Ring'), false);
   });
 
   await runCase('WhatsAppStatusSection & StatusUpdatesView: 24h Grouping, Auto-View Recording, Private Reply & Slide-Up Viewed-By Bottom Sheet', () => {
@@ -3837,6 +3838,31 @@ async function main() {
     assert.ok(settingsSrc.includes('handleSaveProfileDob'));
     assert.ok(settingsSrc.includes('handleQuickGalleryAvatarPick'));
     assert.ok(settingsSrc.includes('pkchat-dob-updated'));
+
+    // Verify sole app-wide default ringtone asset (public/sounds/pk_full_ringtone.mp3 + /assets/aistudio/ fallback) & wiring
+    const ringtoneFilePath = path.join(process.cwd(), 'public/sounds/pk_full_ringtone.mp3');
+    assert.equal(fs.existsSync(ringtoneFilePath), true, 'public/sounds/pk_full_ringtone.mp3 must exist');
+    assert.ok(fs.statSync(ringtoneFilePath).size > 50_000, 'pk_full_ringtone.mp3 must be non-empty');
+    const audioSrcCheck = fs.readFileSync(path.join(process.cwd(), 'src/lib/audioTones.ts'), 'utf8');
+    assert.ok(audioSrcCheck.includes('PK_FULL_RINGTONE_URL'));
+    assert.ok(audioSrcCheck.includes('PK_PROVIDED_RINGTONE_FALLBACK_URL'));
+    assert.ok(audioSrcCheck.includes('SOLE_DEFAULT_MIGRATION_KEY'));
+    assert.ok(audioSrcCheck.includes('FULL_TRACK_RING_TIMEOUT_MS'));
+    assert.ok(audioSrcCheck.includes('audio.playbackRate = 1.0'));
+    assert.ok(audioSrcCheck.includes("audio.addEventListener('ended'"));
+    assert.ok(audioSrcCheck.includes('playPrimaryDefaultRingtoneFile'));
+    assert.ok(audioSrcCheck.includes('playPrimaryDefaultNotificationFile'));
+    assert.ok(audioSrcCheck.includes('resetToPrimaryDefaultRingtone'));
+    const callsRingCheck = fs.readFileSync(path.join(process.cwd(), 'src/components/CallsView.tsx'), 'utf8');
+    const incomingRingCheck = fs.readFileSync(path.join(process.cwd(), 'src/components/IncomingCallOverlay.tsx'), 'utf8');
+    assert.ok(callsRingCheck.includes('isOutgoingCallRinging'));
+    assert.ok(callsRingCheck.includes('FULL_TRACK_RING_TIMEOUT_MS'));
+    assert.ok(incomingRingCheck.includes('updateCallStatusRef'));
+    assert.ok(incomingRingCheck.includes('FULL_TRACK_RING_TIMEOUT_MS'));
+    assert.ok(settingsSrc.includes('pk_full_ringtone.mp3'));
+    assert.ok(settingsSrc.includes('Sole Default Active'));
+    assert.ok(settingsSrc.includes('Preview Full Ringtone'));
+    assert.ok(settingsSrc.includes('Switch Back to Default'));
   });
 
   const passedCount = results.filter((r) => r.passed).length;

@@ -12,6 +12,7 @@ export const PK_APP_EXPERIENCE = Object.freeze({
     notificationVolume: 0.85, // Crisp distinct notification level
     ringtoneToneId: 'pk_signature_ring_v2',
     notificationToneId: 'pk_signature_notify_v2',
+    defaultRingtonePath: 'sounds/pk_full_ringtone.mp3',
   }),
 });
 
@@ -27,9 +28,16 @@ export interface PKSoundNote {
  * using Web Audio API so they work reliably in web/APK previews without
  * relying on missing external sound files or copying WhatsApp's exact sound.
  */
+const EXPERIENCE_BASE_URL =
+  ((import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? '/').replace(/\/?$/, '/');
+const EXPERIENCE_RINGTONE_URL = `${EXPERIENCE_BASE_URL}sounds/pk_full_ringtone.mp3`;
+
 export class PKSoundEngine {
   ctx: AudioContext | null = null;
   ringTimer: ReturnType<typeof setInterval> | null = null;
+  ringAudioEl: HTMLAudioElement | null = null;
+  notifyAudioEl: HTMLAudioElement | null = null;
+  notifyStopTimer: ReturnType<typeof setTimeout> | null = null;
   isRinging = false;
 
   ensureContext(): AudioContext | null {
@@ -77,8 +85,41 @@ export class PKSoundEngine {
     return true;
   }
 
-  /** Crisp 2-note chime distinct to PK Chat (messages/login notifications) */
+  /** Plays the sole PK Chat default ringtone alert in browsers */
   playNotificationTone(): boolean {
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      try {
+        if (this.notifyStopTimer !== null) {
+          clearTimeout(this.notifyStopTimer);
+          this.notifyStopTimer = null;
+        }
+        if (this.notifyAudioEl) {
+          this.notifyAudioEl.pause();
+          this.notifyAudioEl.currentTime = 0;
+          this.notifyAudioEl = null;
+        }
+        const audio = new Audio(EXPERIENCE_RINGTONE_URL);
+        audio.preload = 'auto';
+        audio.loop = false;
+        audio.volume = PK_APP_EXPERIENCE.audio.notificationVolume;
+        this.notifyAudioEl = audio;
+        void audio.play().catch(() => {});
+        this.notifyStopTimer = setTimeout(() => {
+          if (this.notifyAudioEl === audio) {
+            try {
+              audio.pause();
+              audio.currentTime = 0;
+            } catch {
+              // ignore
+            }
+            this.notifyAudioEl = null;
+          }
+        }, 4500);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     return this.playTonePattern(
       [
         { freq: 587.33, start: 0.0, duration: 0.14, type: 'triangle' }, // D5
@@ -88,10 +129,36 @@ export class PKSoundEngine {
     );
   }
 
-  /** Distinct PK Chat incoming call ringtone cadence (continuous loop until answered/declined) */
+  /** Sole PK Chat incoming call ringtone loop (pk_full_ringtone.mp3 in browsers) */
   startRingtone(): boolean {
     if (this.isRinging) return true;
     this.isRinging = true;
+
+    if (typeof window !== 'undefined' && typeof Audio !== 'undefined') {
+      try {
+        const audio = new Audio(EXPERIENCE_RINGTONE_URL);
+        audio.preload = 'auto';
+        audio.loop = true;
+        audio.playbackRate = 1.0;
+        audio.defaultPlaybackRate = 1.0;
+        audio.volume = PK_APP_EXPERIENCE.audio.ringtoneVolume;
+        audio.addEventListener('ended', () => {
+          if (this.ringAudioEl === audio && this.isRinging) {
+            try {
+              audio.currentTime = 0;
+              void audio.play().catch(() => {});
+            } catch {
+              // ignore
+            }
+          }
+        });
+        this.ringAudioEl = audio;
+        void audio.play().catch(() => {});
+        return true;
+      } catch {
+        return false;
+      }
+    }
 
     const melody: readonly PKSoundNote[] = [
       { freq: 523.25, start: 0.0, duration: 0.18, type: 'sine' }, // C5
@@ -112,6 +179,28 @@ export class PKSoundEngine {
 
   stopRingtone(): void {
     this.isRinging = false;
+    if (this.ringAudioEl) {
+      try {
+        this.ringAudioEl.pause();
+        this.ringAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.ringAudioEl = null;
+    }
+    if (this.notifyStopTimer !== null) {
+      clearTimeout(this.notifyStopTimer);
+      this.notifyStopTimer = null;
+    }
+    if (this.notifyAudioEl) {
+      try {
+        this.notifyAudioEl.pause();
+        this.notifyAudioEl.currentTime = 0;
+      } catch {
+        // ignore
+      }
+      this.notifyAudioEl = null;
+    }
     if (this.ringTimer !== null) {
       clearInterval(this.ringTimer);
       this.ringTimer = null;

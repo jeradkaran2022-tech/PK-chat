@@ -1,11 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Phone, PhoneOff, Video, Volume2, VolumeX } from 'lucide-react';
 import { usePkChat } from '../context/PkChatContext';
 import {
   DEFAULT_RING_TIMEOUT_MS,
+  FULL_TRACK_RING_TIMEOUT_MS,
   RINGTONE_STATE_EVENT,
   isRingingActive,
   startRingingLoop,
+  stopOutgoingRingbackLoop,
   stopRingingLoop,
 } from '../lib/audioTones';
 
@@ -95,34 +97,44 @@ export function IncomingCallOverlay() {
   const activeCallKey = activeIncoming?.callId || null;
   const activeCallIsGroup = Boolean(activeIncoming?.isGroup);
   const activeCallIsSimulated = Boolean(activeIncoming?.isSimulated);
+  const updateCallStatusRef = useRef(updateCallStatus);
+
+  useEffect(() => {
+    updateCallStatusRef.current = updateCallStatus;
+  }, [updateCallStatus]);
 
   useEffect(() => {
     if (!activeCallKey) {
       return undefined;
     }
     setMutedRing(false);
+    // Start full-length continuous natural music playback once per incoming call
     startRingingLoop(undefined, activeCallIsGroup ? 'group_call' : 'direct_call');
 
+    const ringTimeoutMs = Math.max(DEFAULT_RING_TIMEOUT_MS, FULL_TRACK_RING_TIMEOUT_MS);
     const missedTimer = window.setTimeout(() => {
       stopRingingLoop();
+      stopOutgoingRingbackLoop();
       if (activeCallIsSimulated) {
         setSimulatedCall(null);
       } else {
         setDismissedCallId(activeCallKey);
-        void updateCallStatus(activeCallKey, 'missed', 0).catch(() => {});
+        void updateCallStatusRef.current(activeCallKey, 'missed', 0).catch(() => {});
       }
-    }, DEFAULT_RING_TIMEOUT_MS);
+    }, ringTimeoutMs);
 
     return () => {
       window.clearTimeout(missedTimer);
       stopRingingLoop();
+      stopOutgoingRingbackLoop();
     };
-  }, [activeCallKey, activeCallIsGroup, activeCallIsSimulated, updateCallStatus]);
+  }, [activeCallKey, activeCallIsGroup, activeCallIsSimulated]);
 
   if (!activeIncoming) return null;
 
   const handleAnswer = () => {
     stopRingingLoop();
+    stopOutgoingRingbackLoop();
     const handoff = {
       callId: activeIncoming.callId,
       callerName: activeIncoming.callerName,
@@ -150,6 +162,7 @@ export function IncomingCallOverlay() {
 
   const handleDecline = async () => {
     stopRingingLoop();
+    stopOutgoingRingbackLoop();
     if (activeIncoming.isSimulated) {
       setSimulatedCall(null);
       return;
@@ -229,8 +242,8 @@ export function IncomingCallOverlay() {
 
         <p className="text-[11px] text-sky-100/75 max-w-xs">
           {activeIncoming.isSimulated
-            ? 'PK CHAT Signature Melody (soft marimba, bell & ambient notes) looping until you Answer, Mute, or Decline.'
-            : 'PK CHAT Signature Melody playing smoothly · Tap Answer on the right or Decline on the left.'}
+            ? 'PK Chat Sole Default Music (pk_full_ringtone.mp3) playing continuously in full until you Answer, Mute, or Decline.'
+            : 'PK Chat Default Music (pk_full_ringtone.mp3) playing continuously · Tap Answer on the right or Decline on the left.'}
         </p>
       </div>
 

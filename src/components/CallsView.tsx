@@ -41,6 +41,7 @@ import { useAppI18n } from '../lib/i18n';
 import { synthesizeTranslatedSpeech } from '../lib/api';
 import {
   DEFAULT_RING_TIMEOUT_MS,
+  FULL_TRACK_RING_TIMEOUT_MS,
   getRingtoneLabel,
   getSelectedRingtonePreset,
   setRingbackSpeakerMode,
@@ -820,26 +821,50 @@ export function CallsView() {
     };
   }, [stopMediaTracks]);
 
-  const activeCallChannel: 'direct_call' | 'group_call' =
-    (activeCall?.participantIds?.length || 0) > 2 ? 'group_call' : 'direct_call';
+  const speakerOnRef = useRef(speakerOn);
+  const activeCallIdRef = useRef<string | undefined>(activeCall?.callId);
+  const stopMediaTracksRef = useRef(stopMediaTracks);
+  const updateCallStatusRef = useRef(updateCallStatus);
 
   useEffect(() => {
-    if (callPhase === 'ringing' && callStatusLabel !== 'Offline') {
-      startOutgoingRingbackLoop({ speakerOn });
-      const activeCallId = activeCall?.callId;
+    speakerOnRef.current = speakerOn;
+    setRingbackSpeakerMode(speakerOn);
+  }, [speakerOn]);
+
+  useEffect(() => {
+    activeCallIdRef.current = activeCall?.callId;
+  }, [activeCall?.callId]);
+
+  useEffect(() => {
+    stopMediaTracksRef.current = stopMediaTracks;
+  }, [stopMediaTracks]);
+
+  useEffect(() => {
+    updateCallStatusRef.current = updateCallStatus;
+  }, [updateCallStatus]);
+
+  const isOutgoingCallRinging = callPhase === 'ringing' && callStatusLabel !== 'Offline';
+
+  // Play the full music continuously from start to finish & repeat naturally while waiting for answer.
+  // Never restart or chop playback on speaker toggles, label updates, or Firestore callId sync.
+  useEffect(() => {
+    if (isOutgoingCallRinging) {
+      startOutgoingRingbackLoop({ speakerOn: speakerOnRef.current });
+      const ringTimeoutMs = Math.max(DEFAULT_RING_TIMEOUT_MS, FULL_TRACK_RING_TIMEOUT_MS);
       const ringTimeoutId = window.setTimeout(() => {
         stopOutgoingRingbackLoop();
-        stopMediaTracks();
+        stopMediaTracksRef.current();
         setIsLocalPreview(false);
         setCallPhase('idle');
         setCallStatusLabel('Idle');
         setShowCallOverlay(false);
         setCallState('ended');
-        setMediaError('No answer (Call timed out after 45s).');
-        if (activeCallId) {
-          void updateCallStatus(activeCallId, 'missed', 0).catch(() => {});
+        setMediaError('No answer (Call timed out).');
+        const currentCallId = activeCallIdRef.current;
+        if (currentCallId) {
+          void updateCallStatusRef.current(currentCallId, 'missed', 0).catch(() => {});
         }
-      }, DEFAULT_RING_TIMEOUT_MS);
+      }, ringTimeoutMs);
       return () => {
         window.clearTimeout(ringTimeoutId);
         stopOutgoingRingbackLoop();
@@ -847,7 +872,7 @@ export function CallsView() {
     }
     stopOutgoingRingbackLoop();
     return undefined;
-  }, [callPhase, callStatusLabel, speakerOn, activeCallChannel, activeCall?.callId, stopMediaTracks, updateCallStatus]);
+  }, [isOutgoingCallRinging]);
 
   useEffect(() => {
     if (!activeCall) return;
