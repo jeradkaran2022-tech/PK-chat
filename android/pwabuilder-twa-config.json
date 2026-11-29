@@ -6,7 +6,7 @@
   "host": "jeradkaran2022-tech.github.io",
   "startUrl": "/PK-chat/",
   "scope": "/PK-chat/",
-  "packageId": "com.jeradkaran2022tech.pkchat.twa",
+  "packageId": "com.pkset.app",
   "appName": "PK Chat",
   "launcherName": "PK Chat",
   "display": "standalone",

@@ -6,8 +6,9 @@ import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
   return {
-    base: '/PK-chat/',
+    ...(isCapacitorBuild ? { base: './' } : { base: '/PK-chat/' }),
     plugins: [
       react(),
       tailwindcss(),

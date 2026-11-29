@@ -1,0 +1,8 @@
+{
+	"appId": "com.pkset.app",
+	"appName": "PK Chat",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	}
+}
