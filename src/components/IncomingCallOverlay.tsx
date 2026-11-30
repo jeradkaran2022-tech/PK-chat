@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Phone, PhoneMissed, PhoneOff, Video, Volume2, VolumeX, X } from 'lucide-react';
 import { usePkChat } from '../context/PkChatContext';
 import {
@@ -286,14 +287,21 @@ export function IncomingCallOverlay() {
     window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: pendingPayload }));
   };
 
+  const renderPortal = (node: React.ReactNode) => {
+    if (typeof document !== 'undefined' && document.body) {
+      return createPortal(node, document.body);
+    }
+    return node;
+  };
+
   if (!activeIncoming) {
     if (!missedCallBanner) return null;
-    return (
+    return renderPortal(
       <div
         role="status"
         aria-live="polite"
         aria-label="Missed PK Chat Call Alert"
-        className="fixed top-3 left-1/2 -translate-x-1/2 z-[83] w-[calc(100%-1.5rem)] max-w-md rounded-2xl bg-[#e3f3ff]/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-sky-800 shadow-[0_14px_38px_rgba(2,132,199,0.28)] px-3.5 py-3 text-slate-900 dark:text-white"
+        className="fixed top-3 left-1/2 -translate-x-1/2 z-[96] w-[calc(100%-1.5rem)] max-w-md rounded-2xl bg-[#e3f3ff]/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-sky-800 shadow-[0_14px_38px_rgba(2,132,199,0.28)] px-3.5 py-3 text-slate-900 dark:text-white"
       >
         <div className="flex items-start justify-between gap-2.5">
           <div className="flex items-start gap-2.5 min-w-0">
@@ -412,12 +420,12 @@ export function IncomingCallOverlay() {
     }
   };
 
-  return (
+  return renderPortal(
     <div
       role="alertdialog"
       aria-modal="true"
       aria-label="Incoming PK Chat Call"
-      className="fixed inset-0 z-[82] bg-gradient-to-b from-[#071f3a]/94 via-[#0a2d52]/95 to-[#06182d]/97 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white"
+      className="fixed inset-0 w-screen h-[100dvh] z-[95] bg-gradient-to-b from-[#071f3a]/96 via-[#0a2d52]/97 to-[#06182d]/98 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white"
     >
       {/* Top Encryption & Call Type Header */}
       <div className="w-full max-w-md pt-4 text-center space-y-1.5">

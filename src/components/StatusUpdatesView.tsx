@@ -64,27 +64,27 @@ function StatusRingAvatar({
   isMine?: boolean;
 }) {
   const count = Math.max(0, totalSegments);
-  const radius = 26;
+  const radius = 23;
   const circumference = 2 * Math.PI * radius;
-  const gap = count > 1 ? 5 : 0;
+  const gap = count > 1 ? 4.5 : 0;
   const segLen = count > 0 ? Math.max(6, (circumference - gap * count) / count) : circumference;
 
   return (
-    <div className="relative w-14 h-14 flex items-center justify-center shrink-0">
+    <div className="relative w-12 h-12 flex items-center justify-center shrink-0">
       {count > 0 && (
-        <svg className="absolute inset-0 w-14 h-14 -rotate-90" viewBox="0 0 60 60" aria-hidden="true">
+        <svg className="absolute inset-0 w-12 h-12 -rotate-90" viewBox="0 0 52 52" aria-hidden="true">
           {Array.from({ length: count }).map((_, idx) => {
             const isUnseen = isMine ? true : idx >= count - unseenSegments;
             const offset = -(idx * (segLen + gap));
             return (
               <circle
                 key={idx}
-                cx="30"
-                cy="30"
+                cx="26"
+                cy="26"
                 r={radius}
                 fill="none"
                 stroke={isUnseen ? '#0284C7' : '#94A3B8'}
-                strokeWidth="3"
+                strokeWidth="2.5"
                 strokeLinecap="round"
                 strokeDasharray={`${segLen} ${circumference}`}
                 strokeDashoffset={offset}
@@ -93,7 +93,7 @@ function StatusRingAvatar({
           })}
         </svg>
       )}
-      <UserAvatar src={src} name={name} size="md" />
+      <UserAvatar src={src} name={name} size="sm" />
     </div>
   );
 }
@@ -733,54 +733,59 @@ export function StatusUpdatesView() {
   };
 
   return (
-    <div className="p-4 sm:p-6 lg:p-8 max-w-5xl mx-auto space-y-6">
-      {/* Header Banner */}
-      <div className="rounded-3xl bg-gradient-to-r from-[#0284c7] to-[#0369a1] text-white p-6 shadow-md border border-white/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <div className="inline-flex items-center gap-2 text-xs font-semibold text-sky-100 mb-1">
-            <CircleDot className="w-4 h-4" />
-            <span>{t('status.title', 'PK CHAT Updates & Status (24-Hour Stories)')}</span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-bold">Share Photos, Videos &amp; Moments</h1>
-          <p className="text-xs text-sky-100 mt-1">
-            {t(
-              'status.subtitle',
-              'Privacy-protected real-time Status updates uploaded securely to Firebase Storage for 24 hours.'
-            )}{' '}
-            <span className="font-semibold text-white">
-              Storage Protected: Media stays on Cloud until you tap Save to Gallery.
-            </span>
-          </p>
+    <div className="px-3 sm:px-5 lg:px-8 py-3 sm:py-4 max-w-3xl mx-auto space-y-3">
+      {/* Compact WhatsApp-Exact Updates Header */}
+      <div className="flex items-center justify-between gap-2 px-1">
+        <div className="min-w-0">
+          <h1 className="text-[20px] font-bold text-slate-900 dark:text-white tracking-tight leading-tight">
+            Status
+          </h1>
           {hasFreeVipStatusAndAdAccess(userAccount?.phoneNumber || firebaseUser?.phoneNumber) && (
-            <p className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/20 text-white text-[11px] font-bold">
-              <Shield className="w-3.5 h-3.5" />
-              <span>VIP Founder Free Access Active · $0.00 Free Video Status &amp; Business Ads</span>
+            <p className="text-[11px] font-semibold text-[#0284c7] dark:text-[#38bdf8] flex items-center gap-1 mt-0.5">
+              <Shield className="w-3 h-3 shrink-0" />
+              <span className="truncate">VIP Free Video Status &amp; Ads Active</span>
             </p>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => openPrivacyModal()}
-            className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            title={`Status privacy: ${formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}`}
+            className="h-9 px-2.5 rounded-full bg-[#e3f3ff]/85 dark:bg-slate-900/90 hover:bg-[#d2ecff] border border-[#7dd3fc]/70 dark:border-slate-700 text-[#0369a1] dark:text-[#38bdf8] text-xs font-semibold flex items-center gap-1.5 transition-colors"
           >
             <Lock className="w-3.5 h-3.5" />
-            <span>Privacy: {formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
+            <span className="hidden sm:inline">{formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
           </button>
           <button
             type="button"
-            onClick={() => openComposer('image')}
-            className="px-4 py-2 rounded-xl bg-[#e0f2fe]/90 text-[#01123A] hover:bg-[#bae6fd] border border-sky-200/80 text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
+            onClick={() => {
+              openComposer('image');
+              window.setTimeout(() => {
+                void startLiveCamera('photo');
+              }, 40);
+            }}
+            aria-label="Camera Status"
+            title="Camera Status"
+            className="w-9 h-9 rounded-full bg-[#0284c7] hover:bg-[#0369a1] text-white flex items-center justify-center shadow-xs transition-colors"
           >
-            <Plus className="w-4 h-4" />
-            <span>Add Status</span>
+            <Camera className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => openComposer('text')}
+            aria-label="Text Status"
+            title="Text Status"
+            className="w-9 h-9 rounded-full bg-[#e3f3ff]/90 dark:bg-slate-800 hover:bg-[#d2ecff] border border-[#7dd3fc]/75 dark:border-slate-700 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center transition-colors"
+          >
+            <Type className="w-4 h-4" />
           </button>
         </div>
       </div>
 
       {statusBanner && (
-        <div className="px-4 py-3 rounded-2xl bg-sky-50 dark:bg-sky-950/40 border border-[#bae6fd] dark:border-sky-900 flex items-center justify-between text-xs text-[#0369a1] dark:text-sky-200 font-medium">
+        <div className="px-3 py-2 rounded-xl bg-[#e3f3ff]/90 dark:bg-sky-950/50 border border-[#7dd3fc]/80 dark:border-sky-900 flex items-center justify-between text-xs text-[#0369a1] dark:text-sky-200 font-medium">
           <span>{statusBanner}</span>
           <button type="button" onClick={() => setStatusBanner(null)} aria-label="Dismiss notification">
             <X className="w-4 h-4" />
@@ -789,7 +794,7 @@ export function StatusUpdatesView() {
       )}
 
       {statusError && (
-        <div className="px-4 py-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between text-xs text-rose-800 dark:text-rose-200 font-medium">
+        <div className="px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 flex items-center justify-between text-xs text-rose-800 dark:text-rose-200 font-medium">
           <span>{statusError}</span>
           <button type="button" onClick={() => setStatusError(null)} aria-label="Dismiss error">
             <X className="w-4 h-4" />
@@ -797,15 +802,16 @@ export function StatusUpdatesView() {
         </div>
       )}
 
-      {/* My Status Card + Quick Creation Bar */}
-      <section className="rounded-3xl bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 p-5 space-y-4 shadow-sm">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      {/* Compact WhatsApp-Exact Status List Container (My Status + Recent + Viewed) */}
+      <section className="rounded-2xl bg-[#e3f3ff]/80 dark:bg-slate-900/90 backdrop-blur-2xl border border-[#7dd3fc]/70 dark:border-slate-800 overflow-hidden shadow-xs">
+        {/* My Status Row */}
+        <div className="px-3 py-2.5 flex items-center justify-between gap-2.5 hover:bg-[#d2ecff]/50 dark:hover:bg-slate-800/50 transition-colors">
           <button
             type="button"
             onClick={() => (myStatuses.length > 0 ? openStoryGroup(uid, false) : openComposer('image'))}
-            className="flex items-center gap-3.5 text-left group"
+            className="flex items-center gap-3 min-w-0 flex-1 text-left group"
           >
-            <div className="relative">
+            <div className="relative shrink-0">
               <StatusRingAvatar
                 src={profileMedia?.avatarDataUrl || userProfile?.avatarUrl}
                 name={userProfile?.fullName}
@@ -814,71 +820,52 @@ export function StatusUpdatesView() {
                 isMine
               />
               {myStatuses.length === 0 && (
-                <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-[#0284c7] text-white border-2 border-white dark:border-slate-900 flex items-center justify-center">
-                  <Plus className="w-3 h-3" />
+                <span className="absolute bottom-0 right-0 w-4 h-4 rounded-full bg-[#0284c7] text-white border-2 border-white dark:border-slate-900 flex items-center justify-center">
+                  <Plus className="w-2.5 h-2.5" />
                 </span>
               )}
             </div>
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white group-hover:text-[#0284c7] dark:group-hover:text-[#38bdf8]">
-                {t('status.myStatus', 'My Status')}
+            <div className="min-w-0">
+              <h2 className="text-[15px] font-semibold text-slate-900 dark:text-white leading-snug truncate">
+                {t('status.myStatus', 'My status')}
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="text-[12px] text-slate-600 dark:text-slate-400 truncate">
                 {myStatuses.length > 0
-                  ? `${myStatuses.length} active update${myStatuses.length > 1 ? 's' : ''} · Last updated ${formatStatusRelativeTime(myStatuses[myStatuses.length - 1].createdAt)}`
-                  : 'Tap to add photo, video, or text status (expires in 24h)'}
+                  ? `${formatStatusRelativeTime(myStatuses[myStatuses.length - 1].createdAt)} · ${myStatuses.length} update${myStatuses.length > 1 ? 's' : ''}`
+                  : 'Tap to add status update'}
               </p>
             </div>
           </button>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                openComposer('image');
-                window.setTimeout(() => {
-                  void startLiveCamera('photo');
-                }, 40);
-              }}
-              className="px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs"
-            >
-              <Camera className="w-4 h-4" />
-              <span>Camera</span>
-            </button>
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={() => openComposer('image')}
-              className="px-3.5 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/60 hover:bg-sky-100 dark:hover:bg-sky-900/60 text-[#0284c7] dark:text-[#38bdf8] border border-[#bae6fd] dark:border-sky-800 text-xs font-semibold flex items-center gap-1.5"
+              title="Add Photo Status"
+              aria-label="Add Photo Status"
+              className="w-8 h-8 rounded-full bg-white/70 dark:bg-slate-800 hover:bg-sky-100 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center"
             >
               <ImageIcon className="w-4 h-4" />
-              <span>Photo</span>
             </button>
             <button
               type="button"
               onClick={() => openComposer('video')}
-              className="px-3.5 py-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center gap-1.5"
+              title="Add Video Status"
+              aria-label="Add Video Status"
+              className="w-8 h-8 rounded-full bg-white/70 dark:bg-slate-800 hover:bg-sky-100 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center"
             >
               <Video className="w-4 h-4" />
-              <span>Video</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openComposer('text')}
-              className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5"
-            >
-              <Type className="w-4 h-4" />
-              <span>Text</span>
             </button>
           </div>
         </div>
 
-        {/* Owner quick list of own active statuses */}
+        {/* Compact Owner Active Status Pills (Only if user posted statuses) */}
         {myStatuses.length > 0 && (
-          <div className="pt-3 border-t border-slate-100 dark:border-slate-800 grid sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          <div className="px-3 pb-2.5 pt-1 border-t border-[#7dd3fc]/40 dark:border-slate-800/80 divide-y divide-[#7dd3fc]/30 dark:divide-slate-800/70">
             {myStatuses.map((st, idx) => (
               <div
                 key={st.statusId}
-                className="p-2.5 rounded-2xl bg-[#dff1ff]/80 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 flex items-center justify-between gap-2"
+                className="py-1.5 flex items-center justify-between gap-2"
               >
                 <button
                   type="button"
@@ -892,14 +879,14 @@ export function StatusUpdatesView() {
                   className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                 >
                   {st.mediaType === 'image' && st.mediaUrl ? (
-                    <img src={st.mediaUrl} alt="Status" className="w-10 h-10 rounded-xl object-cover shrink-0" />
+                    <img src={st.mediaUrl} alt="Status" className="w-8 h-8 rounded-full object-cover shrink-0 border border-[#7dd3fc]" />
                   ) : st.mediaType === 'video' ? (
-                    <div className="w-10 h-10 rounded-xl bg-blue-700 text-white flex items-center justify-center shrink-0">
-                      <Film className="w-4 h-4" />
+                    <div className="w-8 h-8 rounded-full bg-[#0284c7] text-white flex items-center justify-center shrink-0">
+                      <Film className="w-3.5 h-3.5" />
                     </div>
                   ) : (
                     <div
-                      className="w-10 h-10 rounded-xl text-white flex items-center justify-center text-[10px] font-bold shrink-0 px-1 truncate"
+                      className="w-8 h-8 rounded-full text-white flex items-center justify-center text-[10px] font-bold shrink-0"
                       style={{ backgroundColor: st.backgroundColor || '#0284C7' }}
                     >
                       Aa
@@ -907,25 +894,22 @@ export function StatusUpdatesView() {
                   )}
                   <div className="min-w-0">
                     <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                      {st.mediaType === 'text' ? st.textContent : st.caption || `${st.mediaType} update`}
+                      {st.mediaType === 'text' ? st.textContent : st.caption || `${st.mediaType} status`}
                     </p>
                     <p className="text-[11px] text-slate-500 flex items-center gap-2">
                       <span className="inline-flex items-center gap-0.5">
                         <Eye className="w-3 h-3" /> {st.viewers?.length || 0}
                       </span>
-                      <span className="inline-flex items-center gap-0.5 text-rose-600 dark:text-rose-400 font-semibold">
-                        ❤️ {st.reactions?.length || 0}
-                      </span>
                       <span>{getStatusRemainingLabel(st.expiresAt)}</span>
                     </p>
                   </div>
                 </button>
-                <div className="flex items-center gap-1 shrink-0">
+                <div className="flex items-center gap-0.5 shrink-0">
                   {st.mediaType !== 'text' && st.mediaUrl && (
                     <button
                       type="button"
                       onClick={() => void handleSaveStatusToGallery(st)}
-                      className="p-1.5 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-950/60 text-blue-700 dark:text-blue-400"
+                      className="p-1.5 rounded-full hover:bg-sky-100 dark:hover:bg-slate-800 text-[#0284c7] dark:text-[#38bdf8]"
                       title="Save to Gallery"
                       aria-label="Save Status media to gallery"
                     >
@@ -935,7 +919,7 @@ export function StatusUpdatesView() {
                   <button
                     type="button"
                     onClick={() => openPrivacyModal(st)}
-                    className="p-1.5 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-500"
+                    className="p-1.5 rounded-full hover:bg-sky-100 dark:hover:bg-slate-800 text-slate-500"
                     title="Change privacy for this status"
                   >
                     <Settings className="w-3.5 h-3.5" />
@@ -943,7 +927,7 @@ export function StatusUpdatesView() {
                   <button
                     type="button"
                     onClick={() => deleteStatusUpdate(st)}
-                    className="p-1.5 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600"
+                    className="p-1.5 rounded-full hover:bg-rose-100 dark:hover:bg-rose-950/60 text-rose-600"
                     title="Delete status"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -953,29 +937,26 @@ export function StatusUpdatesView() {
             ))}
           </div>
         )}
-      </section>
 
-      {/* Recent (Unseen) Updates */}
-      <section className="rounded-3xl bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 p-5 space-y-3 shadow-sm">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-[#0284c7] dark:text-[#38bdf8]">
-            Recent Updates ({recentGroups.length})
+        {/* Recent Updates Section Header & Compact Rows */}
+        <div className="px-3 py-1.5 bg-[#d5eeff]/75 dark:bg-slate-950/60 border-y border-[#7dd3fc]/50 dark:border-slate-800">
+          <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-sky-300">
+            Recent updates
           </h2>
-          <span className="text-[11px] text-slate-600">Unseen stories from contacts</span>
         </div>
 
         {recentGroups.length === 0 ? (
-          <p className="text-xs text-slate-600 dark:text-slate-400 py-4 text-center">
-            No unseen updates right now. New updates from your PK CHAT contacts appear here automatically.
+          <p className="text-xs text-slate-600 dark:text-slate-400 py-3.5 px-3 text-center">
+            No recent updates from contacts yet.
           </p>
         ) : (
-          <div className="divide-y divide-sky-200/70 dark:divide-slate-800">
+          <div className="divide-y divide-[#7dd3fc]/35 dark:divide-slate-800/80">
             {recentGroups.map((grp) => (
               <button
                 key={grp.userId}
                 type="button"
                 onClick={() => openStoryGroup(grp.userId, true)}
-                className="w-full py-3 px-2 rounded-2xl hover:bg-[#d2ecff]/70 dark:hover:bg-slate-800/60 flex items-center justify-between gap-3 text-left transition-colors"
+                className="w-full px-3 py-2.5 hover:bg-[#d2ecff]/60 dark:hover:bg-slate-800/60 flex items-center justify-between gap-3 text-left transition-colors"
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <StatusRingAvatar
@@ -985,11 +966,11 @@ export function StatusUpdatesView() {
                     unseenSegments={grp.unseenCount}
                   />
                   <div className="min-w-0">
-                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    <p className="text-[15px] font-semibold text-slate-900 dark:text-white truncate leading-snug">
                       {grp.authorName}
                     </p>
-                    <p className="text-xs text-[#0284c7] dark:text-[#38bdf8] font-medium">
-                      {grp.unseenCount} new · {formatStatusRelativeTime(grp.latestCreatedAtMs)}
+                    <p className="text-[12px] text-slate-600 dark:text-slate-400">
+                      {formatStatusRelativeTime(grp.latestCreatedAtMs)}
                     </p>
                   </div>
                 </div>
@@ -998,47 +979,46 @@ export function StatusUpdatesView() {
             ))}
           </div>
         )}
-      </section>
 
-      {/* Viewed Updates */}
-      {viewedGroups.length > 0 && (
-        <section className="rounded-3xl bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 p-5 space-y-3 shadow-sm">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-              Viewed Updates ({viewedGroups.length})
-            </h2>
-            <span className="text-[11px] text-slate-600">Already seen · Expires at 24h</span>
-          </div>
-          <div className="divide-y divide-sky-200/70 dark:divide-slate-800">
-            {viewedGroups.map((grp) => (
-              <button
-                key={grp.userId}
-                type="button"
-                onClick={() => openStoryGroup(grp.userId, false)}
-                className="w-full py-3 px-2 rounded-2xl hover:bg-[#d2ecff]/70 dark:hover:bg-slate-800/60 flex items-center justify-between gap-3 text-left transition-colors"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <StatusRingAvatar
-                    src={grp.authorAvatar}
-                    name={grp.authorName}
-                    totalSegments={grp.statuses.length}
-                    unseenSegments={0}
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-800 dark:text-slate-200 truncate">
-                      {grp.authorName}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      Viewed · {formatStatusRelativeTime(grp.latestCreatedAtMs)}
-                    </p>
+        {/* Viewed Updates Section Header & Compact Rows */}
+        {viewedGroups.length > 0 && (
+          <>
+            <div className="px-3 py-1.5 bg-[#d5eeff]/75 dark:bg-slate-950/60 border-y border-[#7dd3fc]/50 dark:border-slate-800">
+              <h2 className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Viewed updates
+              </h2>
+            </div>
+            <div className="divide-y divide-[#7dd3fc]/35 dark:divide-slate-800/80">
+              {viewedGroups.map((grp) => (
+                <button
+                  key={grp.userId}
+                  type="button"
+                  onClick={() => openStoryGroup(grp.userId, false)}
+                  className="w-full px-3 py-2.5 hover:bg-[#d2ecff]/60 dark:hover:bg-slate-800/60 flex items-center justify-between gap-3 text-left transition-colors"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <StatusRingAvatar
+                      src={grp.authorAvatar}
+                      name={grp.authorName}
+                      totalSegments={grp.statuses.length}
+                      unseenSegments={0}
+                    />
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-medium text-slate-800 dark:text-slate-200 truncate leading-snug">
+                        {grp.authorName}
+                      </p>
+                      <p className="text-[12px] text-slate-500">
+                        {formatStatusRelativeTime(grp.latestCreatedAtMs)}
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
+                  <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+      </section>
 
       {/* Sponsored Public Status & Business Marketplace (Strictly Separate from My Contacts Status) */}
       <SponsoredMarketplaceSection

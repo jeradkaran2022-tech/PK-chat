@@ -3953,6 +3953,55 @@ async function main() {
     assert.equal(/bg-(green|emerald)-|text-(green|emerald)-/.test(incomingSrc), false, 'IncomingCallOverlay must use PK Chat blue palette');
   });
 
+  await runCase('Exact WhatsApp Proportions, Selection-Only Message Actions, Full-Screen Portaled Calls & Live Class Spotlight', () => {
+    const navSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ScreenNavigator.tsx'), 'utf8');
+    const statusSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/StatusUpdatesView.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChatWorkspace.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallsView.tsx'), 'utf8');
+    const incomingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/IncomingCallOverlay.tsx'), 'utf8');
+    const classRoomSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PkLiveClassRoom.tsx'), 'utf8');
+
+    // 1. No stacking-context trap on main workspace wrapper
+    assert.equal(
+      navSrc.includes('relative z-10 flex-1 flex max-w-[1440px]'),
+      false,
+      'ScreenNavigator main wrapper must not trap overlays behind header/nav with z-10'
+    );
+
+    // 2. Full-screen 100dvh portaled overlays for Calls, Incoming Call, Missed Call Banner, and PK Live Class
+    assert.ok(callsSrc.includes("from 'react-dom'"));
+    assert.ok(callsSrc.includes('createPortal('));
+    assert.ok(callsSrc.includes('w-screen h-[100dvh] z-[90]'));
+    assert.ok(callsSrc.includes('Connected · '));
+    assert.ok(incomingSrc.includes("from 'react-dom'"));
+    assert.ok(incomingSrc.includes('createPortal('));
+    assert.ok(incomingSrc.includes('w-screen h-[100dvh] z-[95]'));
+    assert.ok(incomingSrc.includes('z-[96]'));
+    assert.ok(classRoomSrc.includes("from 'react-dom'"));
+    assert.ok(classRoomSrc.includes('createPortal('));
+    assert.ok(classRoomSrc.includes('w-screen h-[100dvh] z-[92]'));
+
+    // 3. Clean WhatsApp Chat Composer (no permanent Style/Burn bars) & selection-only message actions
+    assert.equal(chatSrc.includes('Burn: Off'), false, 'Permanent Burn: Off strip must not crowd the bottom composer');
+    assert.equal(chatSrc.includes('>Style:</span>'), false, 'Permanent Style strip must not crowd the bottom composer');
+    assert.ok(chatSrc.includes('aria-label="Message"') && chatSrc.includes(": 'Message'"));
+    assert.ok(chatSrc.includes('longPressMsgId === msg.messageId'));
+
+    // 4. Compact WhatsApp Status rows
+    assert.ok(statusSrc.includes('w-12 h-12'));
+    assert.ok(statusSrc.includes('My status'));
+    assert.ok(statusSrc.includes('Recent updates'));
+    assert.ok(statusSrc.includes('Viewed updates'));
+
+    // 5. Compact WhatsApp Dial Pad & Live Class Speaker Spotlight + Camera Flip
+    assert.ok(callsSrc.includes('pk-marble-key'));
+    assert.ok(callsSrc.includes('w-[62px] h-[62px]'));
+    assert.ok(classRoomSrc.includes('handleSwitchCamera'));
+    assert.ok(classRoomSrc.includes('spotlightRemote'));
+    assert.equal(/Zoom Class|Zoom Settings|Zoom DND|Zoom-Style/.test(classRoomSrc), false);
+    assert.equal(/bg-(green|emerald)-|text-(green|emerald)-/.test(classRoomSrc), false);
+  });
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
   console.log(`\nSummary: ${passedCount} passed, ${failedCount} failed (total ${results.length})\n`);

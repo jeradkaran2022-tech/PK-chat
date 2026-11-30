@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   Hand,
@@ -8,6 +9,7 @@ import {
   MicOff,
   MonitorUp,
   PhoneOff,
+  RotateCw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -112,9 +114,20 @@ interface RemoteClassTileProps {
   stream: MediaStream | undefined;
   speakerOn: boolean;
   mediaVersion: number;
+  compact?: boolean;
+  onSelectSpotlight?: () => void;
+  isSpotlight?: boolean;
 }
 
-function RemoteClassTile({ person, stream, speakerOn, mediaVersion }: RemoteClassTileProps) {
+function RemoteClassTile({
+  person,
+  stream,
+  speakerOn,
+  mediaVersion,
+  compact = false,
+  onSelectSpotlight,
+  isSpotlight = false,
+}: RemoteClassTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -155,7 +168,18 @@ function RemoteClassTile({ person, stream, speakerOn, mediaVersion }: RemoteClas
   const showVideo = person.camOn && hasLiveVideoTrack;
 
   return (
-    <div className="relative bg-slate-900/90 rounded-2xl overflow-hidden border border-[#7dd3fc]/35 flex items-center justify-center min-h-[220px]">
+    <div
+      onClick={onSelectSpotlight}
+      className={`relative bg-[#0b1628] rounded-2xl overflow-hidden flex items-center justify-center transition-all ${
+        onSelectSpotlight ? 'cursor-pointer' : ''
+      } ${
+        isSpotlight
+          ? 'w-full h-full border border-[#38bdf8]/45 shadow-[0_14px_40px_rgba(2,132,199,0.28)]'
+          : compact
+            ? 'w-36 sm:w-44 h-24 sm:h-28 shrink-0 border border-[#7dd3fc]/35 hover:border-[#38bdf8]'
+            : 'min-h-[210px] border border-[#7dd3fc]/30'
+      }`}
+    >
       <video
         ref={videoRef}
         autoPlay
@@ -168,27 +192,29 @@ function RemoteClassTile({ person, stream, speakerOn, mediaVersion }: RemoteClas
         <UserAvatar
           src={person.photoURL}
           name={person.name}
-          size="xl"
-          className="ring-2 ring-[#7dd3fc]/60"
+          size={compact ? 'md' : 'xl'}
+          className="ring-2 ring-[#38bdf8]/65"
         />
       )}
-      <div className="absolute top-2.5 left-2.5 bg-black/55 backdrop-blur-md px-2 py-0.5 rounded-full text-[10px] font-semibold text-sky-100 flex items-center gap-1">
-        <span
-          className={`w-1.5 h-1.5 rounded-full ${
-            hasLiveAudioTrack || hasLiveVideoTrack ? 'bg-[#38bdf8]' : 'bg-sky-200/50'
-          }`}
-        />
-        <span>{hasLiveAudioTrack || hasLiveVideoTrack ? 'Live' : 'Connected'}</span>
-      </div>
-      <div className="absolute bottom-2.5 left-2.5 bg-black/65 backdrop-blur-md px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5">
-        {!person.micOn && <MicOff className="w-3.5 h-3.5 text-rose-400" />}
-        <span>
+      {!compact && (
+        <div className="absolute top-3 left-3 bg-black/55 backdrop-blur-md px-2.5 py-0.5 rounded-full text-[10px] font-semibold text-sky-100 flex items-center gap-1.5">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              hasLiveAudioTrack || hasLiveVideoTrack ? 'bg-[#38bdf8]' : 'bg-sky-200/50'
+            }`}
+          />
+          <span>{hasLiveAudioTrack || hasLiveVideoTrack ? 'Live' : 'Connected'}</span>
+        </div>
+      )}
+      <div className="absolute bottom-2 left-2 bg-black/65 backdrop-blur-md px-2 py-0.5 rounded-md text-[11px] flex items-center gap-1.5 max-w-[calc(100%-1rem)]">
+        {!person.micOn && <MicOff className="w-3 h-3 text-rose-400 shrink-0" />}
+        <span className="truncate">
           {person.name} {person.role === 'host' ? '(Host)' : ''}
         </span>
       </div>
       {person.handRaised && (
-        <div className="absolute top-2.5 right-2.5 bg-amber-500 text-slate-950 p-1.5 rounded-full shadow">
-          <Hand className="w-4 h-4" />
+        <div className="absolute top-2 right-2 bg-amber-400 text-slate-950 p-1 rounded-full shadow">
+          <Hand className="w-3.5 h-3.5" />
         </div>
       )}
     </div>
@@ -221,11 +247,14 @@ export function PkLiveClassRoom({
 
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
+  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [switchingCamera, setSwitchingCamera] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [beautyEnabled, setBeautyEnabled] = useState(true);
-  const [layoutMode, setLayoutMode] = useState<'grid' | 'speaker'>('grid');
+  const [layoutMode, setLayoutMode] = useState<'speaker' | 'grid'>('speaker');
+  const [pinnedUid, setPinnedUid] = useState<string | null>(null);
 
   const [participants, setParticipants] = useState<ClassParticipantDoc[]>([]);
   const [waitingList, setWaitingList] = useState<ClassWaitingDoc[]>([]);
@@ -362,7 +391,6 @@ export function PkLiveClassRoom({
       const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
       peerConnectionsRef.current.set(peerUid, pc);
 
-      // Attach current local audio & active video (screen share or camera) tracks
       const localAudioTrack = localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live');
       if (localAudioTrack && localStreamRef.current) {
         pc.addTrack(localAudioTrack, localStreamRef.current);
@@ -484,7 +512,7 @@ export function PkLiveClassRoom({
     [getActiveLocalVideoTrack, sendSignal]
   );
 
-  // Attach active video stream whenever video element toggles between camera, screen share, or avatar
+  // Attach active video stream whenever video element toggles between camera, screen share, or layout
   const syncVideoElement = useCallback(() => {
     const el = localVideoRef.current;
     if (!el) return;
@@ -499,7 +527,7 @@ export function PkLiveClassRoom({
 
   useEffect(() => {
     syncVideoElement();
-  }, [admitted, camOn, isScreenSharing, syncVideoElement]);
+  }, [admitted, camOn, isScreenSharing, layoutMode, pinnedUid, participants.length, syncVideoElement]);
 
   // 1. Start local camera and microphone when admitted to classroom
   useEffect(() => {
@@ -513,7 +541,7 @@ export function PkLiveClassRoom({
     const startMedia = async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: true,
+          video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
@@ -602,7 +630,6 @@ export function PkLiveClassRoom({
             return;
           }
 
-          // Check if already admitted
           const selfPartSnap = await getDoc(
             doc(db, 'classes', cleanRoomId, 'participants', effectiveUid)
           );
@@ -666,7 +693,6 @@ export function PkLiveClassRoom({
         if (snap.exists()) {
           const data = snap.data() as ClassParticipantDoc;
           setAdmitted(true);
-          // Sync host "Mute All" immediately to student audio track
           if (!data.micOn && micOnRef.current) {
             if (localStreamRef.current) {
               localStreamRef.current.getAudioTracks().forEach((t) => {
@@ -772,7 +798,6 @@ export function PkLiveClassRoom({
       participants.filter((p) => p.uid && p.uid !== effectiveUid).map((p) => p.uid)
     );
 
-    // Connect to any newly admitted peers using deterministic offerer ordering (lower UID initiates)
     for (const peerUid of activeRemoteUids) {
       if (!peerConnectionsRef.current.has(peerUid)) {
         const pc = getOrCreatePeerConnection(peerUid);
@@ -792,7 +817,6 @@ export function PkLiveClassRoom({
       }
     }
 
-    // Close and clean up peers who left the classroom
     for (const existingPeerUid of Array.from(peerConnectionsRef.current.keys())) {
       if (!activeRemoteUids.has(existingPeerUid)) {
         closePeerConnection(existingPeerUid);
@@ -838,7 +862,6 @@ export function PkLiveClassRoom({
               } else if (signal.type === 'offer' && signal.sdp) {
                 const pc = getOrCreatePeerConnection(fromUid);
                 if (!pc) return;
-                // Polite/impolite glare guard
                 if (pc.signalingState !== 'stable') {
                   if (effectiveUid < fromUid) {
                     return;
@@ -935,7 +958,10 @@ export function PkLiveClassRoom({
         });
       } else if (navigator.mediaDevices?.getUserMedia) {
         try {
-          const camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          const camStream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: cameraFacing } },
+            audio: false,
+          });
           const newCamTrack = camStream.getVideoTracks()[0];
           if (newCamTrack) {
             if (localStreamRef.current) {
@@ -973,6 +999,44 @@ export function PkLiveClassRoom({
       if (!isTransientFirestoreError(err)) {
         handleFirestoreError(err, OperationType.UPDATE, path);
       }
+    }
+  };
+
+  // Switch between Front and Back camera cleanly during live class
+  const handleSwitchCamera = async () => {
+    if (switchingCamera || isScreenSharing || !camOn || !navigator.mediaDevices?.getUserMedia) {
+      return;
+    }
+    const nextFacing: 'user' | 'environment' = cameraFacing === 'user' ? 'environment' : 'user';
+    setSwitchingCamera(true);
+    try {
+      const currentStream = localStreamRef.current;
+      currentStream?.getVideoTracks().forEach((t) => {
+        t.stop();
+        currentStream.removeTrack(t);
+      });
+      const newCamStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      const newTrack = newCamStream.getVideoTracks()[0];
+      if (newTrack) {
+        if (localStreamRef.current) {
+          localStreamRef.current.addTrack(newTrack);
+        } else {
+          localStreamRef.current = newCamStream;
+        }
+        setCameraFacing(nextFacing);
+        if (localVideoRef.current) {
+          localVideoRef.current.srcObject = localStreamRef.current;
+          localVideoRef.current.play().catch(() => {});
+        }
+        await syncLocalTracksToAllPeers(newTrack, localStreamRef.current);
+      }
+    } catch {
+      setStatusNotice('Only one camera is available on this device.');
+    } finally {
+      setSwitchingCamera(false);
     }
   };
 
@@ -1036,7 +1100,6 @@ export function PkLiveClassRoom({
     }
   };
 
-  // Host Control: Atomically admit student from Waiting Room into Participants
   const admitStudent = async (student: ClassWaitingDoc) => {
     if (!isHost) return;
     const batch = writeBatch(db);
@@ -1062,7 +1125,6 @@ export function PkLiveClassRoom({
     }
   };
 
-  // Host Control: Deny / remove student from Waiting Room
   const denyStudent = async (student: ClassWaitingDoc) => {
     if (!isHost) return;
     const waitPath = `classes/${cleanRoomId}/waitingRoom/${student.uid}`;
@@ -1076,7 +1138,6 @@ export function PkLiveClassRoom({
     }
   };
 
-  // Host Control: Atomically Mute All non-host participants
   const muteAllParticipants = async () => {
     if (!isHost) return;
     const targets = participants.filter((p) => p.role !== 'host' && p.micOn);
@@ -1149,9 +1210,16 @@ export function PkLiveClassRoom({
     }
   };
 
+  const renderPortal = (node: React.ReactNode) => {
+    if (typeof document !== 'undefined' && document.body) {
+      return createPortal(node, document.body);
+    }
+    return node;
+  };
+
   if (roomEnded) {
-    return (
-      <div className="fixed inset-0 z-50 bg-gradient-to-br from-[#021b38] via-[#0a2342] to-[#0f172a] text-white flex flex-col items-center justify-center p-6 text-center">
+    return renderPortal(
+      <div className="fixed inset-0 w-screen h-[100dvh] z-[92] bg-gradient-to-br from-[#021b38] via-[#0a2342] to-[#0f172a] text-white flex flex-col items-center justify-center p-6 text-center">
         <ShieldCheck className="w-14 h-14 text-[#38bdf8] mb-4" />
         <h2 className="text-xl font-bold mb-2">This PK Live Class has ended</h2>
         <p className="text-sm text-sky-200 mb-6">Room ID: {cleanRoomId}</p>
@@ -1166,10 +1234,9 @@ export function PkLiveClassRoom({
     );
   }
 
-  // Waiting Room Screen
   if (!admitted) {
-    return (
-      <div className="fixed inset-0 z-50 bg-gradient-to-br from-[#021b38] via-[#0a2342] to-[#0f172a] text-white flex flex-col items-center justify-center p-6 text-center">
+    return renderPortal(
+      <div className="fixed inset-0 w-screen h-[100dvh] z-[92] bg-gradient-to-br from-[#021b38] via-[#0a2342] to-[#0f172a] text-white flex flex-col items-center justify-center p-6 text-center">
         <div className="max-w-md w-full rounded-3xl bg-[#e3f3ff]/15 backdrop-blur-2xl border border-[#7dd3fc]/40 p-8 shadow-2xl space-y-4">
           <ShieldCheck className="w-14 h-14 text-[#38bdf8] mx-auto animate-pulse" />
           <h2 className="text-xl font-bold">
@@ -1196,27 +1263,90 @@ export function PkLiveClassRoom({
   }
 
   const remoteParticipants = participants.filter((p) => p.uid !== effectiveUid);
+  const spotlightRemote =
+    layoutMode === 'speaker' && !isScreenSharing && remoteParticipants.length > 0
+      ? remoteParticipants.find((p) => p.uid === pinnedUid) ||
+        remoteParticipants.find((p) => p.role === 'host') ||
+        remoteParticipants[0]
+      : null;
+  const thumbnailRemotes = spotlightRemote
+    ? remoteParticipants.filter((p) => p.uid !== spotlightRemote.uid)
+    : remoteParticipants;
 
-  return (
-    <div className="fixed inset-0 z-50 bg-gradient-to-b from-[#021b38] via-[#071f3b] to-[#0b1b2b] text-white flex flex-col">
-      {/* Top PK Live Class Header */}
-      <div className="flex items-center justify-between px-4 py-3 bg-[#e3f3ff]/12 backdrop-blur-xl border-b border-[#7dd3fc]/30">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <ShieldCheck className="w-5 h-5 text-[#38bdf8] shrink-0" />
+  const renderLocalTile = (compact: boolean) => (
+    <div
+      onClick={() => {
+        if (compact) setPinnedUid(null);
+      }}
+      className={`relative bg-[#0b1628] rounded-2xl overflow-hidden flex items-center justify-center transition-all ${
+        compact
+          ? 'w-36 sm:w-44 h-24 sm:h-28 shrink-0 border border-[#7dd3fc]/45 cursor-pointer hover:border-[#38bdf8]'
+          : layoutMode === 'speaker'
+            ? 'w-full h-full border border-[#38bdf8]/40'
+            : 'min-h-[210px] border border-[#7dd3fc]/35'
+      }`}
+    >
+      <video
+        ref={localVideoRef}
+        autoPlay
+        muted
+        playsInline
+        style={beautyEnabled && !isScreenSharing ? { filter: beautyFilter } : undefined}
+        className={`w-full h-full ${
+          isScreenSharing
+            ? 'object-contain bg-black'
+            : cameraFacing === 'user'
+              ? 'object-cover -scale-x-100'
+              : 'object-cover'
+        } ${!camOn && !isScreenSharing ? 'hidden' : ''}`}
+      />
+      {!camOn && !isScreenSharing && (
+        <UserAvatar
+          src={effectivePhoto}
+          name={effectiveName}
+          size={compact ? 'md' : 'xl'}
+          className="ring-2 ring-[#38bdf8]"
+        />
+      )}
+      <div className="absolute bottom-2 left-2 bg-black/65 backdrop-blur-md px-2 py-0.5 rounded-md text-[11px] flex items-center gap-1.5 max-w-[calc(100%-1rem)]">
+        {!micOn && <MicOff className="w-3 h-3 text-rose-400 shrink-0" />}
+        <span className="truncate">
+          {effectiveName} {isHost ? '(Host · You)' : '(You)'}
+        </span>
+      </div>
+      {handRaised && (
+        <div className="absolute top-2 right-2 bg-amber-400 text-slate-950 p-1 rounded-full shadow">
+          <Hand className="w-3.5 h-3.5" />
+        </div>
+      )}
+    </div>
+  );
+
+  return renderPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="PK Live Class Meeting Room"
+      className="fixed inset-0 w-screen h-[100dvh] z-[92] bg-[#061221] text-white flex flex-col overflow-hidden"
+    >
+      {/* Top Meeting Bar: Room Info, Beauty, Speaker/Gallery Switch, Leave/End */}
+      <div className="h-13 shrink-0 flex items-center justify-between px-3 sm:px-4 bg-[#081a30]/95 backdrop-blur-xl border-b border-[#7dd3fc]/20">
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldCheck className="w-4 h-4 text-[#38bdf8] shrink-0" />
           <span className="font-bold text-sm truncate">{roomTitle}</span>
-          <span className="text-xs bg-[#0284c7]/40 border border-[#7dd3fc]/40 text-sky-100 px-2.5 py-0.5 rounded-full shrink-0">
+          <span className="hidden sm:inline-block text-[11px] bg-[#0284c7]/35 border border-[#7dd3fc]/35 text-sky-100 px-2 py-0.5 rounded-full shrink-0">
             ID: {cleanRoomId}
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             onClick={() => setBeautyEnabled((b) => !b)}
-            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 border ${
+            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 border ${
               beautyEnabled
                 ? 'bg-[#0284c7] border-[#7dd3fc] text-white'
-                : 'bg-white/10 border-white/20 text-sky-100'
+                : 'bg-white/10 border-white/15 text-sky-100'
             }`}
           >
             <Sparkles className="w-3.5 h-3.5" />
@@ -1226,7 +1356,7 @@ export function PkLiveClassRoom({
           <button
             type="button"
             onClick={() => setLayoutMode((m) => (m === 'grid' ? 'speaker' : 'grid'))}
-            className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-xs font-semibold flex items-center gap-1 text-sky-100"
+            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold flex items-center gap-1 text-sky-100"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">
@@ -1237,80 +1367,83 @@ export function PkLiveClassRoom({
           <button
             type="button"
             onClick={() => void handleLeaveClass()}
-            className="bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold px-3.5 py-1.5 rounded-xl flex items-center gap-1.5"
+            className="bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5"
           >
             <PhoneOff className="w-3.5 h-3.5" />
-            <span>{isHost ? 'End Class' : 'Leave'}</span>
+            <span>{isHost ? 'End' : 'Leave'}</span>
           </button>
         </div>
       </div>
 
       {statusNotice && (
-        <div className="mx-4 mt-2 px-3 py-1.5 rounded-xl bg-[#0284c7]/30 border border-[#7dd3fc]/40 text-sky-100 text-xs flex items-center justify-between">
+        <div className="mx-3 mt-2 px-3 py-1.5 rounded-xl bg-[#0284c7]/35 border border-[#7dd3fc]/40 text-sky-100 text-xs flex items-center justify-between shrink-0">
           <span>{statusNotice}</span>
-          <button type="button" onClick={() => setStatusNotice(null)}>
+          <button type="button" onClick={() => setStatusNotice(null)} aria-label="Dismiss notice">
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
 
-      {/* Main Content: Video Tiles Grid + Side Panel */}
-      <div className="flex-1 flex overflow-hidden">
-        <div
-          className={`flex-1 p-4 grid gap-3 overflow-y-auto ${
-            layoutMode === 'speaker' && remoteParticipants.length > 0
-              ? 'grid-cols-1 lg:grid-cols-2'
-              : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
-          }`}
-        >
-          {/* Local User Tile */}
-          <div className="relative bg-slate-900/90 rounded-2xl overflow-hidden border border-[#7dd3fc]/35 flex items-center justify-center min-h-[220px]">
-            <video
-              ref={localVideoRef}
-              autoPlay
-              muted
-              playsInline
-              style={beautyEnabled && !isScreenSharing ? { filter: beautyFilter } : undefined}
-              className={`w-full h-full object-cover ${
-                !camOn && !isScreenSharing ? 'hidden' : ''
-              }`}
-            />
-            {!camOn && !isScreenSharing && (
-              <UserAvatar
-                src={effectivePhoto}
-                name={effectiveName}
-                size="xl"
-                className="ring-2 ring-[#38bdf8]"
-              />
-            )}
-            <div className="absolute bottom-2.5 left-2.5 bg-black/65 backdrop-blur-md px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5">
-              {!micOn && <MicOff className="w-3.5 h-3.5 text-rose-400" />}
-              <span>
-                {effectiveName} {isHost ? '(Host · You)' : '(You)'}
-              </span>
+      {/* Main Meeting Stage: Speaker Spotlight + Strip OR Gallery Grid + Slide-in Side Panel */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {layoutMode === 'speaker' ? (
+          <div className="flex-1 flex flex-col p-3 gap-2.5 min-w-0 min-h-0">
+            {/* Main Spotlight Video Stage */}
+            <div className="flex-1 min-h-0">
+              {spotlightRemote ? (
+                <RemoteClassTile
+                  key={`spot_${spotlightRemote.uid}`}
+                  person={spotlightRemote}
+                  stream={remoteStreamsRef.current.get(spotlightRemote.uid)}
+                  speakerOn={speakerOn}
+                  mediaVersion={remoteMediaVersion}
+                  isSpotlight
+                />
+              ) : (
+                renderLocalTile(false)
+              )}
             </div>
-            {handRaised && (
-              <div className="absolute top-2.5 right-2.5 bg-amber-500 text-slate-950 p-1.5 rounded-full shadow">
-                <Hand className="w-4 h-4" />
+
+            {/* Bottom Participant Strip (shown whenever 1+ remote participants are present) */}
+            {remoteParticipants.length > 0 && (
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
+                {spotlightRemote && renderLocalTile(true)}
+                {thumbnailRemotes.map((person) => (
+                  <RemoteClassTile
+                    key={`thumb_${person.uid}`}
+                    person={person}
+                    stream={remoteStreamsRef.current.get(person.uid)}
+                    speakerOn={speakerOn}
+                    mediaVersion={remoteMediaVersion}
+                    compact
+                    onSelectSpotlight={() => setPinnedUid(person.uid)}
+                  />
+                ))}
               </div>
             )}
           </div>
-
-          {/* Remote Participants Tiles with Live WebRTC Audio & Video */}
-          {remoteParticipants.map((person) => (
-            <RemoteClassTile
-              key={person.uid}
-              person={person}
-              stream={remoteStreamsRef.current.get(person.uid)}
-              speakerOn={speakerOn}
-              mediaVersion={remoteMediaVersion}
-            />
-          ))}
-        </div>
+        ) : (
+          <div className="flex-1 p-3 grid gap-2.5 overflow-y-auto grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 auto-rows-fr">
+            {renderLocalTile(false)}
+            {remoteParticipants.map((person) => (
+              <RemoteClassTile
+                key={person.uid}
+                person={person}
+                stream={remoteStreamsRef.current.get(person.uid)}
+                speakerOn={speakerOn}
+                mediaVersion={remoteMediaVersion}
+                onSelectSpotlight={() => {
+                  setPinnedUid(person.uid);
+                  setLayoutMode('speaker');
+                }}
+              />
+            ))}
+          </div>
+        )}
 
         {/* Light-Blue Frosted Glass Side Panel: Participants or In-Class Chat */}
         {activeSidePanel && (
-          <div className="w-80 bg-[#e3f3ff]/95 dark:bg-slate-900 backdrop-blur-2xl border-l border-[#7dd3fc]/70 dark:border-slate-800 text-slate-900 dark:text-white flex flex-col">
+          <div className="w-80 max-w-[85vw] bg-[#e3f3ff]/96 dark:bg-slate-900 backdrop-blur-2xl border-l border-[#7dd3fc]/70 dark:border-slate-800 text-slate-900 dark:text-white flex flex-col shrink-0">
             <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-[#0284c7] to-[#0369a1] text-white">
               <span className="font-bold text-sm">
                 {activeSidePanel === 'participants'
@@ -1448,14 +1581,14 @@ export function PkLiveClassRoom({
         )}
       </div>
 
-      {/* Bottom Live Class Toolbar */}
-      <div className="bg-[#06182c]/95 backdrop-blur-xl border-t border-[#7dd3fc]/30 px-4 py-3 flex flex-wrap items-center justify-center gap-3 sm:gap-5">
+      {/* Bottom Meeting Controls Bar (Mic, Video, Flip Camera, Speaker, Share Screen, Participants, Chat, Raise Hand) */}
+      <div className="shrink-0 bg-[#081a30]/96 backdrop-blur-xl border-t border-[#7dd3fc]/20 px-2 sm:px-4 py-2.5 flex items-center justify-center gap-2 sm:gap-5 overflow-x-auto">
         <button
           type="button"
           onClick={() => void toggleMic()}
-          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
         >
-          <div className={`p-2.5 rounded-xl ${micOn ? 'bg-white/15' : 'bg-rose-600'}`}>
+          <div className={`p-2.5 rounded-xl ${micOn ? 'bg-white/12' : 'bg-rose-600'}`}>
             {micOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
           </div>
           <span>{micOn ? 'Mute' : 'Unmute'}</span>
@@ -1464,9 +1597,9 @@ export function PkLiveClassRoom({
         <button
           type="button"
           onClick={() => void toggleCamera()}
-          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
         >
-          <div className={`p-2.5 rounded-xl ${camOn ? 'bg-white/15' : 'bg-rose-600'}`}>
+          <div className={`p-2.5 rounded-xl ${camOn ? 'bg-white/12' : 'bg-rose-600'}`}>
             {camOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
           </div>
           <span>{camOn ? 'Stop Video' : 'Start Video'}</span>
@@ -1474,30 +1607,43 @@ export function PkLiveClassRoom({
 
         <button
           type="button"
-          onClick={() => setSpeakerOn((prev) => !prev)}
-          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          onClick={() => void handleSwitchCamera()}
+          disabled={switchingCamera || !camOn || isScreenSharing}
+          aria-label="Switch Camera"
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white disabled:opacity-45 shrink-0 min-w-[52px]"
         >
-          <div className={`p-2.5 rounded-xl ${speakerOn ? 'bg-white/15' : 'bg-rose-600'}`}>
+          <div className="p-2.5 rounded-xl bg-white/12">
+            <RotateCw className={`w-5 h-5 ${switchingCamera ? 'animate-spin' : ''}`} />
+          </div>
+          <span>Flip</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSpeakerOn((prev) => !prev)}
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+        >
+          <div className={`p-2.5 rounded-xl ${speakerOn ? 'bg-white/12' : 'bg-rose-600'}`}>
             {speakerOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
           </div>
-          <span>{speakerOn ? 'Speaker' : 'Muted Spk'}</span>
+          <span>{speakerOn ? 'Speaker' : 'Muted'}</span>
         </button>
 
         <button
           type="button"
           onClick={() => void toggleScreenShare()}
-          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
         >
           <div
             className={`p-2.5 rounded-xl ${
               isScreenSharing
                 ? 'bg-[#0284c7] text-white'
-                : 'bg-white/15 text-[#38bdf8]'
+                : 'bg-white/12 text-[#38bdf8]'
             }`}
           >
             <MonitorUp className="w-5 h-5" />
           </div>
-          <span>{isScreenSharing ? 'Stop Share' : 'Share Screen'}</span>
+          <span>{isScreenSharing ? 'Stop Share' : 'Share'}</span>
         </button>
 
         <button
@@ -1507,14 +1653,18 @@ export function PkLiveClassRoom({
               prev === 'participants' ? null : 'participants'
             )
           }
-          className="relative flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          className="relative flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
         >
-          <div className="p-2.5 rounded-xl bg-white/15">
+          <div
+            className={`p-2.5 rounded-xl ${
+              activeSidePanel === 'participants' ? 'bg-[#0284c7] text-white' : 'bg-white/12'
+            }`}
+          >
             <Users className="w-5 h-5" />
           </div>
-          <span>Participants ({participants.length})</span>
+          <span>People ({participants.length})</span>
           {isHost && waitingList.length > 0 && (
-            <span className="absolute -top-1 right-1 bg-amber-400 text-slate-950 text-[10px] font-bold px-1.5 rounded-full">
+            <span className="absolute -top-1 right-0.5 bg-amber-400 text-slate-950 text-[10px] font-bold px-1.5 rounded-full">
               {waitingList.length}
             </span>
           )}
@@ -1525,9 +1675,13 @@ export function PkLiveClassRoom({
           onClick={() =>
             setActiveSidePanel((prev) => (prev === 'chat' ? null : 'chat'))
           }
-          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
         >
-          <div className="p-2.5 rounded-xl bg-white/15">
+          <div
+            className={`p-2.5 rounded-xl ${
+              activeSidePanel === 'chat' ? 'bg-[#0284c7] text-white' : 'bg-white/12'
+            }`}
+          >
             <MessageSquare className="w-5 h-5" />
           </div>
           <span>Chat</span>
@@ -1536,16 +1690,16 @@ export function PkLiveClassRoom({
         <button
           type="button"
           onClick={() => void toggleRaiseHand()}
-          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
         >
           <div
             className={`p-2.5 rounded-xl ${
-              handRaised ? 'bg-amber-400 text-slate-950' : 'bg-white/15'
+              handRaised ? 'bg-amber-400 text-slate-950' : 'bg-white/12'
             }`}
           >
             <Hand className="w-5 h-5" />
           </div>
-          <span>Raise Hand</span>
+          <span>Hand</span>
         </button>
       </div>
     </div>

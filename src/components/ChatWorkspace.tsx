@@ -2902,30 +2902,30 @@ export function ChatWorkspace() {
           </div>
         </div>
 
-        {/* 24h Status Stories Bar (My Status + Contact Rings) */}
+        {/* Compact WhatsApp-Exact Status Stories Strip (My Status + Contact Rings) */}
         <section
           aria-label="Status Stories"
-          className="stories-container rounded-[18px] bg-[#e3f3ff]/78 dark:bg-white/[0.035] backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-[#00c6ff]/20 px-4 py-3 flex items-center gap-4 overflow-x-auto shadow-[0_8px_28px_rgba(2,132,199,0.12)]"
+          className="stories-container rounded-2xl bg-[#e3f3ff]/82 dark:bg-white/[0.04] backdrop-blur-2xl border border-[#7dd3fc]/70 dark:border-[#00c6ff]/20 px-3 py-2 flex items-center gap-3 overflow-x-auto shadow-xs"
         >
           <button
             type="button"
             onClick={() => setActiveScreen('status_updates')}
-            className="flex flex-col items-center gap-1.5 min-w-[74px] shrink-0 group text-center"
+            className="flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center"
           >
-            <div className="relative p-[3px] rounded-full bg-gradient-to-tr from-[#00c6ff] to-[#0284c7] shadow-[0_0_12px_rgba(0,198,255,0.35)] group-hover:scale-105 transition-transform">
+            <div className="relative p-[2px] rounded-full bg-gradient-to-tr from-[#00c6ff] to-[#0284c7] group-hover:scale-105 transition-transform">
               <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
                 <UserAvatar
                   src={profileMedia?.avatarDataUrl || userProfile?.avatarUrl}
                   name={userProfile?.fullName}
-                  size="md"
+                  size="sm"
                 />
               </div>
-              <span className="absolute -bottom-0.5 -right-0.5 px-1.5 py-0.5 rounded-full bg-slate-950 text-[#38bdf8] border border-[#00c6ff]/50 text-[9px] font-bold leading-none">
-                {statusGroups.myStatuses.length > 0 ? `👁️ ${totalMyStatusViews}` : '+ Add'}
+              <span className="absolute -bottom-0.5 -right-0.5 px-1 py-0.5 rounded-full bg-[#0284c7] text-white border border-white dark:border-slate-900 text-[8px] font-bold leading-none">
+                {statusGroups.myStatuses.length > 0 ? `${totalMyStatusViews}` : '+'}
               </span>
             </div>
-            <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[74px]">
-              My Status
+            <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate max-w-[60px] leading-tight">
+              My status
             </span>
           </button>
 
@@ -2934,20 +2934,20 @@ export function ChatWorkspace() {
               key={grp.userId}
               type="button"
               onClick={() => setActiveScreen('status_updates')}
-              className="flex flex-col items-center gap-1.5 min-w-[70px] shrink-0 group text-center"
+              className="flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center"
             >
               <div
-                className={`p-[3px] rounded-full transition-transform group-hover:scale-105 ${
+                className={`p-[2px] rounded-full transition-transform group-hover:scale-105 ${
                   grp.hasUnseen
-                    ? 'bg-gradient-to-tr from-[#00c6ff] to-[#0284c7] shadow-[0_0_10px_rgba(0,198,255,0.35)]'
+                    ? 'bg-gradient-to-tr from-[#00c6ff] to-[#0284c7]'
                     : 'bg-slate-300 dark:bg-slate-700'
                 }`}
               >
                 <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
-                  <UserAvatar src={grp.authorAvatar} name={grp.authorName} size="md" />
+                  <UserAvatar src={grp.authorAvatar} name={grp.authorName} size="sm" />
                 </div>
               </div>
-              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[70px]">
+              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[60px] leading-tight">
                 {grp.authorName.split(' ')[0]}
               </span>
             </button>
@@ -4274,6 +4274,12 @@ export function ChatWorkspace() {
                     className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
                   >
                     <div
+                      onClick={(ev) => {
+                        if (msg.deleted) return;
+                        const targetEl = ev.target as HTMLElement | null;
+                        if (targetEl?.closest('button, a, audio, video, input')) return;
+                        setLongPressMsgId((prev) => (prev === msg.messageId ? null : msg.messageId));
+                      }}
                       onPointerDown={() => {
                         if (msg.deleted) return;
                         if (longPressTimerRef.current !== null) {
@@ -4281,8 +4287,7 @@ export function ChatWorkspace() {
                         }
                         longPressTimerRef.current = window.setTimeout(() => {
                           setLongPressMsgId(msg.messageId);
-                          setDeleteDialogMsg(msg);
-                        }, 550);
+                        }, 450);
                       }}
                       onPointerUp={() => {
                         if (longPressTimerRef.current !== null) {
@@ -4296,18 +4301,22 @@ export function ChatWorkspace() {
                           longPressTimerRef.current = null;
                         }
                       }}
-                      className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-4 py-3 shadow-sm ${
+                      className={`max-w-[82%] sm:max-w-[68%] rounded-2xl px-3.5 py-2 shadow-xs cursor-pointer transition-all ${
                         isMine
-                          ? activeBubbleStyle
-                          : 'bg-[#e6f4ff]/68 dark:bg-slate-900/80 backdrop-blur-md border border-white/70 dark:border-slate-800 text-slate-900 dark:text-white'
-                      } ${longPressMsgId === msg.messageId ? 'ring-2 ring-rose-500' : ''}`}
+                          ? `${activeBubbleStyle} rounded-tr-sm`
+                          : 'bg-[#e6f4ff]/78 dark:bg-slate-900/85 backdrop-blur-md border border-white/75 dark:border-slate-800 text-slate-900 dark:text-white rounded-tl-sm'
+                      } ${longPressMsgId === msg.messageId ? 'ring-2 ring-[#38bdf8] shadow-md' : ''}`}
                     >
-                      <div className="flex items-center justify-between gap-4 text-[11px] opacity-80 mb-1">
-                        <span className="font-semibold">{msg.senderName}</span>
-                        <span>
-                          {msg.senderLanguage.toUpperCase()} → {myTargetLang.toUpperCase()}
-                        </span>
-                      </div>
+                      {(!isMine || isGroup) && (
+                        <div className="flex items-center justify-between gap-3 text-[11px] opacity-85 mb-0.5">
+                          <span className="font-semibold">{msg.senderName}</span>
+                          {msg.senderLanguage !== myTargetLang && (
+                            <span className="text-[10px] opacity-75">
+                              {msg.senderLanguage.toUpperCase()} → {myTargetLang.toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {msg.replyToText && (
                         <div className="mb-2 p-2 rounded-lg bg-black/10 dark:bg-white/10 text-xs opacity-90 truncate">
@@ -4438,21 +4447,21 @@ export function ChatWorkspace() {
                       )}
 
                       {msg.messageType === 'document' && (
-                        <div className="mb-2 p-3 rounded-xl bg-black/10 dark:bg-white/10 flex items-center justify-between gap-3">
+                        <div className="mb-1.5 p-2.5 rounded-xl bg-black/10 dark:bg-white/10 border border-white/15 flex items-center justify-between gap-2.5">
                           <div className="flex items-center gap-2.5 min-w-0">
                             <span
-                              className={`px-2 py-1 rounded-lg text-[10px] font-bold tracking-wider shrink-0 ${
-                                docBadge?.colorClass || 'bg-slate-700 text-white'
+                              className={`w-10 h-10 rounded-xl flex items-center justify-center text-[10px] font-extrabold tracking-wider shrink-0 shadow-xs ${
+                                docBadge?.colorClass || 'bg-[#0284c7] text-white'
                               }`}
                             >
                               {docBadge?.ext || 'FILE'}
                             </span>
                             <div className="min-w-0">
-                              <p className="text-xs font-semibold truncate">
+                              <p className="text-[13px] font-semibold truncate leading-snug">
                                 {msg.mediaName || 'Document'}
                               </p>
-                              <p className="text-[10px] opacity-80 truncate">
-                                {msg.mediaPreviewData ? 'Ready to download' : 'Document attachment'}
+                              <p className="text-[11px] opacity-80 truncate">
+                                {(docBadge?.ext || 'FILE').toUpperCase()} · {msg.mediaPreviewData ? 'Tap to save' : 'Attachment'}
                               </p>
                             </div>
                           </div>
@@ -4465,10 +4474,11 @@ export function ChatWorkspace() {
                                   msg.mediaName || 'pk-chat-document'
                                 )
                               }
-                              className="px-2.5 py-1.5 rounded-lg bg-[#e0f2fe]/95 text-[#0369a1] hover:bg-[#bae6fd] border border-[#7dd3fc] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
+                              aria-label="Download attachment"
+                              title="Download"
+                              className="w-9 h-9 rounded-full bg-[#e0f2fe]/95 text-[#0369a1] hover:bg-[#bae6fd] border border-[#7dd3fc] flex items-center justify-center shrink-0"
                             >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Download</span>
+                              <Download className="w-4 h-4" />
                             </button>
                           )}
                         </div>
@@ -4751,26 +4761,33 @@ export function ChatWorkspace() {
                       </div>
                     </div>
 
-                    {/* Quick message actions */}
-                    {!msg.deleted && (
-                      <div className="mt-1 flex items-center gap-2.5 px-1.5 py-0.5 rounded-full bg-[#e3f3ff]/65 dark:bg-slate-900/70 backdrop-blur-md text-[11px] font-medium text-slate-800 dark:text-slate-300">
+                    {/* Selection / Long-Press Only Message Action Bar (hidden on normal unselected messages like WhatsApp) */}
+                    {!msg.deleted && longPressMsgId === msg.messageId && (
+                      <div className="mt-1 flex items-center gap-2.5 px-2.5 py-1 rounded-full bg-[#e3f3ff]/92 dark:bg-slate-900/92 backdrop-blur-xl border border-[#7dd3fc]/70 dark:border-slate-700 shadow-md text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                         <button
                           type="button"
-                          onClick={() => setReplyTarget(msg)}
+                          onClick={() => {
+                            setReplyTarget(msg);
+                            setLongPressMsgId(null);
+                          }}
                           className="hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1"
                         >
                           <Reply className="w-3 h-3" /> Reply
                         </button>
                         <button
                           type="button"
-                          onClick={() => setForwardMsg(msg)}
+                          onClick={() => {
+                            setForwardMsg(msg);
+                            setLongPressMsgId(null);
+                          }}
                           className="hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1"
                         >
                           <Forward className="w-3 h-3" /> Forward
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            setLongPressMsgId(null);
                             window.dispatchEvent(
                               new CustomEvent('pkchat-open-remember', {
                                 detail: {
@@ -4780,8 +4797,8 @@ export function ChatWorkspace() {
                                   targetId: currentChatId || undefined,
                                 },
                               })
-                            )
-                          }
+                            );
+                          }}
                           className="hover:text-[#0284c7] dark:hover:text-[#38bdf8] flex items-center gap-1"
                         >
                           <BellPlus className="w-3 h-3" /> Remember
@@ -4789,12 +4806,19 @@ export function ChatWorkspace() {
                         <button
                           type="button"
                           onClick={() => {
-                            setLongPressMsgId(msg.messageId);
                             setDeleteDialogMsg(msg);
                           }}
                           className="hover:text-rose-600 flex items-center gap-1"
                         >
                           <Trash2 className="w-3 h-3" /> Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setLongPressMsgId(null)}
+                          aria-label="Close message actions"
+                          className="text-slate-500 hover:text-slate-800 dark:hover:text-white pl-0.5"
+                        >
+                          <X className="w-3 h-3" />
                         </button>
                       </div>
                     )}
@@ -5190,6 +5214,46 @@ export function ChatWorkspace() {
                 <Film className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>Video (Up to 4 Hours)</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setShowTanglishCards((v) => !v);
+                }}
+                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+              >
+                <Smile className="w-4 h-4 text-[#0284c7] shrink-0" />
+                <span>3D Greeting Cards</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setSchedError(null);
+                  setShowScheduleModal(true);
+                }}
+                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+              >
+                <CalendarClock className="w-4 h-4 text-[#0284c7] shrink-0" />
+                <span>Schedule Message</span>
+              </button>
+              <div className="p-2 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-[#e9edef]">
+                  <Flame className="w-4 h-4 text-amber-600 shrink-0" />
+                  <span>Disappearing</span>
+                </span>
+                <select
+                  aria-label="Message disappearing timer"
+                  value={burnAfterSeconds}
+                  onChange={(e) => setBurnAfterSeconds(Number(e.target.value) as 0 | 30 | 300 | 3600)}
+                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#7dd3fc]/60 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
+                >
+                  <option value={0}>Off</option>
+                  <option value={30}>30s</option>
+                  <option value={300}>5m</option>
+                  <option value={3600}>1h</option>
+                </select>
+              </div>
             </div>
           )}
 
@@ -5529,46 +5593,6 @@ export function ChatWorkspace() {
             </div>
           )}
 
-          {/* Stylish Unicode Text Formatting Strip (Formats text being typed OR already entered) */}
-          <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="font-bold text-slate-600 dark:text-slate-400">Style:</span>
-              {(
-                [
-                  { id: 'normal', label: 'Normal' },
-                  { id: 'bold', label: '𝗕𝗼𝗹𝗱' },
-                  { id: 'italic', label: '𝘐𝘵𝘢𝘭𝘪𝘤' },
-                  { id: 'fancy', label: '𝓕𝓪𝓷𝓬𝔂' },
-                  { id: 'mono', label: '𝙼𝚘𝚗𝚘' },
-                  { id: 'caps', label: 'CAPS ✨' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    setFontStyle(opt.id);
-                    if (messageInput.trim() && opt.id !== 'normal') {
-                      setMessageInput((prev) => applyStylishFont(prev, opt.id));
-                    }
-                  }}
-                  className={`px-2.5 py-1 rounded-lg border font-semibold transition-colors ${
-                    fontStyle === opt.id
-                      ? 'bg-[#0284c7] text-white border-[#0284c7]'
-                      : 'bg-[#eef8ff]/85 dark:bg-slate-950 border-[#7dd3fc]/75 dark:border-slate-800 text-slate-800 dark:text-slate-300 hover:border-[#0284c7]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            {fontStyle !== 'normal' && messageInput.trim() && (
-              <span className="text-[11px] text-[#0284c7] dark:text-[#38bdf8] truncate max-w-xs">
-                Preview: {applyStylishFont(messageInput.trim(), fontStyle)}
-              </span>
-            )}
-          </div>
-
           {!isGroup && activePartner?.blocked && (
             <div className="max-w-4xl mx-auto mb-2 px-3 py-2 rounded-xl bg-rose-50/90 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-2 text-xs text-rose-800 dark:text-rose-200">
               <span>You blocked this contact. Manage blocked users in Settings.</span>
@@ -5612,138 +5636,105 @@ export function ChatWorkspace() {
             className="hidden"
           />
 
-          <form onSubmit={handleSendText} className="max-w-4xl mx-auto flex items-center gap-1.5 sm:gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                setShowAttachMenu(false);
-                setShowTanglishCards(false);
-                setShowStickers((s) => !s);
-              }}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full transition-colors ${
-                showStickers
-                  ? 'bg-sky-100 dark:bg-sky-950 text-[#0284c7] dark:text-[#38bdf8]'
-                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-              aria-label="Open stickers and emojis"
-              title="Stickers & Emojis"
-            >
-              <Smile className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              disabled={attachingBusy}
-              onClick={() => {
-                setShowStickers(false);
-                setShowTanglishCards(false);
-                setShowAttachMenu((v) => !v);
-              }}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full transition-colors ${
-                showAttachMenu
-                  ? 'bg-sky-100 dark:bg-sky-950 text-[#0284c7] dark:text-[#38bdf8]'
-                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-              aria-label="Attach photo or document"
-              title="Send Photo or Document"
-            >
-              <Paperclip className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              disabled={attachingBusy}
-              onClick={() => {
-                pendingConsentPresetRef.current = false;
-                cameraInputRef.current?.click();
-              }}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-[#0284c7] dark:text-[#38bdf8] transition-colors"
-              aria-label="Open camera photo"
-              title="Camera Photo"
-            >
-              <Camera className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowAttachMenu(false);
-                setShowStickers(false);
-                setShowTanglishCards((v) => !v);
-              }}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full transition-colors ${
-                showTanglishCards
-                  ? 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
-                  : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-blue-700 dark:text-blue-400'
-              }`}
-              aria-label="Open Tanglish and 3D emoji greeting cards"
-              title="Tanglish & 3D Emoji Greeting Cards"
-            >
-              <Smile className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSchedError(null);
-                setShowScheduleModal(true);
-              }}
-              className="hidden md:flex min-h-[44px] min-w-[44px] items-center justify-center rounded-full hover:bg-slate-100 dark:hover:bg-slate-800 text-blue-700 dark:text-blue-400"
-              aria-label="Schedule wish or status post"
-              title="Schedule Wish / Post"
-            >
-              <CalendarClock className="w-5 h-5" />
-            </button>
-            <input
-              type="text"
-              value={messageInput}
-              onChange={(e) => {
-                setMessageInput(e.target.value);
-                if (activeScreen === 'individual_chat' && currentChatId) {
-                  setTypingStatus(currentChatId, e.target.value.length > 0);
+          {/* Exact WhatsApp Clean Bottom Composer: [Emoji | Message | Attach | Camera] + Circular Mic/Send */}
+          <form onSubmit={handleSendText} className="max-w-4xl mx-auto flex items-center gap-2">
+            <div className="flex-1 min-w-0 flex items-center gap-1 px-1.5 py-1 rounded-full bg-white/92 dark:bg-[#202c33] border border-[#7dd3fc]/75 dark:border-slate-700 shadow-xs focus-within:ring-2 focus-within:ring-[#0284c7]">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setShowTanglishCards(false);
+                  setShowStickers((s) => !s);
+                }}
+                className={`w-9 h-9 flex items-center justify-center rounded-full shrink-0 transition-colors ${
+                  showStickers
+                    ? 'bg-sky-100 dark:bg-sky-950 text-[#0284c7] dark:text-[#38bdf8]'
+                    : 'hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                aria-label="Open stickers and emojis"
+                title="Emojis & Stickers"
+              >
+                <Smile className="w-5 h-5" />
+              </button>
+
+              <input
+                type="text"
+                value={messageInput}
+                onChange={(e) => {
+                  setMessageInput(e.target.value);
+                  if (activeScreen === 'individual_chat' && currentChatId) {
+                    setTypingStatus(currentChatId, e.target.value.length > 0);
+                  }
+                }}
+                placeholder={
+                  pendingAttachment
+                    ? 'Add a caption...'
+                    : 'Message'
                 }
-              }}
-              placeholder={
-                pendingAttachment
-                  ? 'Add an optional caption...'
-                  : t('chat.typeMessage', "Type 'Pongal', '2027', 'Christmas', 'Love' or any message...")
-              }
-              className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-[#eef8ff]/90 dark:bg-slate-950 border border-[#7dd3fc]/75 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-            />
-            <select
-              aria-label="Message burn timer"
-              title="Zone 1 Message Burn Timer"
-              value={burnAfterSeconds}
-              onChange={(e) => setBurnAfterSeconds(Number(e.target.value) as 0 | 30 | 300 | 3600)}
-              className={`min-h-[40px] px-2 rounded-full border text-[11px] font-semibold focus:outline-none ${
-                burnAfterSeconds > 0
-                  ? 'bg-amber-50 dark:bg-amber-950/60 border-amber-400 text-amber-800 dark:text-amber-300'
-                  : 'bg-[#eef8ff]/90 dark:bg-slate-950 border-[#7dd3fc]/75 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-              }`}
-            >
-              <option value={0}>Burn: Off</option>
-              <option value={30}>30s</option>
-              <option value={300}>5m</option>
-              <option value={3600}>1h</option>
-            </select>
-            <button
-              type="button"
-              onClick={handleToggleVoiceRecord}
-              disabled={voiceBusy}
-              className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-full transition-colors ${
-                recording
-                  ? 'bg-[#1e40af] text-white shadow-sm'
-                  : 'bg-[#0284c7] hover:bg-[#0369a1] text-white shadow-xs'
-              }`}
-              aria-label={recording ? 'Stop voice recording' : 'Record voice message'}
-              title={recording ? 'Stop & Preview Voice Note' : 'Dynamic Voice Recorder'}
-            >
-              {recording ? <Square className="w-4 h-4" /> : <Mic className="w-5 h-5" />}
-            </button>
-            <button
-              type="submit"
-              disabled={attachingBusy || (!messageInput.trim() && !pendingAttachment)}
-              className="min-h-[44px] px-4 rounded-full bg-[#0284c7] hover:bg-[#0369a1] dark:bg-[#0284c7] dark:hover:bg-[#0369a1] disabled:opacity-50 text-white text-sm font-semibold flex items-center gap-1.5 shrink-0"
-            >
-              <Send className="w-4 h-4" />
-              <span className="hidden sm:inline">{attachingBusy ? 'Preparing...' : t('chat.send', 'Send')}</span>
-            </button>
+                aria-label="Message"
+                className="flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] text-slate-900 dark:text-white placeholder:text-slate-500 dark:placeholder:text-slate-400 focus:outline-none"
+              />
+
+              <button
+                type="button"
+                disabled={attachingBusy}
+                onClick={() => {
+                  setShowStickers(false);
+                  setShowTanglishCards(false);
+                  setShowAttachMenu((v) => !v);
+                }}
+                className={`w-9 h-9 flex items-center justify-center rounded-full shrink-0 transition-colors ${
+                  showAttachMenu
+                    ? 'bg-sky-100 dark:bg-sky-950 text-[#0284c7] dark:text-[#38bdf8]'
+                    : 'hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                aria-label="Attach photo, document, or location"
+                title="Attach"
+              >
+                <Paperclip className="w-5 h-5" />
+              </button>
+
+              <button
+                type="button"
+                disabled={attachingBusy}
+                onClick={() => {
+                  pendingConsentPresetRef.current = false;
+                  cameraInputRef.current?.click();
+                }}
+                className="w-9 h-9 flex items-center justify-center rounded-full shrink-0 hover:bg-sky-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors"
+                aria-label="Open camera photo"
+                title="Camera"
+              >
+                <Camera className="w-5 h-5" />
+              </button>
+            </div>
+
+            {messageInput.trim() || pendingAttachment ? (
+              <button
+                type="submit"
+                disabled={attachingBusy}
+                aria-label="Send message"
+                title="Send"
+                className="w-11 h-11 rounded-full bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white flex items-center justify-center shadow-sm shrink-0 transition-transform active:scale-95"
+              >
+                <Send className="w-5 h-5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleToggleVoiceRecord}
+                disabled={voiceBusy}
+                className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 shadow-sm ${
+                  recording
+                    ? 'bg-[#1e40af] text-white'
+                    : 'bg-[#0284c7] hover:bg-[#0369a1] text-white'
+                }`}
+                aria-label={recording ? 'Stop voice recording' : 'Record voice message'}
+                title={recording ? 'Stop & Preview Voice Note' : 'Record voice note'}
+              >
+                {recording ? <Square className="w-4 h-4" /> : <Mic className="w-5 h-5" />}
+              </button>
+            )}
           </form>
         </div>
       </div>

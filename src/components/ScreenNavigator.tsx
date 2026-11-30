@@ -325,8 +325,8 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <div className="absolute top-1/3 -right-24 w-96 h-96 rounded-full bg-[#38bdf8]/30 blur-3xl" />
         <div className="absolute -bottom-24 left-1/3 w-96 h-96 rounded-full bg-[#0ea5e9]/25 blur-3xl" />
       </div>
-      {/* Clean Light-Blue Frosted Glass Header (No duplicate nav links) */}
-      <header className="sticky top-0 z-30 h-14 bg-gradient-to-r from-[#0284c7]/90 via-[#0ea5e9]/88 to-[#0077B6]/92 dark:bg-[#0a192f]/85 dark:from-[#0a192f]/85 dark:to-[#0a192f]/85 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_4px_24px_rgba(2,132,199,0.22)] px-2.5 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
+      {/* Clean Light-Blue Frosted Glass Header (WhatsApp-Exact 56px Height) */}
+      <header className="sticky top-0 z-30 h-14 bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
         {/* Zone 1: Brand + Live Weather Pill */}
         <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
@@ -682,8 +682,8 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         onClose={() => setQrModalTab(null)}
       />
 
-      {/* Main Workspace with Desktop Sidebar + Viewport */}
-      <div className="relative z-10 flex-1 flex max-w-[1440px] w-full mx-auto">
+      {/* Main Workspace with Desktop Sidebar + Viewport (no stacking trap so full-screen overlays cover 100vw x 100vh) */}
+      <div className="relative flex-1 flex max-w-[1440px] w-full mx-auto">
         <aside className="hidden lg:flex flex-col w-64 shrink-0 border-r border-[#7dd3fc]/65 dark:border-[#1e3a8a]/70 bg-[#dff1ff]/70 backdrop-blur-2xl dark:bg-[#0a192f]/85 dark:backdrop-blur-xl p-4 justify-between">
           <div className="space-y-6">
             <div>
@@ -849,10 +849,10 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Natural WhatsApp 5-Tab Proportions: Chats | Updates | Calls | Live Class | Settings) */}
+      {/* Mobile Bottom Tab Bar (Exact WhatsApp 5-Tab Proportions: Chats | Updates | Calls | Live Class | Settings) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[66px] bg-[#eaf6ff]/82 dark:bg-[#0b141a]/92 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1.5 shadow-[0_-6px_24px_rgba(2,132,199,0.12)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[62px] bg-[#eaf6ff]/88 dark:bg-[#0b141a]/94 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
       >
         {[
           {

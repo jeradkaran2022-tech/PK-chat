@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -2082,18 +2083,21 @@ export function CallsView() {
       {/* Always-mounted remote WebRTC audio output so both audio & video calls play crystal-clear remote voice */}
       <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
 
-      {/* Spacious 100% WhatsApp-Style Full-Screen Audio & Video Call Overlay */}
-      {showCallOverlay && callPhase !== 'idle' && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Live Call Screen"
-          className={`fixed inset-0 z-50 text-white flex flex-col items-center justify-between px-4 sm:px-6 py-5 sm:py-7 text-center overflow-hidden ${
-            isVideo
-              ? 'bg-black'
-              : 'bg-gradient-to-b from-[#061830] via-[#0369a1] to-[#0a2540]'
-          }`}
-        >
+      {/* True 100vw x 100dvh Full-Screen Audio & Video Call Overlay rendered via Portal above all headers, status bars, chat boxes, and bottom tabs */}
+      {showCallOverlay &&
+        callPhase !== 'idle' &&
+        (typeof document !== 'undefined' && document.body
+          ? createPortal(
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Live Call Screen"
+                className={`fixed inset-0 w-screen h-[100dvh] z-[90] text-white flex flex-col items-center justify-between px-4 sm:px-6 py-5 sm:py-7 text-center overflow-hidden ${
+                  isVideo
+                    ? 'bg-black'
+                    : 'bg-gradient-to-b from-[#061830] via-[#0369a1] to-[#0a2540]'
+                }`}
+              >
           {/* Full-Bleed Edge-to-Edge Video Stage + WhatsApp Floating Self-Preview PiP */}
           {isVideo && (
             <div className="absolute inset-0 z-0 bg-black">
@@ -2192,8 +2196,8 @@ export function CallsView() {
                 )}
               <div className="flex flex-wrap items-center justify-center gap-2 text-[11px] text-white/85">
                 {callPhase === 'connected' ? (
-                  <span className="font-mono tabular-nums">
-                    {isLocalPreview ? 'Local Preview · ' : ''}
+                  <span className="font-mono tabular-nums font-semibold">
+                    {isLocalPreview ? 'Local Preview · ' : 'Connected · '}
                     {String(Math.floor(durationSec / 60)).padStart(2, '0')}:
                     {String(durationSec % 60).padStart(2, '0')}
                   </span>
@@ -2601,8 +2605,10 @@ export function CallsView() {
               </button>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+              document.body
+            )
+          : null)}
 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
@@ -2773,35 +2779,40 @@ export function CallsView() {
             </div>
           </div>
 
-          {/* Direct Contact / Number Search inside Dial Pad */}
-          <div className="relative">
-            <Search className="w-4 h-4 text-[#0369a1] absolute left-3 top-2.5 pointer-events-none" />
-            <input
-              type="text"
-              value={dialSearchQuery}
-              onChange={(e) => setDialSearchQuery(e.target.value)}
-              placeholder="Search contacts or phone numbers..."
-              aria-label="Search contacts or phone numbers"
-              className="w-full pl-9 pr-3 py-2 rounded-xl bg-white/55 dark:bg-slate-950/65 backdrop-blur-md border border-white/75 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-            />
-          </div>
+          {/* Compact WhatsApp-Sized Number Display at Top */}
+          <div className="max-w-[300px] mx-auto space-y-2.5">
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-white/65 dark:bg-slate-950/75 backdrop-blur-md border border-white/80 dark:border-slate-800 shadow-inner">
+              <input
+                type="tel"
+                value={dialNumber}
+                onChange={(e) => setDialNumber(e.target.value.replace(/[^\d+*# -]/g, ''))}
+                placeholder="+94 77 123 4567"
+                className="flex-1 min-w-0 bg-transparent text-[22px] font-mono font-bold tracking-wider text-slate-900 dark:text-white text-center focus:outline-none"
+              />
+              {dialNumber && (
+                <button
+                  type="button"
+                  onClick={() => setDialNumber((n) => n.slice(0, -1))}
+                  className="w-9 h-9 rounded-full hover:bg-sky-100/80 dark:hover:bg-slate-800 text-slate-700 dark:text-white flex items-center justify-center shrink-0"
+                  aria-label="Backspace digit"
+                >
+                  <Delete className="w-4 h-4" />
+                </button>
+              )}
+            </div>
 
-          <div className="flex items-center gap-2">
-            <input
-              type="tel"
-              value={dialNumber}
-              onChange={(e) => setDialNumber(e.target.value.replace(/[^\d+*# -]/g, ''))}
-              placeholder="Enter phone number (+94...)"
-              className="flex-1 px-3.5 py-2.5 rounded-2xl bg-white/60 dark:bg-slate-950/70 backdrop-blur-md border border-white/80 dark:border-slate-800 text-lg font-mono font-bold tracking-wider text-slate-900 dark:text-white text-center shadow-inner"
-            />
-            <button
-              type="button"
-              onClick={() => setDialNumber((n) => n.slice(0, -1))}
-              className="p-3 rounded-2xl pk-marble-key text-slate-800 dark:text-white"
-              aria-label="Backspace digit"
-            >
-              <Delete className="w-4 h-4" />
-            </button>
+            {/* Direct Contact / Number Search */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-[#0369a1] absolute left-3 top-2.5 pointer-events-none" />
+              <input
+                type="text"
+                value={dialSearchQuery}
+                onChange={(e) => setDialSearchQuery(e.target.value)}
+                placeholder="Search contacts or numbers..."
+                aria-label="Search contacts or phone numbers"
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-white/55 dark:bg-slate-950/65 backdrop-blur-md border border-white/75 dark:border-slate-700 text-xs font-medium text-slate-900 dark:text-white placeholder:text-slate-600 dark:placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+              />
+            </div>
           </div>
 
           {showSaveContactForm && (
@@ -2856,19 +2867,19 @@ export function CallsView() {
                   }
                 })();
               }}
-              className="p-3 rounded-2xl bg-sky-50/85 dark:bg-blue-950/50 backdrop-blur-md border border-white/80 dark:border-blue-900 space-y-2"
+              className="max-w-[300px] mx-auto p-2.5 rounded-2xl bg-sky-50/85 dark:bg-blue-950/50 backdrop-blur-md border border-white/80 dark:border-blue-900 space-y-2"
             >
               <p className="text-[11px] font-bold text-slate-900 dark:text-blue-200">
-                Save {dialNumber} to Speed Dial Contacts
+                Save {dialNumber} to Contacts
               </p>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <input
                   type="text"
                   value={newContactName}
                   onChange={(e) => setNewContactName(e.target.value)}
-                  placeholder="Contact name (e.g. Amma, Ravi)"
+                  placeholder="Contact name (e.g. Amma)"
                   maxLength={50}
-                  className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900 border border-[#7dd3fc]/75 dark:border-blue-800 text-xs text-slate-900 dark:text-white"
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900 border border-[#7dd3fc]/75 dark:border-blue-800 text-xs text-slate-900 dark:text-white"
                 />
                 <button
                   type="submit"
@@ -2879,7 +2890,7 @@ export function CallsView() {
                 <button
                   type="button"
                   onClick={() => setShowSaveContactForm(false)}
-                  className="px-2.5 py-1.5 rounded-xl bg-white/70 dark:bg-slate-800 border border-[#7dd3fc]/60 text-xs font-semibold shrink-0"
+                  className="px-2 py-1.5 rounded-xl bg-white/70 dark:bg-slate-800 border border-[#7dd3fc]/60 text-xs font-semibold shrink-0"
                 >
                   Cancel
                 </button>
@@ -2888,7 +2899,7 @@ export function CallsView() {
           )}
 
           {saveContactNotice && (
-            <div className="px-3 py-2 rounded-xl bg-sky-50/85 dark:bg-sky-950/60 backdrop-blur-md border border-white/80 dark:border-sky-800 flex items-center justify-between gap-2 text-[11px] text-[#0369a1] dark:text-sky-200 font-semibold">
+            <div className="max-w-[300px] mx-auto px-3 py-1.5 rounded-xl bg-sky-50/85 dark:bg-sky-950/60 backdrop-blur-md border border-white/80 dark:border-sky-800 flex items-center justify-between gap-2 text-[11px] text-[#0369a1] dark:text-sky-200 font-semibold">
               <span>{saveContactNotice}</span>
               <button
                 type="button"
@@ -2900,8 +2911,8 @@ export function CallsView() {
             </div>
           )}
 
-          {/* Natural WhatsApp-Proportioned Glass Marble Number Keys */}
-          <div className="grid grid-cols-3 gap-3.5 px-1">
+          {/* Exact WhatsApp-Sized 3x4 Circular Number Keys Fitting Cleanly on One Screen */}
+          <div className="max-w-[270px] mx-auto grid grid-cols-3 gap-y-2.5 gap-x-4 place-items-center py-1">
             {[
               { d: '1', sub: '' },
               { d: '2', sub: 'ABC' },
@@ -2923,13 +2934,13 @@ export function CallsView() {
                 onDoubleClick={() => {
                   if (digit === '0') setDialNumber((n) => `${n.slice(0, -1)}+`.slice(0, 20));
                 }}
-                className="min-h-[62px] py-2 rounded-full pk-marble-key flex flex-col items-center justify-center text-slate-950 dark:text-white transition-all"
+                className="w-[62px] h-[62px] rounded-full pk-marble-key flex flex-col items-center justify-center text-slate-950 dark:text-white transition-transform active:scale-95"
               >
-                <span className="text-2xl font-bold leading-none drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)]">
+                <span className="text-[22px] font-bold leading-none drop-shadow-[0_1px_1px_rgba(255,255,255,0.85)]">
                   {digit}
                 </span>
                 {sub && (
-                  <span className="text-[10px] font-bold tracking-widest text-slate-700 dark:text-sky-200 mt-1 leading-none">
+                  <span className="text-[9px] font-bold tracking-widest text-slate-700 dark:text-sky-200 mt-0.5 leading-none">
                     {sub}
                   </span>
                 )}
@@ -2937,7 +2948,26 @@ export function CallsView() {
             ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 pt-1">
+          {/* Centered WhatsApp Call Button flanked by Video Call & Backspace/Chat */}
+          <div className="max-w-[270px] mx-auto grid grid-cols-3 items-center justify-items-center pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (!dialNumber.trim()) {
+                  setMediaError('Enter a phone number on the dial pad first.');
+                  return;
+                }
+                setActiveScreen('video_call');
+                setShowDialPad(false);
+                void handleStartLiveCall(undefined, 'video');
+              }}
+              aria-label="Start Video Call"
+              title="Video Call"
+              className="w-12 h-12 rounded-full bg-white/80 dark:bg-slate-800 hover:bg-sky-100 border border-[#7dd3fc]/70 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center shadow-xs transition-transform active:scale-95"
+            >
+              <Video className="w-5 h-5" />
+            </button>
+
             <button
               type="button"
               onClick={() => {
@@ -2950,27 +2980,13 @@ export function CallsView() {
                 setShowDialPad(false);
                 void handleStartLiveCall(undefined, 'audio');
               }}
-              className="min-h-[50px] py-2.5 rounded-full bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-bold flex items-center justify-center gap-1.5 shadow-[0_6px_20px_rgba(2,132,199,0.4)] transition-all"
+              aria-label="Start Voice Call"
+              title="Call"
+              className="w-14 h-14 rounded-full bg-gradient-to-br from-[#0ea5e9] to-[#0284c7] hover:brightness-110 text-white flex items-center justify-center shadow-[0_8px_22px_rgba(2,132,199,0.45)] transition-transform active:scale-95"
             >
-              <Phone className="w-4 h-4" />
-              <span>Audio</span>
+              <Phone className="w-6 h-6" />
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!dialNumber.trim()) {
-                  setMediaError('Enter a phone number on the dial pad first.');
-                  return;
-                }
-                setActiveScreen('video_call');
-                setShowDialPad(false);
-                void handleStartLiveCall(undefined, 'video');
-              }}
-              className="min-h-[50px] py-2.5 rounded-full bg-blue-700 hover:bg-blue-800 text-white text-sm font-bold flex items-center justify-center gap-1.5 shadow-[0_6px_18px_rgba(29,78,216,0.35)]"
-            >
-              <Video className="w-4 h-4" />
-              <span>Video</span>
-            </button>
+
             <button
               type="button"
               onClick={async () => {
@@ -3010,10 +3026,11 @@ export function CallsView() {
                   );
                 }
               }}
-              className="min-h-[50px] py-2.5 rounded-full bg-slate-900/90 dark:bg-slate-800 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-1.5"
+              aria-label="Message Phone Number"
+              title="Message"
+              className="w-12 h-12 rounded-full bg-white/80 dark:bg-slate-800 hover:bg-sky-100 border border-[#7dd3fc]/70 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center shadow-xs transition-transform active:scale-95"
             >
-              <MessageSquare className="w-3.5 h-3.5" />
-              <span>Chat</span>
+              <MessageSquare className="w-5 h-5" />
             </button>
           </div>
 
