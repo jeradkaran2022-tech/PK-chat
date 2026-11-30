@@ -90,7 +90,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "ee861da65f8980f72d17dd59e47c91f7"
   }, {
     "url": "index.html",
-    "revision": "b47fab3982935bec1a6b43b71d123408"
+    "revision": "9e221c812d7f0a30ad4365b7c8bc21c1"
   }, {
     "url": "icon-512.png",
     "revision": "5b99c42b4d19618430e2671cfdd2bdc7"
@@ -105,7 +105,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "194c513dc68876eff96642c37281ac07"
   }, {
     "url": "404.html",
-    "revision": "b47fab3982935bec1a6b43b71d123408"
+    "revision": "9e221c812d7f0a30ad4365b7c8bc21c1"
   }, {
     "url": "store-icons/play-store-512.png",
     "revision": "5b99c42b4d19618430e2671cfdd2bdc7"
@@ -140,7 +140,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "url": "assets/taj_mahal_tribute_1794778353258-BcoZmvEi.jpg",
     "revision": null
   }, {
-    "url": "assets/index-e_9HMDZM.js",
+    "url": "assets/index-B5jBbIxv.js",
     "revision": null
   }, {
     "url": "assets/index-APaKMQa7.css",

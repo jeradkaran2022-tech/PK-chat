@@ -57,8 +57,10 @@ jobs:
           if [ ! -d android ]; then
             flutter create --platforms=android --project-name pk_chat .
           fi
-          mkdir -p android/app/src/main/res
-          cp -r assets/app_icons/android/res/* android/app/src/main/res/
+          if [ -d assets/app_icons/android/res ]; then
+            mkdir -p android/app/src/main/res
+            cp -r assets/app_icons/android/res/* android/app/src/main/res/
+          fi
       - run: flutter pub get
       - run: flutter build apk --debug
       - run: flutter build appbundle --debug
@@ -84,8 +86,10 @@ jobs:
           if [ ! -d ios ]; then
             flutter create --platforms=ios --project-name pk_chat .
           fi
-          mkdir -p ios/Runner/Assets.xcassets/AppIcon.appiconset
-          cp -r assets/app_icons/ios/AppIcon.appiconset/* ios/Runner/Assets.xcassets/AppIcon.appiconset/
+          if [ -d assets/app_icons/ios/AppIcon.appiconset ]; then
+            mkdir -p ios/Runner/Assets.xcassets/AppIcon.appiconset
+            cp -r assets/app_icons/ios/AppIcon.appiconset/* ios/Runner/Assets.xcassets/AppIcon.appiconset/
+          fi
           /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName PK Chat" ios/Runner/Info.plist || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string PK Chat" ios/Runner/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleName PK Chat" ios/Runner/Info.plist || true
       - run: flutter pub get
@@ -103,8 +107,11 @@ jobs:
       - name: Bootstrap Windows runner if absent
         shell: pwsh
         run: |
-          if (-not (Test-Path windows)) {
+          if (-not (Test-Path windows/runner/CMakeLists.txt)) {
             flutter create --platforms=windows --project-name pk_chat .
           }
       - run: flutter pub get
-      - run: flutter build windows --debug
+      - name: Build Windows debug app
+        env:
+          _CL_: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS /WX- /wd4238
+        run: flutter build windows --debug

@@ -1,6 +1,8 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'firebase_options.dart';
 import 'screens/home_screen.dart';
@@ -8,24 +10,37 @@ import 'services/notification_service.dart';
 import 'services/phone_auth_service.dart';
 import 'services/pkchat_auth_service.dart';
 
-@pragma('vm:entry-point')
-Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
-  if (Firebase.apps.isEmpty) {
+bool get _supportsBackgroundMessaging =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.android ||
+        defaultTargetPlatform == TargetPlatform.iOS ||
+        defaultTargetPlatform == TargetPlatform.macOS);
+
+Future<void> _ensureFirebaseInitialized() async {
+  if (Firebase.apps.isNotEmpty) return;
+  try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
+  } on UnsupportedError {
+    await Firebase.initializeApp();
   }
+}
+
+@pragma('vm:entry-point')
+Future<void> firebaseBackgroundHandler(RemoteMessage message) async {
+  await _ensureFirebaseInitialized();
   await NotificationService.handleBackground(message);
 }
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
+  await _ensureFirebaseInitialized();
 
-  FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
+  if (_supportsBackgroundMessaging) {
+    FirebaseMessaging.onBackgroundMessage(firebaseBackgroundHandler);
+  }
   await NotificationService.initialize();
 
   runApp(const PKChatApp());

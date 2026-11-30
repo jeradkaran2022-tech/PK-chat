@@ -20,10 +20,11 @@ class DefaultFirebaseOptions {
       return web;
     }
     switch (defaultTargetPlatform) {
+      case TargetPlatform.windows:
+        return windows;
       case TargetPlatform.android:
       case TargetPlatform.iOS:
       case TargetPlatform.macOS:
-      case TargetPlatform.windows:
       case TargetPlatform.linux:
         throw UnsupportedError(
           'Native FirebaseOptions for $defaultTargetPlatform have not been generated yet. '
@@ -44,4 +45,6 @@ class DefaultFirebaseOptions {
     authDomain: 'pkchat-41ef3.firebaseapp.com',
     storageBucket: 'pkchat-41ef3.firebasestorage.app',
   );
+
+  static const FirebaseOptions windows = web;
 }

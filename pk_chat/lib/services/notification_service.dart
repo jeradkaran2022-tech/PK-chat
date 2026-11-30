@@ -26,11 +26,19 @@ class NotificationService {
       GlobalKey<NavigatorState>();
 
   final CallService _callService;
-  final FirebaseMessaging _messaging = FirebaseMessaging.instance;
   StreamSubscription<CallEvent?>? _callKitSub;
   StreamSubscription<RemoteMessage>? _fcmSub;
   String? fcmToken;
   bool _initialized = false;
+
+  static bool get _supportsFcm =>
+      kIsWeb ||
+      defaultTargetPlatform == TargetPlatform.android ||
+      defaultTargetPlatform == TargetPlatform.iOS ||
+      defaultTargetPlatform == TargetPlatform.macOS;
+
+  FirebaseMessaging? get _messaging =>
+      _supportsFcm ? FirebaseMessaging.instance : null;
 
   static bool get _supportsCallKit =>
       !kIsWeb &&
@@ -101,23 +109,28 @@ class NotificationService {
     if (_initialized) return;
     _initialized = true;
 
-    try {
-      await _messaging.requestPermission(
-        alert: true,
-        badge: true,
-        sound: true,
-      );
-      fcmToken = await _messaging.getToken();
-    } catch (_) {
-      // Ignore if running on unsupported desktop/web environment without VAPID/APNs.
-    }
-
-    await _fcmSub?.cancel();
-    _fcmSub = FirebaseMessaging.onMessage.listen((RemoteMessage message) async {
-      if (message.data['type'] == 'incoming_call') {
-        await showCall(message.data);
+    final messaging = _messaging;
+    if (messaging != null) {
+      try {
+        await messaging.requestPermission(
+          alert: true,
+          badge: true,
+          sound: true,
+        );
+        fcmToken = await messaging.getToken();
+      } catch (_) {
+        // Ignore if running on unsupported desktop/web environment without VAPID/APNs.
       }
-    });
+
+      await _fcmSub?.cancel();
+      _fcmSub = FirebaseMessaging.onMessage.listen((
+        RemoteMessage message,
+      ) async {
+        if (message.data['type'] == 'incoming_call') {
+          await showCall(message.data);
+        }
+      });
+    }
 
     if (!_supportsCallKit) return;
 
@@ -195,7 +208,9 @@ class NotificationService {
   }
 
   Future<String?> getFcmToken() async {
-    fcmToken = await _messaging.getToken();
+    final messaging = _messaging;
+    if (messaging == null) return null;
+    fcmToken = await messaging.getToken();
     return fcmToken;
   }
 

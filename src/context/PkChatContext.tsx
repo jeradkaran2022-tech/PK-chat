@@ -4584,10 +4584,15 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
   const updateCallStatus = useCallback(
     async (callId: string, status: CallRecord['status'], durationSeconds = 0) => {
+      if (!auth.currentUser || !callId) return;
+      const safeDuration = Math.max(
+        0,
+        Math.min(86400, Math.floor(Number.isFinite(durationSeconds) ? durationSeconds : 0))
+      );
       try {
         await updateDoc(doc(db, 'call_records', callId), {
           status,
-          durationSeconds,
+          durationSeconds: safeDuration,
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
