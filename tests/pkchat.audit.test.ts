@@ -3865,6 +3865,52 @@ async function main() {
     assert.ok(settingsSrc.includes('Switch Back to Default'));
   });
 
+  await runCase('Unified WhatsApp-Like Calling: Receiver-Only Ringtone, Real-Time WebRTC Offer/Answer + ICE, Phone-to-UID Resolution & Voice Notes', () => {
+    const audioSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/audioTones.ts'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.join(process.cwd(), 'src/context/PkChatContext.tsx'), 'utf8');
+    const incomingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/IncomingCallOverlay.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallsView.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/ChatWorkspace.tsx'), 'utf8');
+
+    // 1. Strict Receiver-Only Ringtone Rule: caller's startOutgoingRingbackLoop must NEVER play pk_full_ringtone.mp3 or custom ringtone music
+    const ringbackFnStart = audioSrc.indexOf('export function startOutgoingRingbackLoop');
+    const ringbackFnEnd = audioSrc.indexOf('export function stopOutgoingRingbackLoop');
+    assert.ok(ringbackFnStart > 0 && ringbackFnEnd > ringbackFnStart, 'startOutgoingRingbackLoop block must exist');
+    const ringbackBody = audioSrc.slice(ringbackFnStart, ringbackFnEnd);
+    assert.equal(
+      ringbackBody.includes('createProvidedRingtoneAudio'),
+      false,
+      'Caller startOutgoingRingbackLoop must NEVER play ringtone song/music'
+    );
+    assert.equal(
+      ringbackBody.includes('new Audio('),
+      false,
+      'Caller startOutgoingRingbackLoop must NEVER play custom ringtone song/music'
+    );
+    assert.ok(incomingSrc.includes('startRingingLoop'), 'IncomingCallOverlay must play ringtone on receiver device');
+    assert.ok(incomingSrc.includes('stopRingingLoop'), 'IncomingCallOverlay must stop ringtone immediately on answer/decline/end');
+
+    // 2. Real-time Firebase + WebRTC signaling (activeCallId sync, answerSdp, ICE gathering, remote audio/video)
+    assert.ok(ctxSrc.includes('setActiveCallId'));
+    assert.ok(ctxSrc.includes('payload.answerSdp = answerSdp.slice(0, 32000)'));
+    assert.ok(incomingSrc.includes('setActiveCallId(activeIncoming.callId)'));
+    assert.ok(incomingSrc.includes('offerSdp: activeIncoming.offerSdp'));
+    assert.ok(callsSrc.includes('waitForIceGatheringComplete'));
+    assert.ok(callsSrc.includes('attachRemoteTracksToPeerConnection'));
+    assert.ok(callsSrc.includes('remoteAudioRef'));
+    assert.ok(callsSrc.includes('remoteVideoRef'));
+    assert.ok(callsSrc.includes('sessionCallIdRef'));
+    assert.ok(callsSrc.includes('lookupUserByPhone(resolvedNumber)'));
+    assert.ok(callsSrc.includes('pkchat-start-outgoing-call'));
+    assert.ok(callsSrc.includes('handleUpgradeAudioToVideo'));
+
+    // 3. Spacious full-screen WhatsApp video call + PiP + Chat/Contacts outgoing call handoff + Voice Note direct send
+    assert.ok(callsSrc.includes('hasRemoteVideo'));
+    assert.ok(chatSrc.includes('launchOutgoingCall'));
+    assert.ok(chatSrc.includes('handleSendActiveRecordingNow'));
+    assert.ok(chatSrc.includes('dataUrl.length <= 240_000'));
+  });
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
   console.log(`\nSummary: ${passedCount} passed, ${failedCount} failed (total ${results.length})\n`);

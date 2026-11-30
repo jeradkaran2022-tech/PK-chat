@@ -411,6 +411,7 @@ interface PkChatContextValue {
   // Calls
   callRecords: CallRecord[];
   activeCall: CallRecord | null;
+  setActiveCallId: (callId: string | null) => void;
   startCall: (params: {
     participantIds: string[];
     callType: 'audio' | 'video';
@@ -419,7 +420,12 @@ interface PkChatContextValue {
     targetPhone?: string;
     offerSdp?: string;
   }) => Promise<CallRecord>;
-  updateCallStatus: (callId: string, status: CallRecord['status'], durationSeconds?: number) => Promise<void>;
+  updateCallStatus: (
+    callId: string,
+    status: CallRecord['status'],
+    durationSeconds?: number,
+    answerSdp?: string
+  ) => Promise<void>;
 
   // Wallpapers
   wallpapers: WallpaperItem[];
@@ -1766,7 +1772,11 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     unsubs.push(
       onSnapshot(
         query(collection(db, 'call_records'), where('participantIds', 'array-contains', uid), limit(30)),
-        (snap) => setCallRecords(snap.docs.map((d) => d.data() as CallRecord)),
+        (snap) => {
+          const docs = snap.docs.map((d) => d.data() as CallRecord);
+          docs.sort((a, b) => toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt));
+          setCallRecords(docs);
+        },
         (err) => handleFirestoreError(err, OperationType.LIST, 'call_records')
       )
     );
@@ -4583,18 +4593,27 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateCallStatus = useCallback(
-    async (callId: string, status: CallRecord['status'], durationSeconds = 0) => {
+    async (
+      callId: string,
+      status: CallRecord['status'],
+      durationSeconds = 0,
+      answerSdp?: string
+    ) => {
       if (!auth.currentUser || !callId) return;
       const safeDuration = Math.max(
         0,
         Math.min(86400, Math.floor(Number.isFinite(durationSeconds) ? durationSeconds : 0))
       );
+      const payload: Record<string, unknown> = {
+        status,
+        durationSeconds: safeDuration,
+        updatedAt: serverTimestamp(),
+      };
+      if (typeof answerSdp === 'string' && answerSdp.trim().length > 0) {
+        payload.answerSdp = answerSdp.slice(0, 32000);
+      }
       try {
-        await updateDoc(doc(db, 'call_records', callId), {
-          status,
-          durationSeconds: safeDuration,
-          updatedAt: serverTimestamp(),
-        });
+        await updateDoc(doc(db, 'call_records', callId), payload);
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `call_records/${callId}`);
       }
@@ -6147,10 +6166,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     });
   }, [firestoreDisasters, officialFeedDisasters]);
 
-  const activeCall = useMemo(
-    () => callRecords.find((c) => c.callId === activeCallId) || callRecords[0] || null,
-    [callRecords, activeCallId]
-  );
+  const activeCall = useMemo(() => {
+    if (activeCallId) {
+      return callRecords.find((c) => c.callId === activeCallId) || null;
+    }
+    return callRecords.find((c) => c.status === 'active' || c.status === 'ringing') || null;
+  }, [callRecords, activeCallId]);
 
   const statuses = useMemo(() => {
     const map = new Map<string, StatusUpdate>();
@@ -6374,6 +6395,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     flushOfflineOutbox,
     callRecords,
     activeCall,
+    setActiveCallId,
     startCall,
     updateCallStatus,
     wallpapers,

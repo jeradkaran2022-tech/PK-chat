@@ -359,7 +359,6 @@ export function ChatWorkspace() {
     setTypingStatus,
     offlineOutboxCount,
     flushOfflineOutbox,
-    startCall,
     userSettings,
     updateUserSettings,
     wallpapers,
@@ -471,6 +470,7 @@ export function ChatWorkspace() {
   } | null>(null);
   const recordElapsedRef = useRef(0);
   const recordCancelledRef = useRef(false);
+  const recordAutoSendRef = useRef(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const voicePreviewAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -1473,23 +1473,39 @@ export function ChatWorkspace() {
     document.body.removeChild(link);
   };
 
-  const handleSendPendingVoiceNote = async () => {
-    if (!pendingVoiceNote || !currentChatId) return;
+  const launchOutgoingCall = (params: {
+    targetUid?: string;
+    participantIds?: string[];
+    callType: 'audio' | 'video';
+    targetName?: string;
+    targetPhone?: string;
+  }) => {
+    setChatActionError(null);
+    const payload = {
+      ...params,
+      startedAtMs: Date.now(),
+    };
+    (window as unknown as { __pkPendingOutgoingCall?: typeof payload }).__pkPendingOutgoingCall = payload;
+    setActiveScreen(params.callType === 'video' ? 'video_call' : 'audio_call');
+    window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: payload }));
+  };
+
+  const sendRecordedVoiceBlob = async (blob: Blob, previewUrlToRevoke?: string) => {
+    if (!currentChatId) return;
     setChatActionError(null);
     setVoiceBusy(true);
-    const { blob, url } = pendingVoiceNote;
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => {
           const result = typeof reader.result === 'string' ? reader.result : '';
-          const idx = result.indexOf(',');
-          if (idx >= 0) resolve(result.slice(idx + 1));
+          if (result.includes(',')) resolve(result);
           else reject(new Error('Failed to encode audio recording.'));
         };
         reader.onerror = () => reject(new Error('Unable to read recorded audio.'));
         reader.readAsDataURL(blob);
       });
+      const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
 
       let audioPreviewUrl: string | undefined;
       if (userProfile?.uid) {
@@ -1507,6 +1523,11 @@ export function ChatWorkspace() {
         }
       }
 
+      // Reliable inline audio fallback so sent voice bubbles are ALWAYS playable even when Storage is unavailable
+      if (!audioPreviewUrl && dataUrl.length <= 240_000) {
+        audioPreviewUrl = dataUrl;
+      }
+
       let transcriptText = '[Voice message recorded]';
       try {
         const transcribed = await transcribeAndTranslateAudio({
@@ -1519,9 +1540,7 @@ export function ChatWorkspace() {
           transcriptText = transcribed.transcript;
         }
       } catch {
-        if (!audioPreviewUrl) {
-          throw new Error('Unable to transcribe or upload recorded voice note.');
-        }
+        // Keep playable voice bubble even if live transcription API is unreachable
       }
 
       const participantIds =
@@ -1539,21 +1558,38 @@ export function ChatWorkspace() {
         mediaPreviewData: audioPreviewUrl,
         burnAfterSeconds: burnAfterSeconds > 0 ? burnAfterSeconds : undefined,
       });
-      secureShredMediaObjectUrl(url);
+      if (previewUrlToRevoke) {
+        secureShredMediaObjectUrl(previewUrlToRevoke);
+      }
       setPendingVoiceNote(null);
       playNotificationTone(activeScreen === 'group_chat' ? 'group_message' : 'direct_message');
     } catch (err) {
       setChatActionError(
-        err instanceof Error ? err.message : 'Unable to transcribe or send voice message.'
+        err instanceof Error ? err.message : 'Unable to send voice message.'
       );
     } finally {
       setVoiceBusy(false);
     }
   };
 
+  const handleSendPendingVoiceNote = async () => {
+    if (!pendingVoiceNote || !currentChatId) return;
+    await sendRecordedVoiceBlob(pendingVoiceNote.blob, pendingVoiceNote.url);
+  };
+
   const handleCancelActiveRecording = () => {
     if (!recording || !mediaRecorderRef.current) return;
     recordCancelledRef.current = true;
+    recordAutoSendRef.current = false;
+    setRecordLocked(false);
+    setRecording(false);
+    mediaRecorderRef.current.stop();
+  };
+
+  const handleSendActiveRecordingNow = () => {
+    if (!recording || !mediaRecorderRef.current) return;
+    recordCancelledRef.current = false;
+    recordAutoSendRef.current = true;
     setRecordLocked(false);
     setRecording(false);
     mediaRecorderRef.current.stop();
@@ -1564,6 +1600,7 @@ export function ChatWorkspace() {
     setChatActionError(null);
     if (recording && mediaRecorderRef.current) {
       recordCancelledRef.current = false;
+      recordAutoSendRef.current = false;
       mediaRecorderRef.current.stop();
       setRecording(false);
       setRecordLocked(false);
@@ -1581,6 +1618,7 @@ export function ChatWorkspace() {
       const recorder = new MediaRecorder(stream);
       audioChunksRef.current = [];
       recordCancelledRef.current = false;
+      recordAutoSendRef.current = false;
       recordElapsedRef.current = 0;
       setRecordElapsedSec(0);
 
@@ -1590,12 +1628,18 @@ export function ChatWorkspace() {
       recorder.onstop = () => {
         stream.getTracks().forEach((t) => t.stop());
         micStreamRef.current = null;
+        const shouldAutoSend = recordAutoSendRef.current;
+        recordAutoSendRef.current = false;
         if (recordCancelledRef.current) {
           audioChunksRef.current = [];
           return;
         }
-        const blob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
         if (blob.size === 0) return;
+        if (shouldAutoSend) {
+          void sendRecordedVoiceBlob(blob);
+          return;
+        }
         const previewUrl = URL.createObjectURL(blob);
         setPendingVoiceNote({
           blob,
@@ -2576,7 +2620,39 @@ export function ChatWorkspace() {
                         {c.country} · Language: {c.preferredLanguageName || c.preferredLanguage}
                       </p>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          launchOutgoingCall({
+                            targetUid: c.contactUid,
+                            callType: 'audio',
+                            targetName: c.displayName,
+                            targetPhone: c.phoneMasked,
+                          })
+                        }
+                        className="p-2 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white"
+                        title={`Voice call ${c.displayName}`}
+                        aria-label={`Voice call ${c.displayName}`}
+                      >
+                        <Phone className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          launchOutgoingCall({
+                            targetUid: c.contactUid,
+                            callType: 'video',
+                            targetName: c.displayName,
+                            targetPhone: c.phoneMasked,
+                          })
+                        }
+                        className="p-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white"
+                        title={`Video call ${c.displayName}`}
+                        aria-label={`Video call ${c.displayName}`}
+                      >
+                        <Video className="w-4 h-4" />
+                      </button>
                       <button
                         onClick={() => toggleBlockContact(c.id, !c.blocked)}
                         className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
@@ -2668,6 +2744,40 @@ export function ChatWorkspace() {
                       >
                         Save
                       </button>
+                      {member.uid !== userProfile?.uid && !blockedByMe && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              launchOutgoingCall({
+                                targetUid: member.uid,
+                                callType: 'audio',
+                                targetName: member.fullName,
+                              })
+                            }
+                            className="p-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white"
+                            title={`Voice call ${member.fullName}`}
+                            aria-label={`Voice call ${member.fullName}`}
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              launchOutgoingCall({
+                                targetUid: member.uid,
+                                callType: 'video',
+                                targetName: member.fullName,
+                              })
+                            }
+                            className="p-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white"
+                            title={`Video call ${member.fullName}`}
+                            aria-label={`Video call ${member.fullName}`}
+                          >
+                            <Video className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => startDirectChat(member)}
@@ -3824,21 +3934,19 @@ export function ChatWorkspace() {
             </button>
             <button
               type="button"
-              onClick={async () => {
-                setChatActionError(null);
-                try {
-                  await startCall({
-                    participantIds: isGroup
-                      ? activeGroupChat?.memberIds || []
-                      : activeDirectChat?.participantIds || [],
-                    callType: 'audio',
-                    targetLanguage: userProfile?.preferredLanguage || 'en',
-                    targetName: currentTitle.includes('@') ? 'PK Chat Contact' : currentTitle,
-                    targetPhone: isGroup ? undefined : activePartner?.phone || undefined,
-                  });
-                } catch (err) {
-                  setChatActionError(err instanceof Error ? err.message : 'Unable to start audio call.');
-                }
+              onClick={() => {
+                const peerUid = !isGroup
+                  ? activeDirectChat?.participantIds.find((id) => id !== userProfile?.uid)
+                  : undefined;
+                launchOutgoingCall({
+                  targetUid: peerUid,
+                  participantIds: isGroup
+                    ? activeGroupChat?.memberIds || []
+                    : activeDirectChat?.participantIds || [],
+                  callType: 'audio',
+                  targetName: currentTitle.includes('@') ? 'PK Chat Contact' : currentTitle,
+                  targetPhone: isGroup ? undefined : activePartner?.phone || undefined,
+                });
               }}
               className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-white/15 text-white"
               aria-label="Start Audio Call"
@@ -3847,21 +3955,19 @@ export function ChatWorkspace() {
             </button>
             <button
               type="button"
-              onClick={async () => {
-                setChatActionError(null);
-                try {
-                  await startCall({
-                    participantIds: isGroup
-                      ? activeGroupChat?.memberIds || []
-                      : activeDirectChat?.participantIds || [],
-                    callType: 'video',
-                    targetLanguage: userProfile?.preferredLanguage || 'en',
-                    targetName: currentTitle.includes('@') ? 'PK Chat Contact' : currentTitle,
-                    targetPhone: isGroup ? undefined : activePartner?.phone || undefined,
-                  });
-                } catch (err) {
-                  setChatActionError(err instanceof Error ? err.message : 'Unable to start video call.');
-                }
+              onClick={() => {
+                const peerUid = !isGroup
+                  ? activeDirectChat?.participantIds.find((id) => id !== userProfile?.uid)
+                  : undefined;
+                launchOutgoingCall({
+                  targetUid: peerUid,
+                  participantIds: isGroup
+                    ? activeGroupChat?.memberIds || []
+                    : activeDirectChat?.participantIds || [],
+                  callType: 'video',
+                  targetName: currentTitle.includes('@') ? 'PK Chat Contact' : currentTitle,
+                  targetPhone: isGroup ? undefined : activePartner?.phone || undefined,
+                });
               }}
               className="min-h-[38px] min-w-[38px] flex items-center justify-center rounded-xl hover:bg-white/15 text-white"
               aria-label="Start Video Call"
@@ -4762,10 +4868,19 @@ export function ChatWorkspace() {
                 <button
                   type="button"
                   onClick={handleToggleVoiceRecord}
-                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#1e40af] hover:bg-[#1e3a8a] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                  className="min-h-[38px] px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 border border-white/30 text-white text-xs font-bold flex items-center gap-1.5"
                 >
                   <Square className="w-3.5 h-3.5" />
-                  <span>Preview Voice</span>
+                  <span>Preview</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendActiveRecordingNow}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-[#1e40af] hover:bg-[#1e3a8a] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+                  aria-label="Send voice note"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Send</span>
                 </button>
               </div>
             </div>

@@ -28,7 +28,7 @@ function sanitizeIncomingDisplayName(raw?: string): string {
 }
 
 export function IncomingCallOverlay() {
-  const { callRecords, userProfile, contacts, updateCallStatus, setActiveScreen } = usePkChat();
+  const { callRecords, userProfile, contacts, updateCallStatus, setActiveScreen, setActiveCallId } = usePkChat();
   const [simulatedCall, setSimulatedCall] = useState<SimulatedIncomingCall | null>(null);
   const [dismissedCallId, setDismissedCallId] = useState<string | null>(null);
   const [mutedRing, setMutedRing] = useState(false);
@@ -78,6 +78,7 @@ export function IncomingCallOverlay() {
   const activeIncoming = realIncomingCall
     ? {
         callId: realIncomingCall.callId,
+        callerId: realIncomingCall.callerId,
         callerName: sanitizeIncomingDisplayName(matchedContact?.displayName || realIncomingCall.callerName),
         callerPhone:
           realIncomingCall.callerPhone ||
@@ -85,11 +86,14 @@ export function IncomingCallOverlay() {
           undefined,
         callType: realIncomingCall.callType,
         isGroup: (realIncomingCall.participantIds?.length || 0) > 2,
+        offerSdp: realIncomingCall.offerSdp,
         isSimulated: false,
       }
     : simulatedCall
       ? {
           ...simulatedCall,
+          callerId: '',
+          offerSdp: undefined as string | undefined,
           isSimulated: true,
         }
       : null;
@@ -105,10 +109,11 @@ export function IncomingCallOverlay() {
 
   useEffect(() => {
     if (!activeCallKey) {
+      stopRingingLoop();
       return undefined;
     }
     setMutedRing(false);
-    // Start full-length continuous natural music playback once per incoming call
+    // Play incoming call ringtone ONLY on the receiver's device until answered, declined, canceled, missed, or ended
     startRingingLoop(undefined, activeCallIsGroup ? 'group_call' : 'direct_call');
 
     const ringTimeoutMs = Math.max(DEFAULT_RING_TIMEOUT_MS, FULL_TRACK_RING_TIMEOUT_MS);
@@ -137,24 +142,30 @@ export function IncomingCallOverlay() {
     stopOutgoingRingbackLoop();
     const handoff = {
       callId: activeIncoming.callId,
+      callerId: activeIncoming.callerId,
       callerName: activeIncoming.callerName,
       callerPhone: activeIncoming.callerPhone,
       callType: activeIncoming.callType,
       isGroup: activeIncoming.isGroup,
+      offerSdp: activeIncoming.offerSdp,
       isSimulated: activeIncoming.isSimulated,
       answeredAtMs: Date.now(),
     };
     (window as unknown as { __pkPendingAnsweredCall?: typeof handoff }).__pkPendingAnsweredCall = handoff;
-    window.dispatchEvent(new CustomEvent('pkchat-call-answered', { detail: handoff }));
 
     if (activeIncoming.isSimulated) {
       setSimulatedCall(null);
       setActiveScreen(activeIncoming.callType === 'video' ? 'video_call' : 'audio_call');
+      window.dispatchEvent(new CustomEvent('pkchat-call-answered', { detail: handoff }));
       return;
     }
 
     setDismissedCallId(activeIncoming.callId);
+    setActiveCallId(activeIncoming.callId);
     setActiveScreen(activeIncoming.callType === 'video' ? 'video_call' : 'audio_call');
+    window.dispatchEvent(new CustomEvent('pkchat-call-answered', { detail: handoff }));
+    // Immediately mark active so caller transitions from Ringing to Connected right away;
+    // CallsView follows up with answerSdp once WebRTC ICE candidates finish gathering.
     void updateCallStatus(activeIncoming.callId, 'active', 0).catch(() => {
       // Navigate immediately even if status update completes asynchronously
     });
@@ -168,6 +179,7 @@ export function IncomingCallOverlay() {
       return;
     }
     setDismissedCallId(activeIncoming.callId);
+    setActiveCallId(null);
     try {
       await updateCallStatus(activeIncoming.callId, 'ended', 0);
     } catch {

@@ -1383,106 +1383,16 @@ export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
 }
 
 export function startOutgoingRingbackLoop(options?: { speakerOn?: boolean }): void {
+  // STRICT RECEIVER-ONLY RINGTONE RULE:
+  // Never play pk_full_ringtone.mp3 or any ringtone song/music on the caller's device
+  // when dialing from the dial pad or pressing Call. Ringtone audio plays ONLY on the
+  // receiver's device via startRingingLoop() when an incoming call arrives.
   stopRingingLoop();
   stopOutgoingRingbackLoop();
   if (typeof window === 'undefined') return;
   installAudioGestureUnlock();
   ringbackSpeakerOn = Boolean(options?.speakerOn);
   ringbackActive = true;
-
-  if (!isMasterSoundEnabled() || typeof Audio === 'undefined') {
-    return;
-  }
-
-  const selectedPreset = getSelectedRingtonePreset('direct_call');
-  if (selectedPreset === 'silent') {
-    return;
-  }
-
-  if (selectedPreset === 'custom') {
-    const customTrack = getCustomAudioTrack('direct_call');
-    if (customTrack?.dataUrl) {
-      try {
-        const customAudio = new Audio(customTrack.dataUrl);
-        customAudio.preload = 'auto';
-        customAudio.loop = true;
-        customAudio.playbackRate = 1.0;
-        customAudio.defaultPlaybackRate = 1.0;
-        customAudio.volume = ringbackSpeakerOn ? 0.78 : 0.42;
-        customAudio.addEventListener('ended', () => {
-          if (activeRingbackAudioEl === customAudio && ringbackActive) {
-            try {
-              customAudio.currentTime = 0;
-              void customAudio.play().catch(() => {});
-            } catch {
-              // ignore
-            }
-          }
-        });
-        activeRingbackAudioEl = customAudio;
-        void customAudio.play().catch(() => {});
-        return;
-      } catch {
-        // Fall through cleanly to the sole default music file if custom track fails
-      }
-    }
-  }
-
-  const attemptStart = (useFallbackSource: boolean): void => {
-    try {
-      const audio = createProvidedRingtoneAudio(
-        ringbackSpeakerOn ? 0.78 : 0.42,
-        true,
-        useFallbackSource
-      );
-      // Natural full-length repeat at the end of the music file (zero chopping or cadence pulsing)
-      audio.addEventListener('ended', () => {
-        if (activeRingbackAudioEl === audio && ringbackActive) {
-          try {
-            audio.currentTime = 0;
-            void audio.play().catch(() => {});
-          } catch {
-            // ignore
-          }
-        }
-      });
-      if (!useFallbackSource) {
-        audio.addEventListener(
-          'error',
-          () => {
-            if (activeRingbackAudioEl === audio && ringbackActive) {
-              attemptStart(true);
-            }
-          },
-          { once: true }
-        );
-      }
-      activeRingbackAudioEl = audio;
-      const playPromise = audio.play();
-      if (playPromise && typeof playPromise.catch === 'function') {
-        void playPromise.catch((err: unknown) => {
-          if (activeRingbackAudioEl !== audio || !ringbackActive) return;
-          const errName = (err as { name?: string } | null)?.name;
-          if (!useFallbackSource && errName !== 'NotAllowedError') {
-            attemptStart(true);
-            return;
-          }
-          // Autoplay restricted before gesture: retry pk_full_ringtone.mp3 on next gesture, never synthesize
-          pendingRingbackAutoplayRetry = () => {
-            if (ringbackActive && activeRingbackAudioEl === audio) {
-              void audio.play().catch(() => {});
-            }
-          };
-        });
-      }
-    } catch {
-      if (!useFallbackSource) {
-        attemptStart(true);
-      }
-    }
-  };
-
-  attemptStart(false);
 }
 
 export function stopOutgoingRingbackLoop(): void {

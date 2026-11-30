@@ -83,13 +83,50 @@ function sanitizeCallLabel(raw?: string | null): string {
   return trimmed;
 }
 
+function buildRtcIceServers(): RTCIceServer[] {
+  const iceServers: RTCIceServer[] = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+  const turnUrl = import.meta.env.VITE_TURN_URL;
+  if (turnUrl) {
+    iceServers.push({
+      urls: turnUrl,
+      username: import.meta.env.VITE_TURN_USERNAME || undefined,
+      credential: import.meta.env.VITE_TURN_CREDENTIAL || undefined,
+    });
+  }
+  return iceServers;
+}
+
+function waitForIceGatheringComplete(pc: RTCPeerConnection, timeoutMs = 1200): Promise<void> {
+  if (pc.iceGatheringState === 'complete') return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      pc.removeEventListener('icegatheringstatechange', onState);
+      window.clearTimeout(timer);
+      resolve();
+    };
+    const onState = () => {
+      if (pc.iceGatheringState === 'complete') finish();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    pc.addEventListener('icegatheringstatechange', onState);
+  });
+}
+
 export function CallsView() {
   const {
     activeScreen,
     setActiveScreen,
     userProfile,
     languagePref,
+    callRecords,
     activeCall,
+    setActiveCallId,
     startCall,
     updateCallStatus,
     contacts,
@@ -215,14 +252,18 @@ export function CallsView() {
   const [callPhase, setCallPhase] = useState<'idle' | 'ringing' | 'connected'>('idle');
   const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [showCallOverlay, setShowCallOverlay] = useState(false);
-  const [showCaptionsInOverlay, setShowCaptionsInOverlay] = useState(true);
+  const [showCaptionsInOverlay, setShowCaptionsInOverlay] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [screenShareFallbackActive, setScreenShareFallbackActive] = useState(false);
   const [beautyFilterEnabled, setBeautyFilterEnabled] = useState(true);
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const overlayVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const screenFallbackTimerRef = useRef<number | null>(null);
   const recorderOwnStreamRef = useRef<MediaStream | null>(null);
@@ -230,6 +271,7 @@ export function CallsView() {
   const isUnmountedRef = useRef(false);
   const audioChunksRef = useRef<Blob[]>([]);
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const sessionCallIdRef = useRef<string | null>(null);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const keepListeningRef = useRef(false);
   const speechRestartTimerRef = useRef<number | null>(null);
@@ -790,6 +832,47 @@ export function CallsView() {
     return true;
   }, []);
 
+  const attachRemoteTracksToPeerConnection = useCallback((pc: RTCPeerConnection) => {
+    const remoteStream = new MediaStream();
+    remoteStreamRef.current = remoteStream;
+
+    pc.ontrack = (event) => {
+      const incomingTracks =
+        event.streams && event.streams[0]
+          ? event.streams[0].getTracks()
+          : event.track
+            ? [event.track]
+            : [];
+      for (const tr of incomingTracks) {
+        if (!remoteStream.getTracks().some((existing) => existing.id === tr.id)) {
+          remoteStream.addTrack(tr);
+        }
+        if (tr.kind === 'video') {
+          setHasRemoteVideo(true);
+          tr.onended = () => {
+            if (!remoteStream.getVideoTracks().some((vt) => vt.readyState === 'live')) {
+              setHasRemoteVideo(false);
+            }
+          };
+        }
+      }
+      if (remoteAudioRef.current) {
+        if (remoteAudioRef.current.srcObject !== remoteStream) {
+          remoteAudioRef.current.srcObject = remoteStream;
+        }
+        remoteAudioRef.current.muted = false;
+        remoteAudioRef.current.volume = speakerOnRef.current ? 1.0 : 0.72;
+        remoteAudioRef.current.play().catch(() => {});
+      }
+      if (remoteVideoRef.current && remoteStream.getVideoTracks().length > 0) {
+        if (remoteVideoRef.current.srcObject !== remoteStream) {
+          remoteVideoRef.current.srcObject = remoteStream;
+        }
+        remoteVideoRef.current.play().catch(() => {});
+      }
+    };
+  }, []);
+
   const stopMediaTracks = useCallback(() => {
     stopRingingLoop();
     stopOutgoingRingbackLoop();
@@ -805,6 +888,15 @@ export function CallsView() {
     setScreenShareFallbackActive(false);
     streamRef.current?.getTracks().forEach((tr) => tr.stop());
     streamRef.current = null;
+    remoteStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    remoteStreamRef.current = null;
+    setHasRemoteVideo(false);
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.srcObject = null;
+    }
+    if (remoteVideoRef.current) {
+      remoteVideoRef.current.srcObject = null;
+    }
     recorderOwnStreamRef.current?.getTracks().forEach((tr) => tr.stop());
     recorderOwnStreamRef.current = null;
     pcRef.current?.close();
@@ -829,6 +921,9 @@ export function CallsView() {
   useEffect(() => {
     speakerOnRef.current = speakerOn;
     setRingbackSpeakerMode(speakerOn);
+    if (remoteAudioRef.current) {
+      remoteAudioRef.current.volume = speakerOn ? 1.0 : 0.72;
+    }
   }, [speakerOn]);
 
   useEffect(() => {
@@ -845,8 +940,8 @@ export function CallsView() {
 
   const isOutgoingCallRinging = callPhase === 'ringing' && callStatusLabel !== 'Offline';
 
-  // Play the full music continuously from start to finish & repeat naturally while waiting for answer.
-  // Never restart or chop playback on speaker toggles, label updates, or Firestore callId sync.
+  // Outgoing call timeout management — NEVER plays ringtone song/music on the caller's device
+  // (receiver-only ringtone rule enforced in audioTones.ts & IncomingCallOverlay.tsx).
   useEffect(() => {
     if (isOutgoingCallRinging) {
       startOutgoingRingbackLoop({ speakerOn: speakerOnRef.current });
@@ -860,7 +955,8 @@ export function CallsView() {
         setShowCallOverlay(false);
         setCallState('ended');
         setMediaError('No answer (Call timed out).');
-        const currentCallId = activeCallIdRef.current;
+        const currentCallId = sessionCallIdRef.current || activeCallIdRef.current;
+        sessionCallIdRef.current = null;
         if (currentCallId) {
           void updateCallStatusRef.current(currentCallId, 'missed', 0).catch(() => {});
         }
@@ -950,7 +1046,13 @@ export function CallsView() {
       }
       localVideoRef.current.play().catch(() => {});
     }
-  }, [showCallOverlay, isVideo, callPhase, cameraFacing, cameraOff, isScreenSharing]);
+    if (showCallOverlay && isVideo && hasRemoteVideo && remoteStreamRef.current && remoteVideoRef.current) {
+      if (remoteVideoRef.current.srcObject !== remoteStreamRef.current) {
+        remoteVideoRef.current.srcObject = remoteStreamRef.current;
+      }
+      remoteVideoRef.current.play().catch(() => {});
+    }
+  }, [showCallOverlay, isVideo, callPhase, cameraFacing, cameraOff, isScreenSharing, hasRemoteVideo]);
 
   useEffect(() => {
     return () => {
@@ -958,18 +1060,28 @@ export function CallsView() {
     };
   }, []);
 
+  const callRecordsRef = useRef(callRecords);
+  callRecordsRef.current = callRecords;
+
   const applyAnsweredCallHandoff = useCallback(
     async (handoff: {
       callId: string;
+      callerId?: string;
       callerName: string;
       callerPhone?: string;
       callType: 'audio' | 'video';
       isGroup?: boolean;
+      offerSdp?: string;
+      isSimulated?: boolean;
       answeredAtMs?: number;
     }) => {
       stopRingingLoop();
       stopOutgoingRingbackLoop();
       setMediaError(null);
+      sessionCallIdRef.current = handoff.callId;
+      if (!handoff.isSimulated) {
+        setActiveCallId(handoff.callId);
+      }
       const wantVideo = handoff.callType === 'video';
       const label = sanitizeCallLabel(handoff.callerName);
       const callerPhone = handoff.callerPhone?.trim();
@@ -995,13 +1107,9 @@ export function CallsView() {
       setCallState('active');
       setDurationSec(0);
       setCameraOff(!wantVideo);
-      setSpeakerOn(true);
-      setRingbackSpeakerMode(true);
+      setSpeakerOn(wantVideo);
+      setRingbackSpeakerMode(wantVideo);
       setShowCallOverlay(true);
-      if (settingsRef.current.voiceLocationMode === 'external') {
-        setShowCaptionsInOverlay(true);
-        startContinuousSpeechRecognition(true);
-      }
 
       const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
       const effective = conn?.effectiveType;
@@ -1024,7 +1132,8 @@ export function CallsView() {
               }
           : false;
 
-      if (!streamRef.current && navigator.mediaDevices?.getUserMedia) {
+      let localStream = streamRef.current;
+      if (!localStream && navigator.mediaDevices?.getUserMedia) {
         try {
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
@@ -1038,6 +1147,7 @@ export function CallsView() {
             return;
           }
           streamRef.current = stream;
+          localStream = stream;
           if (overlayVideoRef.current && wantVideo) {
             overlayVideoRef.current.srcObject = stream;
             overlayVideoRef.current.play().catch(() => {});
@@ -1049,18 +1159,51 @@ export function CallsView() {
           // Keep active live call overlay responsive smoothly even if browser camera/mic permission is denied
         }
       }
+
+      // Complete real two-way WebRTC answer handshake when an offerSdp is present on Firestore call_records
+      if (!handoff.isSimulated && typeof RTCPeerConnection !== 'undefined') {
+        const recordFromStore = callRecordsRef.current.find((c) => c.callId === handoff.callId);
+        const remoteOfferSdp = handoff.offerSdp || recordFromStore?.offerSdp;
+        if (remoteOfferSdp) {
+          try {
+            pcRef.current?.close();
+            const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
+            pcRef.current = pc;
+            attachRemoteTracksToPeerConnection(pc);
+            if (localStream) {
+              localStream.getTracks().forEach((track) => pc.addTrack(track, localStream!));
+            }
+            await pc.setRemoteDescription(
+              new RTCSessionDescription({ type: 'offer', sdp: remoteOfferSdp })
+            );
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            await waitForIceGatheringComplete(pc, 1200);
+            const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
+            if (!isUnmountedRef.current && sessionCallIdRef.current === handoff.callId) {
+              await updateCallStatusRef.current(handoff.callId, 'active', 0, finalAnswerSdp);
+            }
+          } catch {
+            // Even if WebRTC answer fails on restricted browser, keep active call status clean
+            void updateCallStatusRef.current(handoff.callId, 'active', 0).catch(() => {});
+          }
+        }
+      }
     },
-    [lowBandwidth, noiseReduction, startContinuousSpeechRecognition]
+    [attachRemoteTracksToPeerConnection, lowBandwidth, noiseReduction, setActiveCallId]
   );
 
   useEffect(() => {
     const win = window as unknown as {
       __pkPendingAnsweredCall?: {
         callId: string;
+        callerId?: string;
         callerName: string;
         callerPhone?: string;
         callType: 'audio' | 'video';
         isGroup?: boolean;
+        offerSdp?: string;
+        isSimulated?: boolean;
         answeredAtMs?: number;
       };
     };
@@ -1074,10 +1217,13 @@ export function CallsView() {
       const detail = (
         ev as CustomEvent<{
           callId: string;
+          callerId?: string;
           callerName: string;
           callerPhone?: string;
           callType: 'audio' | 'video';
           isGroup?: boolean;
+          offerSdp?: string;
+          isSimulated?: boolean;
           answeredAtMs?: number;
         }>
       ).detail;
@@ -1095,6 +1241,10 @@ export function CallsView() {
   // Listen for real remote peer acceptance (Firestore activeCall answerSdp / status === 'active')
   useEffect(() => {
     if (!activeCall) return;
+    // Ignore stale/unrelated historical call documents so a previous ended call never terminates a new call
+    if (sessionCallIdRef.current && activeCall.callId !== sessionCallIdRef.current) {
+      return;
+    }
     if (activeCall.answerSdp && pcRef.current && pcRef.current.signalingState === 'have-local-offer') {
       pcRef.current
         .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: activeCall.answerSdp }))
@@ -1109,11 +1259,12 @@ export function CallsView() {
       setCallStatusLabel('Connected');
       setDurationSec(0);
       setCallState('active');
-      if (settingsRef.current.voiceLocationMode === 'external') {
-        setShowCaptionsInOverlay(true);
-        startContinuousSpeechRecognition(true);
-      }
-    } else if ((activeCall.status === 'ended' || activeCall.status === 'missed') && callPhase !== 'idle') {
+    } else if (
+      (activeCall.status === 'ended' || activeCall.status === 'missed') &&
+      callPhase !== 'idle' &&
+      !isLocalPreview
+    ) {
+      sessionCallIdRef.current = null;
       stopMediaTracks();
       setIsLocalPreview(false);
       setCallPhase('idle');
@@ -1121,27 +1272,68 @@ export function CallsView() {
       setShowCallOverlay(false);
       setCallState('ended');
     }
-  }, [activeCall, activeCall?.answerSdp, activeCall?.status, callPhase, startContinuousSpeechRecognition, stopMediaTracks]);
+  }, [activeCall, activeCall?.callId, activeCall?.answerSdp, activeCall?.status, callPhase, isLocalPreview, stopMediaTracks]);
 
-  const handleStartLiveCall = async (
-    targetOverride?: { label: string; number: string; onlineStatus?: 'online' | 'offline'; intentionalDataOff?: boolean },
+  const handleStartLiveCall = useCallback(async (
+    targetOverride?: {
+      label: string;
+      number: string;
+      targetUid?: string;
+      participantIds?: string[];
+      onlineStatus?: 'online' | 'offline';
+      intentionalDataOff?: boolean;
+    },
     callTypeOverride?: 'audio' | 'video'
   ) => {
     const targetIsVideo = callTypeOverride ? callTypeOverride === 'video' : isVideo;
     setMediaError(null);
     const resolvedNumber = targetOverride?.number || dialNumber.trim() || 'PK Chat Secure Line';
-    const resolvedLabel = targetOverride?.label || (dialNumber.trim() || userProfile?.fullName || 'PK Chat Contact');
+    let resolvedLabel = targetOverride?.label || (dialNumber.trim() || userProfile?.fullName || 'PK Chat Contact');
     const cleanDigits = resolvedNumber.replace(/\D/g, '');
     const initials =
       cleanDigits.length >= 2
         ? cleanDigits.slice(-2)
         : resolvedLabel.trim().slice(0, 2).toUpperCase() || 'PK';
 
-    const matchedProfile = directoryProfiles.find(
-      (p) =>
-        p.fullName.toLowerCase() === resolvedLabel.toLowerCase() ||
-        contacts.some((c) => c.contactUid === p.uid && c.displayName.toLowerCase() === resolvedLabel.toLowerCase())
-    );
+    // 1. Resolve target Firebase UID reliably across explicit UID, saved contacts, directory, and phone_directory
+    let resolvedTargetUid = targetOverride?.targetUid;
+    let matchedProfile = resolvedTargetUid
+      ? directoryProfiles.find((p) => p.uid === resolvedTargetUid)
+      : directoryProfiles.find(
+          (p) =>
+            p.fullName.toLowerCase() === resolvedLabel.toLowerCase() ||
+            contacts.some((c) => c.contactUid === p.uid && c.displayName.toLowerCase() === resolvedLabel.toLowerCase())
+        );
+
+    if (!resolvedTargetUid && matchedProfile?.uid && matchedProfile.uid !== userProfile?.uid) {
+      resolvedTargetUid = matchedProfile.uid;
+    }
+
+    if (!resolvedTargetUid && cleanDigits.length >= 6) {
+      const contactByPhone = contacts.find(
+        (c) => (c.phoneMasked || '').replace(/\D/g, '').slice(-7) === cleanDigits.slice(-7)
+      );
+      if (contactByPhone && contactByPhone.contactUid !== userProfile?.uid) {
+        resolvedTargetUid = contactByPhone.contactUid;
+        if (!targetOverride?.label) resolvedLabel = contactByPhone.displayName;
+      }
+    }
+
+    if (!resolvedTargetUid && cleanDigits.length >= 6) {
+      try {
+        const phoneMatch = await lookupUserByPhone(resolvedNumber);
+        if (phoneMatch && phoneMatch.userId !== userProfile?.uid) {
+          resolvedTargetUid = phoneMatch.userId;
+          if (!targetOverride?.label || resolvedLabel === resolvedNumber) {
+            resolvedLabel = phoneMatch.fullName || resolvedLabel;
+          }
+          matchedProfile = directoryProfiles.find((p) => p.uid === phoneMatch.userId) || matchedProfile;
+        }
+      } catch {
+        // Proceed gracefully even if phone lookup is offline
+      }
+    }
+
     const rawTargetStatus =
       targetOverride?.onlineStatus ?? matchedProfile?.onlineStatus ?? (networkOnline ? 'online' : 'offline');
     const resolvedOnlineStatus: 'online' | 'offline' =
@@ -1163,7 +1355,7 @@ export function CallsView() {
           : 'last seen today';
 
     setActiveDialedTarget({
-      label: resolvedLabel,
+      label: sanitizeCallLabel(resolvedLabel),
       number: resolvedNumber,
       initials,
       onlineStatus: resolvedOnlineStatus,
@@ -1185,7 +1377,10 @@ export function CallsView() {
       setRingbackSpeakerMode(true);
     }
 
+    // Ensure caller never plays incoming ringtone music when dialing or pressing Call
+    stopRingingLoop();
     setIsLocalPreview(false);
+    setShowDialPad(false);
     setCallPhase('ringing');
     setShowCallOverlay(true);
     setDurationSec(0);
@@ -1247,17 +1442,8 @@ export function CallsView() {
         overlayVideoRef.current.play().catch(() => {});
       }
 
-      const iceServers: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
-      const turnUrl = import.meta.env.VITE_TURN_URL;
-      if (turnUrl) {
-        iceServers.push({
-          urls: turnUrl,
-          username: import.meta.env.VITE_TURN_USERNAME || undefined,
-          credential: import.meta.env.VITE_TURN_CREDENTIAL || undefined,
-        });
-      }
-
-      const pc = new RTCPeerConnection({ iceServers });
+      const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
+      attachRemoteTracksToPeerConnection(pc);
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           stopOutgoingRingbackLoop();
@@ -1265,17 +1451,14 @@ export function CallsView() {
           setCallState('active');
           setCallPhase('connected');
           setCallStatusLabel('Connected');
-          if (settingsRef.current.voiceLocationMode === 'external') {
-            setShowCaptionsInOverlay(true);
-            startContinuousSpeechRecognition(true);
-          }
         }
       };
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
+      await waitForIceGatheringComplete(pc, 1200);
       pcRef.current = pc;
-      offerSdp = offer.sdp;
+      offerSdp = pc.localDescription?.sdp || offer.sdp;
     } catch (mediaErr) {
       setMediaError(
         mediaErr instanceof Error
@@ -1285,12 +1468,13 @@ export function CallsView() {
     }
 
     try {
-      const targetIds =
-        matchedProfile?.uid && matchedProfile.uid !== userProfile?.uid
-          ? [userProfile?.uid || '', matchedProfile.uid]
+      const baseParticipants = targetOverride?.participantIds?.length
+        ? targetOverride.participantIds
+        : resolvedTargetUid && resolvedTargetUid !== userProfile?.uid
+          ? [userProfile?.uid || '', resolvedTargetUid]
           : [userProfile?.uid || ''];
-      await startCall({
-        participantIds: targetIds,
+      const createdCall = await startCall({
+        participantIds: Array.from(new Set([userProfile?.uid || '', ...baseParticipants].filter(Boolean))),
         callType: targetIsVideo ? 'video' : 'audio',
         targetLanguage: speakerBLangCode,
         offerSdp,
@@ -1298,8 +1482,10 @@ export function CallsView() {
         targetPhone:
           resolvedNumber && resolvedNumber !== 'PK Chat Secure Line' ? resolvedNumber : undefined,
       });
-      // Stay honestly in 'ringing' / 'connecting' until remote peer sends an answer or user ends/switches to carrier tel:
+      sessionCallIdRef.current = createdCall.callId;
+      // Stay honestly in 'ringing' / 'connecting' until remote peer answers or user ends/switches to carrier tel:
     } catch (callErr) {
+      sessionCallIdRef.current = null;
       stopMediaTracks();
       setMediaError(
         callErr instanceof Error ? callErr.message : 'Unable to start call right now.'
@@ -1310,20 +1496,137 @@ export function CallsView() {
       setShowCallOverlay(false);
       setCallState('idle');
     }
-  };
+  }, [
+    attachRemoteTracksToPeerConnection,
+    contacts,
+    dialNumber,
+    directoryProfiles,
+    emergencyContacts,
+    intentionalDataOff,
+    isVideo,
+    lookupUserByPhone,
+    lowBandwidth,
+    networkOnline,
+    noiseReduction,
+    speakerBLangCode,
+    speakerOn,
+    startCall,
+    stopMediaTracks,
+    userProfile?.fullName,
+    userProfile?.uid,
+  ]);
+
+  const handleStartLiveCallRef = useRef(handleStartLiveCall);
+  handleStartLiveCallRef.current = handleStartLiveCall;
+
+  // Pick up outgoing calls initiated from ChatWorkspace (1-on-1 chat, Group chat, or Contacts)
+  useEffect(() => {
+    type PendingOutgoingCall = {
+      targetUid?: string;
+      participantIds?: string[];
+      callType: 'audio' | 'video';
+      targetName?: string;
+      targetPhone?: string;
+      startedAtMs?: number;
+    };
+    const win = window as unknown as { __pkPendingOutgoingCall?: PendingOutgoingCall };
+    const consumeOutgoing = (detail?: PendingOutgoingCall) => {
+      if (!detail) return;
+      if (detail.startedAtMs && Date.now() - detail.startedAtMs > 15000) return;
+      win.__pkPendingOutgoingCall = undefined;
+      void handleStartLiveCallRef.current(
+        {
+          label: sanitizeCallLabel(detail.targetName),
+          number: detail.targetPhone?.trim() || 'PK Chat Secure Line',
+          targetUid: detail.targetUid,
+          participantIds: detail.participantIds,
+        },
+        detail.callType
+      );
+    };
+
+    if (win.__pkPendingOutgoingCall) {
+      consumeOutgoing(win.__pkPendingOutgoingCall);
+    }
+
+    const onStartOutgoing = (ev: Event) => {
+      consumeOutgoing((ev as CustomEvent<PendingOutgoingCall>).detail);
+    };
+    window.addEventListener('pkchat-start-outgoing-call', onStartOutgoing);
+    return () => {
+      window.removeEventListener('pkchat-start-outgoing-call', onStartOutgoing);
+    };
+  }, []);
+
+  const handleUpgradeAudioToVideo = useCallback(async () => {
+    setMediaError(null);
+    setActiveScreen('video_call');
+    setCameraOff(false);
+    setSpeakerOn(true);
+    setRingbackSpeakerMode(true);
+    if (!navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const hasLiveVideo = Boolean(
+        streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
+      );
+      if (!hasLiveVideo) {
+        const camStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: cameraFacing === 'front' ? 'user' : 'environment' },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+        const newTrack = camStream.getVideoTracks()[0];
+        if (newTrack) {
+          if (streamRef.current) {
+            streamRef.current.addTrack(newTrack);
+          } else {
+            streamRef.current = camStream;
+          }
+          if (pcRef.current && streamRef.current) {
+            const videoSender = pcRef.current.getSenders().find((s) => s.track?.kind === 'video');
+            if (videoSender) {
+              await videoSender.replaceTrack(newTrack);
+            } else {
+              pcRef.current.addTrack(newTrack, streamRef.current);
+            }
+          }
+        }
+      } else {
+        streamRef.current?.getVideoTracks().forEach((t) => {
+          t.enabled = true;
+        });
+      }
+      if (overlayVideoRef.current && streamRef.current) {
+        overlayVideoRef.current.srcObject = streamRef.current;
+        overlayVideoRef.current.play().catch(() => {});
+      }
+      if (localVideoRef.current && streamRef.current) {
+        localVideoRef.current.srcObject = streamRef.current;
+        localVideoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setMediaError('Camera access is required to switch to video.');
+    }
+  }, [cameraFacing, setActiveScreen]);
 
   const handleEndCall = async () => {
     sentenceBufferRef.current?.flushNow();
+    const callIdToEnd = sessionCallIdRef.current || activeCall?.callId;
+    sessionCallIdRef.current = null;
     stopMediaTracks();
     setIsLocalPreview(false);
     setCallPhase('idle');
     setCallStatusLabel('Idle');
     setShowCallOverlay(false);
     setActiveDialedTarget(null);
+    setActiveCallId(null);
     setCallState('ended');
-    if (activeCall?.callId) {
+    if (callIdToEnd) {
       try {
-        await updateCallStatus(activeCall.callId, 'ended', durationSec);
+        await updateCallStatus(callIdToEnd, 'ended', durationSec);
       } catch {
         // Call tracks are already stopped cleanly locally.
       }
@@ -1705,38 +2008,65 @@ export function CallsView() {
 
   return (
     <div className="p-4 lg:p-8 space-y-6">
-      {/* WhatsApp-Style Live Call Screen Overlay (Audio + Video Face Beauty & Camera Controls) */}
+      {/* Always-mounted remote WebRTC audio output so both audio & video calls play crystal-clear remote voice */}
+      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+
+      {/* Spacious 100% WhatsApp-Style Full-Screen Audio & Video Call Overlay */}
       {showCallOverlay && callPhase !== 'idle' && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Live Call Screen"
-          className={`fixed inset-0 z-50 text-white flex flex-col items-center justify-between px-4 sm:px-6 py-6 sm:py-8 text-center overflow-hidden ${
+          className={`fixed inset-0 z-50 text-white flex flex-col items-center justify-between px-4 sm:px-6 py-5 sm:py-7 text-center overflow-hidden ${
             isVideo
               ? 'bg-black'
-              : 'bg-gradient-to-br from-slate-950 via-[#0369a1] to-slate-900'
+              : 'bg-gradient-to-b from-[#061830] via-[#0369a1] to-[#0a2540]'
           }`}
         >
-          {/* Live Video Stage Backdrop with Silent Background Natural Lighting */}
+          {/* Full-Bleed Edge-to-Edge Video Stage + WhatsApp Floating Self-Preview PiP */}
           {isVideo && (
-            <div className="absolute inset-0 z-0 flex items-center justify-center bg-black">
+            <div className="absolute inset-0 z-0 bg-black">
+              {/* Full-Screen Remote Video (when remote peer video stream is active) */}
+              <video
+                ref={remoteVideoRef}
+                autoPlay
+                playsInline
+                className={`w-full h-full object-cover ${
+                  hasRemoteVideo && !isScreenSharing ? 'block' : 'hidden'
+                }`}
+              />
+
+              {/* Local Video: Full-Screen while ringing/solo preview or screen-sharing, or floating top-right PiP once remote video arrives */}
               <video
                 ref={overlayVideoRef}
                 autoPlay
                 muted
                 playsInline
+                onClick={() => {
+                  if (hasRemoteVideo && !isScreenSharing && !cameraOff) {
+                    void handleToggleCameraFacing();
+                  }
+                }}
+                title={hasRemoteVideo ? 'Tap self-preview to flip camera' : undefined}
                 style={{
                   filter: isScreenSharing || !beautyFilterEnabled ? 'none' : silentBeautyFilter,
                 }}
-                className={`w-full h-full ${
-                  isScreenSharing
-                    ? 'object-contain bg-black'
-                    : cameraFacing === 'front'
-                      ? 'object-cover -scale-x-100'
-                      : 'object-cover'
-                } ${(callPhase === 'connected' && !cameraOff) || isScreenSharing ? 'opacity-95' : 'hidden'}`}
+                className={
+                  hasRemoteVideo && !isScreenSharing
+                    ? `absolute top-20 right-4 z-20 w-28 sm:w-36 aspect-[3/4] rounded-2xl border-2 border-white/60 shadow-2xl cursor-pointer ${
+                        cameraFacing === 'front' ? 'object-cover -scale-x-100' : 'object-cover'
+                      } ${cameraOff ? 'hidden' : 'block'}`
+                    : `w-full h-full ${
+                        isScreenSharing
+                          ? 'object-contain bg-black'
+                          : cameraFacing === 'front'
+                            ? 'object-cover -scale-x-100'
+                            : 'object-cover'
+                      } ${!cameraOff || isScreenSharing ? 'block opacity-95' : 'hidden'}`
+                }
               />
-              {((callPhase === 'connected' && !cameraOff) || isScreenSharing) && (
+
+              {(!cameraOff || hasRemoteVideo || isScreenSharing) && (
                 <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/65 pointer-events-none" />
               )}
             </div>
@@ -1812,17 +2142,25 @@ export function CallsView() {
             <div className="w-11 shrink-0" aria-hidden="true" />
           </div>
 
-          {/* Center Avatar & Honest Ringing Fallbacks shown while awaiting peer answer */}
-          <div className="relative z-10 flex flex-col items-center gap-3 my-auto">
-            {(callPhase === 'ringing' || !isVideo || cameraOff) && (
-              <div className="w-28 h-28 rounded-full bg-white/15 border-2 border-white/40 flex items-center justify-center text-3xl font-bold shadow-2xl">
-                {activeDialedTarget?.initials || 'PK'}
+          {/* Center Stage: Open & Unobstructed on Active Video; Clean Avatar + Status on Audio or Ringing */}
+          <div className="relative z-10 flex flex-col items-center gap-3 my-auto pointer-events-auto">
+            {(!isVideo || cameraOff || (callPhase === 'ringing' && !hasRemoteVideo && cameraOff)) && (
+              <div className="relative flex items-center justify-center">
+                {callPhase === 'ringing' && (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-[-10px] rounded-full border-2 border-sky-300/45 animate-ping"
+                  />
+                )}
+                <div className="w-28 h-28 rounded-full bg-white/15 border-2 border-white/40 flex items-center justify-center text-3xl font-bold shadow-2xl backdrop-blur-md">
+                  {activeDialedTarget?.initials || 'PK'}
+                </div>
               </div>
             )}
             {callPhase === 'ringing' && (
               <div className="max-w-xs space-y-2.5 text-center">
-                <p className="text-xs text-white/80">
-                  Waiting for remote PK Chat peer answer (WebRTC signaling active).
+                <p className="text-xs font-medium text-white/90 drop-shadow">
+                  Ringing on {activeDialedTarget?.label || 'contact'}&apos;s PK Chat device...
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   {activeDialedTarget?.number && buildTelDialUri(activeDialedTarget.number) && (
@@ -1843,12 +2181,8 @@ export function CallsView() {
                       setCallPhase('connected');
                       setCallStatusLabel('Connected');
                       setCallState('active');
-                      if (settingsRef.current.voiceLocationMode === 'external') {
-                        setShowCaptionsInOverlay(true);
-                        startContinuousSpeechRecognition(true);
-                      }
                     }}
-                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-semibold"
+                    className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[11px] font-semibold backdrop-blur-md"
                   >
                     Local Mic/Cam Test
                   </button>
@@ -2152,7 +2486,7 @@ export function CallsView() {
               ) : (
                 <button
                   type="button"
-                  onClick={() => setActiveScreen('video_call')}
+                  onClick={() => void handleUpgradeAudioToVideo()}
                   aria-label="Switch to Video Call"
                   className="flex flex-col items-center gap-1 text-[10px] font-medium text-white/90"
                 >
@@ -2517,7 +2851,7 @@ export function CallsView() {
                   setMediaError('Enter a phone number on the dial pad first.');
                   return;
                 }
-                setSaveContactNotice(`📞 Calling ${dialNumber} via ${getRingtoneLabel(getSelectedRingtonePreset('direct_call'), 'direct_call')}...`);
+                setSaveContactNotice(`Calling ${dialNumber}...`);
                 setActiveScreen('audio_call');
                 setShowDialPad(false);
                 void handleStartLiveCall(undefined, 'audio');
@@ -2745,20 +3079,54 @@ export function CallsView() {
                               item.name.trim().toLowerCase() ===
                               contact.displayName.trim().toLowerCase()
                           );
-                          void handleStartLiveCall({
-                            label: sanitizeCallLabel(contact.displayName),
-                            number:
-                              savedMatch?.phone ||
-                              dialNumber.trim() ||
-                              'PK Chat Secure Line',
-                            onlineStatus: isContactOnline ? 'online' : 'offline',
-                          });
+                          setActiveScreen('audio_call');
+                          void handleStartLiveCall(
+                            {
+                              label: sanitizeCallLabel(contact.displayName),
+                              number:
+                                savedMatch?.phone ||
+                                dialNumber.trim() ||
+                                'PK Chat Secure Line',
+                              targetUid: contact.contactUid,
+                              onlineStatus: isContactOnline ? 'online' : 'offline',
+                            },
+                            'audio'
+                          );
                         }}
                         className="p-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white"
                         aria-label={`Call ${contact.displayName}`}
-                        title="Call"
+                        title="Voice Call"
                       >
                         <Phone className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDialPad(false);
+                          const savedMatch = savedDialContacts.find(
+                            (item) =>
+                              item.name.trim().toLowerCase() ===
+                              contact.displayName.trim().toLowerCase()
+                          );
+                          setActiveScreen('video_call');
+                          void handleStartLiveCall(
+                            {
+                              label: sanitizeCallLabel(contact.displayName),
+                              number:
+                                savedMatch?.phone ||
+                                dialNumber.trim() ||
+                                'PK Chat Secure Line',
+                              targetUid: contact.contactUid,
+                              onlineStatus: isContactOnline ? 'online' : 'offline',
+                            },
+                            'video'
+                          );
+                        }}
+                        className="p-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white"
+                        aria-label={`Video call ${contact.displayName}`}
+                        title="Video Call"
+                      >
+                        <Video className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
