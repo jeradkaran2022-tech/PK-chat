@@ -14,6 +14,8 @@ import {
   Users,
   Video,
   VideoOff,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -27,6 +29,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -38,6 +41,7 @@ import {
 } from '../lib/firebase';
 import { usePkChat } from '../context/PkChatContext';
 import { buildSilentBeautyCssFilter, computeSilentNaturalLightProfile } from '../lib/silentBeautify';
+import { buildRtcIceServers } from '../lib/webrtcConfig';
 import { UserAvatar } from './UserAvatar';
 
 export interface PkLiveClassUser {
@@ -87,9 +91,108 @@ interface ClassMessageDoc {
   sentAt?: unknown;
 }
 
+interface ClassSignalDoc {
+  id: string;
+  roomId: string;
+  fromUid: string;
+  toUid: string;
+  type: 'offer' | 'answer' | 'ice' | 'bye';
+  sdp?: string;
+  candidate?: string;
+  createdAt?: unknown;
+}
+
 function sanitizeRoomId(raw?: string): string {
   const cleaned = (raw || 'pkc-global-class').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 120);
   return cleaned || 'pkc-global-class';
+}
+
+interface RemoteClassTileProps {
+  person: ClassParticipantDoc;
+  stream: MediaStream | undefined;
+  speakerOn: boolean;
+  mediaVersion: number;
+}
+
+function RemoteClassTile({ person, stream, speakerOn, mediaVersion }: RemoteClassTileProps) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  const hasLiveVideoTrack = Boolean(
+    stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
+  );
+  const hasLiveAudioTrack = Boolean(
+    stream && stream.getAudioTracks().some((t) => t.readyState === 'live')
+  );
+
+  useEffect(() => {
+    const vEl = videoRef.current;
+    if (vEl) {
+      if (stream && hasLiveVideoTrack) {
+        if (vEl.srcObject !== stream) {
+          vEl.srcObject = stream;
+        }
+        vEl.play().catch(() => {});
+      } else {
+        vEl.srcObject = null;
+      }
+    }
+    const aEl = audioRef.current;
+    if (aEl) {
+      aEl.muted = !speakerOn;
+      aEl.volume = speakerOn ? 1 : 0;
+      if (stream && hasLiveAudioTrack) {
+        if (aEl.srcObject !== stream) {
+          aEl.srcObject = stream;
+        }
+        aEl.play().catch(() => {});
+      } else {
+        aEl.srcObject = null;
+      }
+    }
+  }, [stream, hasLiveVideoTrack, hasLiveAudioTrack, speakerOn, mediaVersion]);
+
+  const showVideo = person.camOn && hasLiveVideoTrack;
+
+  return (
+    <div className="relative bg-slate-900/90 rounded-2xl overflow-hidden border border-[#7dd3fc]/35 flex items-center justify-center min-h-[220px]">
+      <video
+        ref={videoRef}
+        autoPlay
+        muted
+        playsInline
+        className={`w-full h-full object-cover ${showVideo ? '' : 'hidden'}`}
+      />
+      <audio ref={audioRef} autoPlay playsInline muted={!speakerOn} className="hidden" />
+      {!showVideo && (
+        <UserAvatar
+          src={person.photoURL}
+          name={person.name}
+          size="xl"
+          className="ring-2 ring-[#7dd3fc]/60"
+        />
+      )}
+      <div className="absolute top-2.5 left-2.5 bg-black/55 backdrop-blur-md px-2 py-0.5 rounded-full text-[10px] font-semibold text-sky-100 flex items-center gap-1">
+        <span
+          className={`w-1.5 h-1.5 rounded-full ${
+            hasLiveAudioTrack || hasLiveVideoTrack ? 'bg-[#38bdf8]' : 'bg-sky-200/50'
+          }`}
+        />
+        <span>{hasLiveAudioTrack || hasLiveVideoTrack ? 'Live' : 'Connected'}</span>
+      </div>
+      <div className="absolute bottom-2.5 left-2.5 bg-black/65 backdrop-blur-md px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5">
+        {!person.micOn && <MicOff className="w-3.5 h-3.5 text-rose-400" />}
+        <span>
+          {person.name} {person.role === 'host' ? '(Host)' : ''}
+        </span>
+      </div>
+      {person.handRaised && (
+        <div className="absolute top-2.5 right-2.5 bg-amber-500 text-slate-950 p-1.5 rounded-full shadow">
+          <Hand className="w-4 h-4" />
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function PkLiveClassRoom({
@@ -118,6 +221,7 @@ export function PkLiveClassRoom({
 
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
+  const [speakerOn, setSpeakerOn] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [beautyEnabled, setBeautyEnabled] = useState(true);
@@ -132,10 +236,15 @@ export function PkLiveClassRoom({
   const [admitted, setAdmitted] = useState<boolean>(isHost);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [roomEnded, setRoomEnded] = useState(false);
+  const [remoteMediaVersion, setRemoteMediaVersion] = useState(0);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const processedSignalIdsRef = useRef<Set<string>>(new Set());
   const micOnRef = useRef(micOn);
   micOnRef.current = micOn;
 
@@ -144,7 +253,87 @@ export function PkLiveClassRoom({
     [effectiveName]
   );
 
+  const sendSignal = useCallback(
+    async (
+      toUid: string,
+      type: 'offer' | 'answer' | 'ice' | 'bye',
+      payload?: { sdp?: string; candidate?: string }
+    ) => {
+      if (!cleanRoomId || !effectiveUid || !toUid || toUid === effectiveUid || !auth.currentUser) {
+        return;
+      }
+      const sigRef = doc(collection(db, 'classes', cleanRoomId, 'signals'));
+      const data: Record<string, unknown> = {
+        id: sigRef.id,
+        roomId: cleanRoomId,
+        fromUid: effectiveUid,
+        toUid,
+        type,
+        createdAt: serverTimestamp(),
+      };
+      if (payload?.sdp) {
+        data.sdp = payload.sdp.slice(0, 32000);
+      }
+      if (payload?.candidate) {
+        data.candidate = payload.candidate.slice(0, 4000);
+      }
+      try {
+        await setDoc(sigRef, data);
+      } catch {
+        // Ignore transient signaling errors
+      }
+    },
+    [cleanRoomId, effectiveUid]
+  );
+
+  const closePeerConnection = useCallback((peerUid: string) => {
+    const pc = peerConnectionsRef.current.get(peerUid);
+    if (pc) {
+      pc.onicecandidate = null;
+      pc.ontrack = null;
+      pc.onconnectionstatechange = null;
+      try {
+        pc.close();
+      } catch {
+        // ignore close errors
+      }
+      peerConnectionsRef.current.delete(peerUid);
+    }
+    remoteStreamsRef.current.delete(peerUid);
+    pendingIceRef.current.delete(peerUid);
+    setRemoteMediaVersion((v) => v + 1);
+  }, []);
+
+  const closeAllPeerConnections = useCallback(
+    (notifyPeers = false) => {
+      const peerUids = Array.from(peerConnectionsRef.current.keys());
+      for (const peerUid of peerUids) {
+        if (notifyPeers) {
+          void sendSignal(peerUid, 'bye');
+        }
+        const pc = peerConnectionsRef.current.get(peerUid);
+        if (pc) {
+          pc.onicecandidate = null;
+          pc.ontrack = null;
+          pc.onconnectionstatechange = null;
+          try {
+            pc.close();
+          } catch {
+            // ignore
+          }
+        }
+      }
+      peerConnectionsRef.current.clear();
+      remoteStreamsRef.current.clear();
+      pendingIceRef.current.clear();
+      processedSignalIdsRef.current.clear();
+      setRemoteMediaVersion((v) => v + 1);
+    },
+    [sendSignal]
+  );
+
   const stopAllMediaTracks = useCallback(() => {
+    closeAllPeerConnections(false);
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -153,7 +342,147 @@ export function PkLiveClassRoom({
       screenStreamRef.current.getTracks().forEach((t) => t.stop());
       screenStreamRef.current = null;
     }
+  }, [closeAllPeerConnections]);
+
+  const getActiveLocalVideoTrack = useCallback((): MediaStreamTrack | null => {
+    const screenTrack = screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live');
+    if (screenTrack) return screenTrack;
+    const camTrack = localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live');
+    return camTrack || null;
   }, []);
+
+  const getOrCreatePeerConnection = useCallback(
+    (peerUid: string): RTCPeerConnection | null => {
+      if (typeof RTCPeerConnection === 'undefined') return null;
+      const existing = peerConnectionsRef.current.get(peerUid);
+      if (existing && existing.connectionState !== 'closed') {
+        return existing;
+      }
+
+      const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
+      peerConnectionsRef.current.set(peerUid, pc);
+
+      // Attach current local audio & active video (screen share or camera) tracks
+      const localAudioTrack = localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live');
+      if (localAudioTrack && localStreamRef.current) {
+        pc.addTrack(localAudioTrack, localStreamRef.current);
+      }
+      const activeVideoTrack = getActiveLocalVideoTrack();
+      const videoSourceStream =
+        screenStreamRef.current && screenStreamRef.current.getVideoTracks().includes(activeVideoTrack as MediaStreamTrack)
+          ? screenStreamRef.current
+          : localStreamRef.current;
+      if (activeVideoTrack && videoSourceStream) {
+        pc.addTrack(activeVideoTrack, videoSourceStream);
+      }
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate) {
+          void sendSignal(peerUid, 'ice', {
+            candidate: JSON.stringify(ev.candidate.toJSON()),
+          });
+        }
+      };
+
+      pc.ontrack = (ev) => {
+        let remoteStream = remoteStreamsRef.current.get(peerUid);
+        if (!remoteStream) {
+          remoteStream = new MediaStream();
+          remoteStreamsRef.current.set(peerUid, remoteStream);
+        }
+        if (ev.streams && ev.streams[0]) {
+          ev.streams[0].getTracks().forEach((track) => {
+            if (!remoteStream!.getTracks().some((t) => t.id === track.id)) {
+              remoteStream!.addTrack(track);
+            }
+          });
+        } else if (ev.track && !remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
+          remoteStream.addTrack(ev.track);
+        }
+        ev.track.onended = () => {
+          setRemoteMediaVersion((v) => v + 1);
+        };
+        setRemoteMediaVersion((v) => v + 1);
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed') {
+          if (effectiveUid < peerUid && pc.signalingState === 'stable') {
+            pc.createOffer({ iceRestart: true })
+              .then((offer) => pc.setLocalDescription(offer).then(() => offer))
+              .then((offer) => {
+                if (offer.sdp) {
+                  void sendSignal(peerUid, 'offer', { sdp: offer.sdp });
+                }
+              })
+              .catch(() => {});
+          }
+        } else if (pc.connectionState === 'closed') {
+          remoteStreamsRef.current.delete(peerUid);
+          setRemoteMediaVersion((v) => v + 1);
+        }
+      };
+
+      return pc;
+    },
+    [effectiveUid, getActiveLocalVideoTrack, sendSignal]
+  );
+
+  // Sync local audio/video/screen tracks to all active peers and renegotiate cleanly when a new sender is added
+  const syncLocalTracksToAllPeers = useCallback(
+    async (videoTrackOverride?: MediaStreamTrack | null, videoStreamOverride?: MediaStream | null) => {
+      const localAudioTrack =
+        localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') || null;
+      const targetVideoTrack =
+        videoTrackOverride !== undefined ? videoTrackOverride : getActiveLocalVideoTrack();
+      const targetVideoStream =
+        videoStreamOverride !== undefined
+          ? videoStreamOverride
+          : screenStreamRef.current?.getVideoTracks().includes(targetVideoTrack as MediaStreamTrack)
+            ? screenStreamRef.current
+            : localStreamRef.current;
+
+      for (const [peerUid, pc] of peerConnectionsRef.current.entries()) {
+        if (pc.connectionState === 'closed') continue;
+        let needsRenegotiation = false;
+
+        try {
+          if (localAudioTrack && localStreamRef.current) {
+            const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
+            if (audioSender) {
+              if (audioSender.track !== localAudioTrack) {
+                await audioSender.replaceTrack(localAudioTrack);
+              }
+            } else {
+              pc.addTrack(localAudioTrack, localStreamRef.current);
+              needsRenegotiation = true;
+            }
+          }
+
+          const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
+          if (videoSender) {
+            if (videoSender.track !== targetVideoTrack) {
+              await videoSender.replaceTrack(targetVideoTrack);
+            }
+          } else if (targetVideoTrack && targetVideoStream) {
+            pc.addTrack(targetVideoTrack, targetVideoStream);
+            needsRenegotiation = true;
+          }
+
+          if (needsRenegotiation && pc.signalingState === 'stable') {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            if (offer.sdp) {
+              await sendSignal(peerUid, 'offer', { sdp: offer.sdp });
+            }
+          }
+        } catch {
+          // Keep remaining peer connections unaffected
+        }
+      }
+    },
+    [getActiveLocalVideoTrack, sendSignal]
+  );
 
   // Attach active video stream whenever video element toggles between camera, screen share, or avatar
   const syncVideoElement = useCallback(() => {
@@ -202,6 +531,7 @@ export function PkLiveClassRoom({
           localVideoRef.current.srcObject = stream;
           localVideoRef.current.play().catch(() => {});
         }
+        await syncLocalTracksToAllPeers();
       } catch {
         setCamOn(false);
         setStatusNotice('Camera/mic unavailable; joined in listen-only mode.');
@@ -214,7 +544,7 @@ export function PkLiveClassRoom({
       active = false;
       stopAllMediaTracks();
     };
-  }, [admitted, stopAllMediaTracks]);
+  }, [admitted, stopAllMediaTracks, syncLocalTracksToAllPeers]);
 
   // 2. Host initializes room + joins participants; Student enters Waiting Room cleanly
   useEffect(() => {
@@ -433,6 +763,144 @@ export function PkLiveClassRoom({
     };
   }, [admitted, cleanRoomId, isHost]);
 
+  // 5. Real-time Multi-Peer WebRTC Mesh Management for Admitted Participants
+  useEffect(() => {
+    if (!admitted || !effectiveUid || !auth.currentUser || typeof RTCPeerConnection === 'undefined') {
+      return;
+    }
+    const activeRemoteUids = new Set(
+      participants.filter((p) => p.uid && p.uid !== effectiveUid).map((p) => p.uid)
+    );
+
+    // Connect to any newly admitted peers using deterministic offerer ordering (lower UID initiates)
+    for (const peerUid of activeRemoteUids) {
+      if (!peerConnectionsRef.current.has(peerUid)) {
+        const pc = getOrCreatePeerConnection(peerUid);
+        if (pc && effectiveUid < peerUid) {
+          void (async () => {
+            try {
+              const offer = await pc.createOffer();
+              await pc.setLocalDescription(offer);
+              if (offer.sdp) {
+                await sendSignal(peerUid, 'offer', { sdp: offer.sdp });
+              }
+            } catch {
+              // Peer will recover on next renegotiation or offer
+            }
+          })();
+        }
+      }
+    }
+
+    // Close and clean up peers who left the classroom
+    for (const existingPeerUid of Array.from(peerConnectionsRef.current.keys())) {
+      if (!activeRemoteUids.has(existingPeerUid)) {
+        closePeerConnection(existingPeerUid);
+      }
+    }
+  }, [admitted, closePeerConnection, effectiveUid, getOrCreatePeerConnection, participants, sendSignal]);
+
+  // 6. Real-time WebRTC Signaling Listener (classes/{roomId}/signals filtered to toUid == effectiveUid)
+  useEffect(() => {
+    if (
+      !admitted ||
+      !cleanRoomId ||
+      !effectiveUid ||
+      !auth.currentUser ||
+      typeof RTCPeerConnection === 'undefined'
+    ) {
+      return;
+    }
+
+    const sigPath = `classes/${cleanRoomId}/signals`;
+    const sigQ = query(collection(db, sigPath), where('toUid', '==', effectiveUid));
+
+    const unsubSignals = onSnapshot(
+      sigQ,
+      (snap) => {
+        snap.docChanges().forEach((change) => {
+          if (change.type !== 'added') return;
+          const sigDoc = change.doc;
+          if (processedSignalIdsRef.current.has(sigDoc.id)) return;
+          processedSignalIdsRef.current.add(sigDoc.id);
+
+          const signal = sigDoc.data() as ClassSignalDoc;
+          const fromUid = signal.fromUid;
+          if (!fromUid || fromUid === effectiveUid) {
+            void deleteDoc(sigDoc.ref).catch(() => {});
+            return;
+          }
+
+          void (async () => {
+            try {
+              if (signal.type === 'bye') {
+                closePeerConnection(fromUid);
+              } else if (signal.type === 'offer' && signal.sdp) {
+                const pc = getOrCreatePeerConnection(fromUid);
+                if (!pc) return;
+                // Polite/impolite glare guard
+                if (pc.signalingState !== 'stable') {
+                  if (effectiveUid < fromUid) {
+                    return;
+                  }
+                  await pc.setLocalDescription({ type: 'rollback' });
+                }
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription({ type: 'offer', sdp: signal.sdp })
+                );
+                const queued = pendingIceRef.current.get(fromUid) || [];
+                pendingIceRef.current.delete(fromUid);
+                for (const cand of queued) {
+                  await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+                }
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                if (answer.sdp) {
+                  await sendSignal(fromUid, 'answer', { sdp: answer.sdp });
+                }
+              } else if (signal.type === 'answer' && signal.sdp) {
+                const pc = peerConnectionsRef.current.get(fromUid);
+                if (pc && pc.signalingState === 'have-local-offer') {
+                  await pc.setRemoteDescription(
+                    new RTCSessionDescription({ type: 'answer', sdp: signal.sdp })
+                  );
+                  const queued = pendingIceRef.current.get(fromUid) || [];
+                  pendingIceRef.current.delete(fromUid);
+                  for (const cand of queued) {
+                    await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
+                  }
+                }
+              } else if (signal.type === 'ice' && signal.candidate) {
+                const parsed = JSON.parse(signal.candidate) as RTCIceCandidateInit;
+                const pc = peerConnectionsRef.current.get(fromUid);
+                if (pc && pc.remoteDescription) {
+                  await pc.addIceCandidate(new RTCIceCandidate(parsed)).catch(() => {});
+                } else {
+                  const list = pendingIceRef.current.get(fromUid) || [];
+                  list.push(parsed);
+                  pendingIceRef.current.set(fromUid, list);
+                }
+              }
+            } catch {
+              // Ignore stale/malformed signal packet
+            } finally {
+              void deleteDoc(sigDoc.ref).catch(() => {});
+            }
+          })();
+        });
+      },
+      (err) => {
+        if (!isTransientFirestoreError(err)) {
+          handleFirestoreError(err, OperationType.LIST, sigPath);
+        }
+      }
+    );
+
+    return () => {
+      unsubSignals();
+    };
+  }, [admitted, cleanRoomId, closePeerConnection, effectiveUid, getOrCreatePeerConnection, sendSignal]);
+
   const toggleMic = async () => {
     const nextState = !micOn;
     setMicOn(nextState);
@@ -457,11 +925,44 @@ export function PkLiveClassRoom({
   const toggleCamera = async () => {
     const nextState = !camOn;
     setCamOn(nextState);
-    if (localStreamRef.current) {
+    if (nextState) {
+      const hasLiveCam = Boolean(
+        localStreamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
+      );
+      if (hasLiveCam) {
+        localStreamRef.current?.getVideoTracks().forEach((t) => {
+          t.enabled = true;
+        });
+      } else if (navigator.mediaDevices?.getUserMedia) {
+        try {
+          const camStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          const newCamTrack = camStream.getVideoTracks()[0];
+          if (newCamTrack) {
+            if (localStreamRef.current) {
+              localStreamRef.current.addTrack(newCamTrack);
+            } else {
+              localStreamRef.current = camStream;
+            }
+            if (localVideoRef.current && !isScreenSharing) {
+              localVideoRef.current.srcObject = localStreamRef.current;
+              localVideoRef.current.play().catch(() => {});
+            }
+            if (!isScreenSharing) {
+              await syncLocalTracksToAllPeers(newCamTrack, localStreamRef.current);
+            }
+          }
+        } catch {
+          setCamOn(false);
+          setStatusNotice('Unable to enable camera on this device.');
+          return;
+        }
+      }
+    } else if (localStreamRef.current) {
       localStreamRef.current.getVideoTracks().forEach((t) => {
-        t.enabled = nextState;
+        t.enabled = false;
       });
     }
+
     if (!effectiveUid || !admitted) return;
     const path = `classes/${cleanRoomId}/participants/${effectiveUid}`;
     try {
@@ -474,6 +975,18 @@ export function PkLiveClassRoom({
       }
     }
   };
+
+  const restoreCameraTrackAfterShare = useCallback(async () => {
+    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
+    screenStreamRef.current = null;
+    setIsScreenSharing(false);
+    if (localVideoRef.current && localStreamRef.current) {
+      localVideoRef.current.srcObject = localStreamRef.current;
+      localVideoRef.current.play().catch(() => {});
+    }
+    const camTrack = localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') || null;
+    await syncLocalTracksToAllPeers(camTrack, localStreamRef.current);
+  }, [syncLocalTracksToAllPeers]);
 
   const toggleScreenShare = async () => {
     try {
@@ -494,21 +1007,13 @@ export function PkLiveClassRoom({
 
         const firstTrack = screenStream.getVideoTracks()[0];
         if (firstTrack) {
+          await syncLocalTracksToAllPeers(firstTrack, screenStream);
           firstTrack.onended = () => {
-            screenStreamRef.current = null;
-            setIsScreenSharing(false);
-            if (localVideoRef.current && localStreamRef.current) {
-              localVideoRef.current.srcObject = localStreamRef.current;
-            }
+            void restoreCameraTrackAfterShare();
           };
         }
       } else {
-        screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-        screenStreamRef.current = null;
-        setIsScreenSharing(false);
-        if (localVideoRef.current && localStreamRef.current) {
-          localVideoRef.current.srcObject = localStreamRef.current;
-        }
+        await restoreCameraTrackAfterShare();
       }
     } catch {
       setStatusNotice('Screen share was cancelled.');
@@ -553,6 +1058,20 @@ export function PkLiveClassRoom({
     } catch (err) {
       if (!isTransientFirestoreError(err)) {
         handleFirestoreError(err, OperationType.WRITE, `classes/${cleanRoomId}/participants/${student.uid}`);
+      }
+    }
+  };
+
+  // Host Control: Deny / remove student from Waiting Room
+  const denyStudent = async (student: ClassWaitingDoc) => {
+    if (!isHost) return;
+    const waitPath = `classes/${cleanRoomId}/waitingRoom/${student.uid}`;
+    try {
+      await deleteDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', student.uid));
+      setStatusNotice(`Removed ${student.name} from the Waiting Room.`);
+    } catch (err) {
+      if (!isTransientFirestoreError(err)) {
+        handleFirestoreError(err, OperationType.DELETE, waitPath);
       }
     }
   };
@@ -603,6 +1122,7 @@ export function PkLiveClassRoom({
   };
 
   const handleLeaveClass = async () => {
+    closeAllPeerConnections(true);
     stopAllMediaTracks();
     if (effectiveUid) {
       try {
@@ -776,30 +1296,15 @@ export function PkLiveClassRoom({
             )}
           </div>
 
-          {/* Remote Participants Tiles */}
+          {/* Remote Participants Tiles with Live WebRTC Audio & Video */}
           {remoteParticipants.map((person) => (
-            <div
+            <RemoteClassTile
               key={person.uid}
-              className="relative bg-slate-900/90 rounded-2xl overflow-hidden border border-[#7dd3fc]/30 flex items-center justify-center min-h-[220px]"
-            >
-              <UserAvatar
-                src={person.photoURL}
-                name={person.name}
-                size="xl"
-                className="ring-2 ring-[#7dd3fc]/60"
-              />
-              <div className="absolute bottom-2.5 left-2.5 bg-black/65 backdrop-blur-md px-2.5 py-1 rounded-lg text-xs flex items-center gap-1.5">
-                {!person.micOn && <MicOff className="w-3.5 h-3.5 text-rose-400" />}
-                <span>
-                  {person.name} {person.role === 'host' ? '(Host)' : ''}
-                </span>
-              </div>
-              {person.handRaised && (
-                <div className="absolute top-2.5 right-2.5 bg-amber-500 text-slate-950 p-1.5 rounded-full shadow">
-                  <Hand className="w-4 h-4" />
-                </div>
-              )}
-            </div>
+              person={person}
+              stream={remoteStreamsRef.current.get(person.uid)}
+              speakerOn={speakerOn}
+              mediaVersion={remoteMediaVersion}
+            />
           ))}
         </div>
 
@@ -838,13 +1343,23 @@ export function PkLiveClassRoom({
                           <UserAvatar src={student.photoURL} name={student.name} size="xs" />
                           <span className="text-xs font-medium truncate">{student.name}</span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => void admitStudent(student)}
-                          className="bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1 shrink-0"
-                        >
-                          <Check className="w-3 h-3" /> Admit
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void admitStudent(student)}
+                            className="bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1"
+                          >
+                            <Check className="w-3 h-3" /> Admit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void denyStudent(student)}
+                            aria-label={`Deny ${student.name}`}
+                            className="bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold px-2 py-1 rounded-lg flex items-center gap-0.5"
+                          >
+                            <X className="w-3 h-3" /> Deny
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -955,6 +1470,17 @@ export function PkLiveClassRoom({
             {camOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
           </div>
           <span>{camOn ? 'Stop Video' : 'Start Video'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSpeakerOn((prev) => !prev)}
+          className="flex flex-col items-center gap-1 text-xs text-sky-100 hover:text-white"
+        >
+          <div className={`p-2.5 rounded-xl ${speakerOn ? 'bg-white/15' : 'bg-rose-600'}`}>
+            {speakerOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+          </div>
+          <span>{speakerOn ? 'Speaker' : 'Muted Spk'}</span>
         </button>
 
         <button

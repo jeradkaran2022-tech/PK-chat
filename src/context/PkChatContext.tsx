@@ -424,7 +424,8 @@ interface PkChatContextValue {
     callId: string,
     status: CallRecord['status'],
     durationSeconds?: number,
-    answerSdp?: string
+    answerSdp?: string,
+    renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string }
   ) => Promise<void>;
 
   // Wallpapers
@@ -4597,7 +4598,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       callId: string,
       status: CallRecord['status'],
       durationSeconds = 0,
-      answerSdp?: string
+      answerSdp?: string,
+      renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string }
     ) => {
       if (!auth.currentUser || !callId) return;
       const safeDuration = Math.max(
@@ -4611,6 +4613,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       };
       if (typeof answerSdp === 'string' && answerSdp.trim().length > 0) {
         payload.answerSdp = answerSdp.slice(0, 32000);
+      }
+      if (renegotiation?.callType === 'audio' || renegotiation?.callType === 'video') {
+        payload.callType = renegotiation.callType;
+      }
+      if (typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0) {
+        payload.offerSdp = renegotiation.offerSdp.slice(0, 32000);
       }
       try {
         await updateDoc(doc(db, 'call_records', callId), payload);

@@ -3911,6 +3911,48 @@ async function main() {
     assert.ok(chatSrc.includes('dataUrl.length <= 240_000'));
   });
 
+  await runCase('PK Live Class Multi-Peer WebRTC Mesh, Mid-Call Video Renegotiation, Firestore Contact Sync & Missed Call Alerts', () => {
+    const webrtcCfgSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/webrtcConfig.ts'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+    const classRoomSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/PkLiveClassRoom.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallsView.tsx'), 'utf8');
+    const incomingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/IncomingCallOverlay.tsx'), 'utf8');
+
+    // 1. Shared STUN/TURN WebRTC config
+    assert.ok(webrtcCfgSrc.includes('export function buildRtcIceServers'));
+    assert.ok(webrtcCfgSrc.includes('export function waitForIceGatheringComplete'));
+    assert.ok(webrtcCfgSrc.includes('VITE_TURN_URL'));
+
+    // 2. Firestore rules for PK Live Class WebRTC signaling & mid-call video renegotiation
+    assert.ok(rulesSrc.includes('function isValidClassRtcSignal'));
+    assert.ok(rulesSrc.includes('match /signals/{signalId}'));
+    assert.ok(rulesSrc.includes("'callType', 'offerSdp', 'answerSdp'"));
+
+    // 3. PK Live Class multi-peer WebRTC mesh, live screen share track swap, speaker toggle & Waiting Room Deny
+    assert.ok(classRoomSrc.includes('new RTCPeerConnection'));
+    assert.ok(classRoomSrc.includes("collection(db, 'classes', cleanRoomId, 'signals')"));
+    assert.ok(classRoomSrc.includes("where('toUid', '==', effectiveUid)"));
+    assert.ok(classRoomSrc.includes('pc.ontrack'));
+    assert.ok(classRoomSrc.includes('replaceTrack'));
+    assert.ok(classRoomSrc.includes('RemoteClassTile'));
+    assert.ok(classRoomSrc.includes('speakerOn'));
+    assert.ok(classRoomSrc.includes('denyStudent'));
+    assert.equal(/bg-(green|emerald)-|text-(green|emerald)-/.test(classRoomSrc), false, 'PkLiveClassRoom must use PK Chat blue palette');
+
+    // 4. CallsView shared WebRTC config, mid-call audio->video renegotiation & Dial Pad Firestore contact save
+    assert.ok(callsSrc.includes("from '../lib/webrtcConfig'"));
+    assert.ok(callsSrc.includes('renegotiationOffer'));
+    assert.ok(callsSrc.includes("{ callType: 'video', offerSdp: newOfferSdp }"));
+    assert.ok(callsSrc.includes('await addContact({'));
+
+    // 5. IncomingCallOverlay background OS Notification & top pull-down Missed Call alert banner
+    assert.ok(incomingSrc.includes('new Notification('));
+    assert.ok(incomingSrc.includes('Missed PK Chat Call'));
+    assert.ok(incomingSrc.includes('missedCallBanner'));
+    assert.ok(incomingSrc.includes('handleCallBackMissed'));
+    assert.equal(/bg-(green|emerald)-|text-(green|emerald)-/.test(incomingSrc), false, 'IncomingCallOverlay must use PK Chat blue palette');
+  });
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
   console.log(`\nSummary: ${passedCount} passed, ${failedCount} failed (total ${results.length})\n`);

@@ -66,6 +66,7 @@ import {
   buildSilentBeautyCssFilter,
   computeSilentNaturalLightProfile,
 } from '../lib/silentBeautify';
+import { buildRtcIceServers, waitForIceGatheringComplete } from '../lib/webrtcConfig';
 import { LiveCallTurnEntry, SpeakingSpeedOption } from '../types/pkchat';
 
 const ACCENT_HINTS = [
@@ -83,41 +84,6 @@ function sanitizeCallLabel(raw?: string | null): string {
   return trimmed;
 }
 
-function buildRtcIceServers(): RTCIceServer[] {
-  const iceServers: RTCIceServer[] = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ];
-  const turnUrl = import.meta.env.VITE_TURN_URL;
-  if (turnUrl) {
-    iceServers.push({
-      urls: turnUrl,
-      username: import.meta.env.VITE_TURN_USERNAME || undefined,
-      credential: import.meta.env.VITE_TURN_CREDENTIAL || undefined,
-    });
-  }
-  return iceServers;
-}
-
-function waitForIceGatheringComplete(pc: RTCPeerConnection, timeoutMs = 1200): Promise<void> {
-  if (pc.iceGatheringState === 'complete') return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      pc.removeEventListener('icegatheringstatechange', onState);
-      window.clearTimeout(timer);
-      resolve();
-    };
-    const onState = () => {
-      if (pc.iceGatheringState === 'complete') finish();
-    };
-    const timer = window.setTimeout(finish, timeoutMs);
-    pc.addEventListener('icegatheringstatechange', onState);
-  });
-}
-
 export function CallsView() {
   const {
     activeScreen,
@@ -130,6 +96,7 @@ export function CallsView() {
     startCall,
     updateCallStatus,
     contacts,
+    addContact,
     directoryProfiles,
     lookupUserByPhone,
     startDirectChat,
@@ -1176,11 +1143,13 @@ export function CallsView() {
             await pc.setRemoteDescription(
               new RTCSessionDescription({ type: 'offer', sdp: remoteOfferSdp })
             );
+            lastAppliedOfferSdpRef.current = remoteOfferSdp;
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             await waitForIceGatheringComplete(pc, 1200);
             const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
             if (!isUnmountedRef.current && sessionCallIdRef.current === handoff.callId) {
+              lastSentAnswerSdpRef.current = finalAnswerSdp || null;
               await updateCallStatusRef.current(handoff.callId, 'active', 0, finalAnswerSdp);
             }
           } catch {
@@ -1238,20 +1207,70 @@ export function CallsView() {
     };
   }, [applyAnsweredCallHandoff]);
 
-  // Listen for real remote peer acceptance (Firestore activeCall answerSdp / status === 'active')
+  const lastSentOfferSdpRef = useRef<string | null>(null);
+  const lastAppliedOfferSdpRef = useRef<string | null>(null);
+  const lastSentAnswerSdpRef = useRef<string | null>(null);
+  const lastAppliedAnswerSdpRef = useRef<string | null>(null);
+
+  // Listen for real remote peer acceptance & mid-call video renegotiation (Firestore activeCall)
   useEffect(() => {
     if (!activeCall) return;
     // Ignore stale/unrelated historical call documents so a previous ended call never terminates a new call
     if (sessionCallIdRef.current && activeCall.callId !== sessionCallIdRef.current) {
       return;
     }
-    if (activeCall.answerSdp && pcRef.current && pcRef.current.signalingState === 'have-local-offer') {
+    if (
+      activeCall.answerSdp &&
+      activeCall.answerSdp !== lastSentAnswerSdpRef.current &&
+      activeCall.answerSdp !== lastAppliedAnswerSdpRef.current &&
+      pcRef.current &&
+      pcRef.current.signalingState === 'have-local-offer'
+    ) {
+      lastAppliedAnswerSdpRef.current = activeCall.answerSdp;
       pcRef.current
         .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: activeCall.answerSdp }))
         .catch(() => {
           // Ignore duplicate remote answer application
         });
     }
+
+    // Mid-call Audio -> Video WebRTC renegotiation initiated by remote peer
+    if (
+      activeCall.status === 'active' &&
+      activeCall.offerSdp &&
+      activeCall.offerSdp !== lastSentOfferSdpRef.current &&
+      activeCall.offerSdp !== lastAppliedOfferSdpRef.current &&
+      pcRef.current &&
+      pcRef.current.signalingState === 'stable'
+    ) {
+      const incomingOffer = activeCall.offerSdp;
+      lastAppliedOfferSdpRef.current = incomingOffer;
+      if (activeCall.callType === 'video') {
+        setActiveScreen('video_call');
+        setSpeakerOn(true);
+        setRingbackSpeakerMode(true);
+      }
+      void (async () => {
+        try {
+          const pc = pcRef.current;
+          if (!pc) return;
+          await pc.setRemoteDescription(
+            new RTCSessionDescription({ type: 'offer', sdp: incomingOffer })
+          );
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          await waitForIceGatheringComplete(pc, 1000);
+          const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
+          if (!isUnmountedRef.current && sessionCallIdRef.current === activeCall.callId && finalAnswerSdp) {
+            lastSentAnswerSdpRef.current = finalAnswerSdp;
+            await updateCallStatusRef.current(activeCall.callId, 'active', durationSec, finalAnswerSdp);
+          }
+        } catch {
+          // Keep active audio/video session uninterrupted on transient renegotiation error
+        }
+      })();
+    }
+
     if (activeCall.status === 'active' && callPhase === 'ringing') {
       stopOutgoingRingbackLoop();
       setIsLocalPreview(false);
@@ -1265,6 +1284,10 @@ export function CallsView() {
       !isLocalPreview
     ) {
       sessionCallIdRef.current = null;
+      lastSentOfferSdpRef.current = null;
+      lastAppliedOfferSdpRef.current = null;
+      lastSentAnswerSdpRef.current = null;
+      lastAppliedAnswerSdpRef.current = null;
       stopMediaTracks();
       setIsLocalPreview(false);
       setCallPhase('idle');
@@ -1272,7 +1295,19 @@ export function CallsView() {
       setShowCallOverlay(false);
       setCallState('ended');
     }
-  }, [activeCall, activeCall?.callId, activeCall?.answerSdp, activeCall?.status, callPhase, isLocalPreview, stopMediaTracks]);
+  }, [
+    activeCall,
+    activeCall?.callId,
+    activeCall?.callType,
+    activeCall?.offerSdp,
+    activeCall?.answerSdp,
+    activeCall?.status,
+    callPhase,
+    durationSec,
+    isLocalPreview,
+    setActiveScreen,
+    stopMediaTracks,
+  ]);
 
   const handleStartLiveCall = useCallback(async (
     targetOverride?: {
@@ -1459,6 +1494,10 @@ export function CallsView() {
       await waitForIceGatheringComplete(pc, 1200);
       pcRef.current = pc;
       offerSdp = pc.localDescription?.sdp || offer.sdp;
+      lastSentOfferSdpRef.current = offerSdp || null;
+      lastAppliedOfferSdpRef.current = null;
+      lastSentAnswerSdpRef.current = null;
+      lastAppliedAnswerSdpRef.current = null;
     } catch (mediaErr) {
       setMediaError(
         mediaErr instanceof Error
@@ -1607,15 +1646,47 @@ export function CallsView() {
         localVideoRef.current.srcObject = streamRef.current;
         localVideoRef.current.play().catch(() => {});
       }
+
+      // Send live WebRTC video renegotiation offer to remote peer over Firestore call_records
+      const activeCallIdToUpgrade = sessionCallIdRef.current || activeCall?.callId;
+      if (
+        activeCallIdToUpgrade &&
+        pcRef.current &&
+        pcRef.current.signalingState === 'stable'
+      ) {
+        try {
+          const pc = pcRef.current;
+          const renegotiationOffer = await pc.createOffer();
+          await pc.setLocalDescription(renegotiationOffer);
+          await waitForIceGatheringComplete(pc, 1000);
+          const newOfferSdp = pc.localDescription?.sdp || renegotiationOffer.sdp;
+          if (newOfferSdp) {
+            lastSentOfferSdpRef.current = newOfferSdp;
+            await updateCallStatusRef.current(
+              activeCallIdToUpgrade,
+              'active',
+              durationSec,
+              undefined,
+              { callType: 'video', offerSdp: newOfferSdp }
+            );
+          }
+        } catch {
+          // Local video upgrade stays active even if renegotiation fails on restricted preview
+        }
+      }
     } catch {
       setMediaError('Camera access is required to switch to video.');
     }
-  }, [cameraFacing, setActiveScreen]);
+  }, [activeCall?.callId, cameraFacing, durationSec, setActiveScreen]);
 
   const handleEndCall = async () => {
     sentenceBufferRef.current?.flushNow();
     const callIdToEnd = sessionCallIdRef.current || activeCall?.callId;
     sessionCallIdRef.current = null;
+    lastSentOfferSdpRef.current = null;
+    lastAppliedOfferSdpRef.current = null;
+    lastSentAnswerSdpRef.current = null;
+    lastAppliedAnswerSdpRef.current = null;
     stopMediaTracks();
     setIsLocalPreview(false);
     setCallPhase('idle');
@@ -2760,7 +2831,30 @@ export function CallsView() {
                 }
                 setNewContactName('');
                 setShowSaveContactForm(false);
-                setSaveContactNotice(`Saved "${cleanName}" (${cleanPhone}) to Dial Pad Contacts.`);
+                setSaveContactNotice(`Saved "${cleanName}" (${cleanPhone}) to PK Chat Contacts.`);
+
+                // Also persist contact to Firestore so it syncs across Chats, Calls & devices
+                void (async () => {
+                  try {
+                    const digits = cleanPhone.replace(/\D/g, '');
+                    const phoneMatch =
+                      digits.length >= 6 ? await lookupUserByPhone(cleanPhone).catch(() => null) : null;
+                    const resolvedContactUid =
+                      phoneMatch?.userId && phoneMatch.userId !== userProfile?.uid
+                        ? phoneMatch.userId
+                        : `ext_${digits || Date.now()}`;
+                    await addContact({
+                      contactUid: resolvedContactUid,
+                      displayName: cleanName,
+                      phoneMasked: cleanPhone,
+                      country: userProfile?.country || 'Sri Lanka',
+                      preferredLanguage: userProfile?.preferredLanguage || 'en',
+                      preferredLanguageName: userProfile?.preferredLanguageName || 'English',
+                    });
+                  } catch {
+                    // Local Dial Pad contact cache remains saved cleanly
+                  }
+                })();
               }}
               className="p-3 rounded-2xl bg-sky-50/85 dark:bg-blue-950/50 backdrop-blur-md border border-white/80 dark:border-blue-900 space-y-2"
             >

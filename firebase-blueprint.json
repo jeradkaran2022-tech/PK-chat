@@ -848,6 +848,22 @@
         "sentAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "roomId", "senderId", "senderName", "text", "sentAt"]
+    },
+    "ClassRtcSignal": {
+      "title": "ClassRtcSignal",
+      "description": "Peer-to-peer WebRTC signaling message (offer, answer, ICE candidate, bye) between admitted PK Live Class participants.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["offer", "answer", "ice", "bye"] },
+        "sdp": { "type": "string", "maxLength": 32000 },
+        "candidate": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "fromUid", "toUid", "type", "createdAt"]
     }
   },
   "firestore": {
@@ -1026,6 +1042,10 @@
     "/classes/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/ClassChatMessage" },
       "description": "Real-time in-class chat messages for a PK Live Class room."
+    },
+    "/classes/{roomId}/signals/{signalId}": {
+      "schema": { "$ref": "#/entities/ClassRtcSignal" },
+      "description": "Real-time WebRTC offer/answer/ICE signals exchanged between admitted PK Live Class room participants."
     }
   }
 }

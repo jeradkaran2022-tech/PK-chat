@@ -853,6 +853,19 @@ service cloud.firestore {
         && data.sentAt is timestamp;
     }
 
+    function isValidClassRtcSignal(data) {
+      return data.keys().hasAll(['id', 'roomId', 'fromUid', 'toUid', 'type', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roomId', 'fromUid', 'toUid', 'type', 'sdp', 'candidate', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.fromUid)
+        && isValidId(data.toUid)
+        && data.type in ['offer', 'answer', 'ice', 'bye']
+        && (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 32000))
+        && (!('candidate' in data) || (data.candidate is string && data.candidate.size() <= 4000))
+        && data.createdAt is timestamp;
+    }
+
     // 1. users (Private PII)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -1131,17 +1144,15 @@ service cloud.firestore {
         && (!('targetName' in existing()) ? !('targetName' in incoming()) : incoming().targetName == existing().targetName)
         && (!('targetPhone' in existing()) ? !('targetPhone' in incoming()) : incoming().targetPhone == existing().targetPhone)
         && incoming().participantIds == existing().participantIds
-        && incoming().callType == existing().callType
         && incoming().sourceLanguage == existing().sourceLanguage
         && incoming().targetLanguage == existing().targetLanguage
-        && (!('offerSdp' in existing()) ? !('offerSdp' in incoming()) : incoming().offerSdp == existing().offerSdp)
         && incoming().durationSeconds >= existing().durationSeconds
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && !(existing().status in ['ended', 'missed'])
         && (
           isAdmin() ||
-          (request.auth.uid in existing().participantIds && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'answerSdp', 'updatedAt']))
+          (request.auth.uid in existing().participantIds && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'callType', 'offerSdp', 'answerSdp', 'updatedAt']))
         );
       allow delete: if isAdmin();
     }
@@ -1959,6 +1970,35 @@ service cloud.firestore {
           && incoming().sentAt == request.time
           && (isClassHost(roomId) || isClassParticipant(roomId));
         allow update, delete: if isAdmin();
+      }
+
+      match /signals/{signalId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(signalId) && (
+          isAdmin() ||
+          ((isClassHost(roomId) || isClassParticipant(roomId)) &&
+            (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid))
+        );
+        allow list: if isSignedIn() && (
+          isAdmin() ||
+          ((isClassHost(roomId) || isClassParticipant(roomId)) &&
+            (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid))
+        );
+        allow create: if isVerifiedUser() && isValidId(roomId) && isValidId(signalId)
+          && isValidClassRtcSignal(incoming())
+          && (!isSystemLockedDown() || isAdmin())
+          && incoming().id == signalId
+          && incoming().roomId == roomId
+          && incoming().fromUid == request.auth.uid
+          && incoming().toUid != request.auth.uid
+          && incoming().createdAt == request.time
+          && (isClassHost(roomId) || isClassParticipant(roomId));
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(roomId) && isValidId(signalId) && (
+          existing().fromUid == request.auth.uid ||
+          existing().toUid == request.auth.uid ||
+          isClassHost(roomId) ||
+          isAdmin()
+        );
       }
     }
   }

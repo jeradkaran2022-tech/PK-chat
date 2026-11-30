@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Phone, PhoneOff, Video, Volume2, VolumeX } from 'lucide-react';
+import { Phone, PhoneMissed, PhoneOff, Video, Volume2, VolumeX, X } from 'lucide-react';
 import { usePkChat } from '../context/PkChatContext';
 import {
   DEFAULT_RING_TIMEOUT_MS,
@@ -19,6 +19,15 @@ interface SimulatedIncomingCall {
   isGroup: boolean;
 }
 
+interface MissedCallAlert {
+  callId: string;
+  callerId?: string;
+  callerName: string;
+  callerPhone?: string;
+  callType: 'audio' | 'video';
+  missedAtLabel: string;
+}
+
 function sanitizeIncomingDisplayName(raw?: string): string {
   const cleaned = (raw || '').trim();
   if (!cleaned || cleaned.includes('@')) {
@@ -27,12 +36,32 @@ function sanitizeIncomingDisplayName(raw?: string): string {
   return cleaned;
 }
 
+function formatNowTimeLabel(): string {
+  try {
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return 'Just now';
+  }
+}
+
 export function IncomingCallOverlay() {
   const { callRecords, userProfile, contacts, updateCallStatus, setActiveScreen, setActiveCallId } = usePkChat();
   const [simulatedCall, setSimulatedCall] = useState<SimulatedIncomingCall | null>(null);
   const [dismissedCallId, setDismissedCallId] = useState<string | null>(null);
   const [mutedRing, setMutedRing] = useState(false);
   const [ringingNow, setRingingNow] = useState<boolean>(() => isRingingActive());
+  const [missedCallBanner, setMissedCallBanner] = useState<MissedCallAlert | null>(null);
+
+  const handledCallIdsRef = useRef<Set<string>>(new Set());
+  const lastRingingRef = useRef<{
+    callId: string;
+    callerId?: string;
+    callerName: string;
+    callerPhone?: string;
+    callType: 'audio' | 'video';
+    isSimulated: boolean;
+  } | null>(null);
+  const activeOsNotificationRef = useRef<Notification | null>(null);
 
   useEffect(() => {
     const onRingState = (ev: Event) => {
@@ -101,30 +130,124 @@ export function IncomingCallOverlay() {
   const activeCallKey = activeIncoming?.callId || null;
   const activeCallIsGroup = Boolean(activeIncoming?.isGroup);
   const activeCallIsSimulated = Boolean(activeIncoming?.isSimulated);
+  const activeCallerName = activeIncoming?.callerName || '';
+  const activeCallerPhone = activeIncoming?.callerPhone || '';
+  const activeCallType = activeIncoming?.callType || 'audio';
   const updateCallStatusRef = useRef(updateCallStatus);
 
   useEffect(() => {
     updateCallStatusRef.current = updateCallStatus;
   }, [updateCallStatus]);
 
+  // Show top pull-down Missed Call alert + OS notification whenever an unanswered incoming call ends or times out
+  const triggerMissedCallAlert = (missed: {
+    callId: string;
+    callerId?: string;
+    callerName: string;
+    callerPhone?: string;
+    callType: 'audio' | 'video';
+  }) => {
+    if (handledCallIdsRef.current.has(missed.callId)) return;
+    handledCallIdsRef.current.add(missed.callId);
+    const label = formatNowTimeLabel();
+    setMissedCallBanner({
+      callId: missed.callId,
+      callerId: missed.callerId,
+      callerName: missed.callerName,
+      callerPhone: missed.callerPhone,
+      callType: missed.callType,
+      missedAtLabel: label,
+    });
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const n = new Notification('Missed PK Chat Call', {
+          body: `Missed ${missed.callType === 'video' ? 'video' : 'voice'} call from ${missed.callerName}${
+            missed.callerPhone ? ` (${missed.callerPhone})` : ''
+          }`,
+          tag: `missed_${missed.callId}`,
+        });
+        n.onclick = () => {
+          window.focus();
+          setActiveScreen('audio_call');
+          n.close();
+        };
+      }
+    } catch {
+      // Ignore notification errors in restricted sandbox
+    }
+  };
+
+  useEffect(() => {
+    if (activeIncoming) {
+      lastRingingRef.current = {
+        callId: activeIncoming.callId,
+        callerId: activeIncoming.callerId || undefined,
+        callerName: activeIncoming.callerName,
+        callerPhone: activeIncoming.callerPhone,
+        callType: activeIncoming.callType,
+        isSimulated: activeIncoming.isSimulated,
+      };
+      return;
+    }
+
+    const prev = lastRingingRef.current;
+    if (!prev) return;
+    lastRingingRef.current = null;
+    if (handledCallIdsRef.current.has(prev.callId)) return;
+
+    const latestRec = callRecords.find((c) => c.callId === prev.callId);
+    if (!prev.isSimulated && (!latestRec || latestRec.status === 'missed' || latestRec.status === 'ended')) {
+      triggerMissedCallAlert(prev);
+    }
+  }, [activeIncoming, callRecords]);
+
   useEffect(() => {
     if (!activeCallKey) {
       stopRingingLoop();
+      if (activeOsNotificationRef.current) {
+        activeOsNotificationRef.current.close();
+        activeOsNotificationRef.current = null;
+      }
       return undefined;
     }
     setMutedRing(false);
     // Play incoming call ringtone ONLY on the receiver's device until answered, declined, canceled, missed, or ended
     startRingingLoop(undefined, activeCallIsGroup ? 'group_call' : 'direct_call');
 
+    // Background / other-app OS notification so receiver sees incoming calls even when PK Chat is hidden
+    try {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        const title =
+          activeCallType === 'video' ? 'Incoming PK Chat Video Call' : 'Incoming PK Chat Voice Call';
+        const body = `${activeCallerName}${activeCallerPhone ? ` (${activeCallerPhone})` : ''} is calling...`;
+        const n = new Notification(title, {
+          body,
+          tag: `incoming_${activeCallKey}`,
+          requireInteraction: true,
+        });
+        n.onclick = () => {
+          window.focus();
+          n.close();
+        };
+        activeOsNotificationRef.current = n;
+      }
+    } catch {
+      // Ignore notification errors in restricted sandbox
+    }
+
     const ringTimeoutMs = Math.max(DEFAULT_RING_TIMEOUT_MS, FULL_TRACK_RING_TIMEOUT_MS);
     const missedTimer = window.setTimeout(() => {
       stopRingingLoop();
       stopOutgoingRingbackLoop();
+      const snapshot = lastRingingRef.current;
       if (activeCallIsSimulated) {
         setSimulatedCall(null);
       } else {
         setDismissedCallId(activeCallKey);
         void updateCallStatusRef.current(activeCallKey, 'missed', 0).catch(() => {});
+      }
+      if (snapshot && snapshot.callId === activeCallKey) {
+        triggerMissedCallAlert(snapshot);
       }
     }, ringTimeoutMs);
 
@@ -132,12 +255,103 @@ export function IncomingCallOverlay() {
       window.clearTimeout(missedTimer);
       stopRingingLoop();
       stopOutgoingRingbackLoop();
+      if (activeOsNotificationRef.current) {
+        activeOsNotificationRef.current.close();
+        activeOsNotificationRef.current = null;
+      }
     };
-  }, [activeCallKey, activeCallIsGroup, activeCallIsSimulated]);
+  }, [
+    activeCallKey,
+    activeCallIsGroup,
+    activeCallIsSimulated,
+    activeCallType,
+    activeCallerName,
+    activeCallerPhone,
+  ]);
 
-  if (!activeIncoming) return null;
+  const handleCallBackMissed = () => {
+    if (!missedCallBanner) return;
+    const target = missedCallBanner;
+    setMissedCallBanner(null);
+    const pendingPayload = {
+      targetUid: target.callerId,
+      callType: target.callType,
+      targetName: target.callerName,
+      targetPhone: target.callerPhone,
+      startedAtMs: Date.now(),
+    };
+    (window as unknown as { __pkPendingOutgoingCall?: typeof pendingPayload }).__pkPendingOutgoingCall =
+      pendingPayload;
+    setActiveScreen(target.callType === 'video' ? 'video_call' : 'audio_call');
+    window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: pendingPayload }));
+  };
+
+  if (!activeIncoming) {
+    if (!missedCallBanner) return null;
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        aria-label="Missed PK Chat Call Alert"
+        className="fixed top-3 left-1/2 -translate-x-1/2 z-[83] w-[calc(100%-1.5rem)] max-w-md rounded-2xl bg-[#e3f3ff]/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-sky-800 shadow-[0_14px_38px_rgba(2,132,199,0.28)] px-3.5 py-3 text-slate-900 dark:text-white"
+      >
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-full bg-rose-500/15 border border-rose-400/40 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <PhoneMissed className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[11px] font-extrabold uppercase tracking-wide text-rose-600 dark:text-rose-400">
+                Missed {missedCallBanner.callType === 'video' ? 'Video' : 'Voice'} Call · {missedCallBanner.missedAtLabel}
+              </p>
+              <p className="text-sm font-bold truncate">{missedCallBanner.callerName}</p>
+              {missedCallBanner.callerPhone && (
+                <p className="text-[11px] font-mono text-slate-600 dark:text-sky-200 truncate">
+                  {missedCallBanner.callerPhone}
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMissedCallBanner(null)}
+            aria-label="Dismiss missed call alert"
+            className="p-1 rounded-full hover:bg-sky-200/50 dark:hover:bg-slate-800 text-slate-500 dark:text-sky-200 shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <div className="mt-2.5 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCallBackMissed}
+            className="flex-1 py-1.5 px-3 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0369a1] hover:brightness-110 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5"
+          >
+            {missedCallBanner.callType === 'video' ? (
+              <Video className="w-3.5 h-3.5" />
+            ) : (
+              <Phone className="w-3.5 h-3.5" />
+            )}
+            <span>Call Back</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMissedCallBanner(null);
+              setActiveScreen('audio_call');
+            }}
+            className="py-1.5 px-3 rounded-xl bg-white/80 dark:bg-slate-800 border border-[#7dd3fc]/70 dark:border-slate-700 text-slate-800 dark:text-sky-100 text-xs font-semibold"
+          >
+            Call Log
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleAnswer = () => {
+    handledCallIdsRef.current.add(activeIncoming.callId);
+    setMissedCallBanner(null);
     stopRingingLoop();
     stopOutgoingRingbackLoop();
     const handoff = {
@@ -172,6 +386,7 @@ export function IncomingCallOverlay() {
   };
 
   const handleDecline = async () => {
+    handledCallIdsRef.current.add(activeIncoming.callId);
     stopRingingLoop();
     stopOutgoingRingbackLoop();
     if (activeIncoming.isSimulated) {
@@ -204,7 +419,7 @@ export function IncomingCallOverlay() {
       aria-label="Incoming PK Chat Call"
       className="fixed inset-0 z-[82] bg-gradient-to-b from-[#071f3a]/94 via-[#0a2d52]/95 to-[#06182d]/97 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white"
     >
-      {/* Top WhatsApp-style Encryption & Call Type Header */}
+      {/* Top Encryption & Call Type Header */}
       <div className="w-full max-w-md pt-4 text-center space-y-1.5">
         <p className="text-[11px] font-semibold uppercase tracking-widest text-sky-200/90">
           End-to-End Encrypted · {activeIncoming.isGroup ? 'Incoming Group Call' : 'Incoming PK Chat Call'}
@@ -259,7 +474,7 @@ export function IncomingCallOverlay() {
         </p>
       </div>
 
-      {/* Bottom WhatsApp-Exact Positions: Decline (Left) & Answer (Right) */}
+      {/* Bottom Decline (Left) & Answer (Right) */}
       <div className="w-full max-w-xs pb-6 flex items-center justify-between gap-8">
         <div className="flex flex-col items-center gap-2">
           <button
