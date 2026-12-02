@@ -1,10 +1,27 @@
 {
   "firestore": {
+    "database": "ai-studio-6dbe0703-e82e-426f-99e4-cc1723ffa450",
     "rules": "firestore.rules"
   },
   "storage": {
     "rules": "storage.rules"
   },
+  "functions": [
+    {
+      "source": "functions",
+      "codebase": "default",
+      "ignore": [
+        "node_modules",
+        ".git",
+        "firebase-debug.log",
+        "firebase-debug.*.log",
+        "*.local"
+      ],
+      "predeploy": [
+        "npm --prefix \"$RESOURCE_DIR\" run build"
+      ]
+    }
+  ],
   "emulators": {
     "firestore": {
       "port": 8080

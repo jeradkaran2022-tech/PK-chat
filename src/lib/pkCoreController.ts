@@ -25,6 +25,12 @@ export const PK_CONFIG = Object.freeze({
   vipNumbersNormalized: new Set<string>([
     '0717860693',
     '94717860693',
+    '0760852503',
+    '94760852503',
+    '0712197111',
+    '94712197111',
+    '0753440226',
+    '94753440226',
   ]),
   adminNumbersNormalized: new Set<string>([
     '0717860693',

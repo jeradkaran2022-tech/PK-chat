@@ -535,9 +535,12 @@ async function main() {
     assert.ok(res.status === 401 || res.status === 403, `Expected 401/403, got ${res.status}`);
   });
 
-  await runCase('subscriptionBilling: designated VIP Founder number (+94717860693) gets lifetime free bypass & standard users get 90-day (3-month) trial', async () => {
+  await runCase('subscriptionBilling: all 4 VIP numbers get lifetime free bypass & standard users get 90-day (3-month) trial', async () => {
     assert.deepEqual([...VIP_FOUNDER_FREE_ACCESS_NUMBERS], [
       '+94717860693',
+      '+94760852503',
+      '+94712197111',
+      '+94753440226',
     ]);
     assert.equal(STANDARD_FREE_TRIAL_DAYS, 90);
     assert.equal(STANDARD_ANNUAL_RENEWAL_DAYS, 365);
@@ -552,17 +555,13 @@ async function main() {
       assert.equal(verifyUserSubscriptionBilling(num, 3650), true);
       assert.equal(verifyUserSubscriptionBilling(local0, 3650), true);
     }
-    // Previously hardcoded extra numbers must no longer have VIP bypass
-    assert.equal(isVipFounderFreeNumber('+94760852503'), false);
-    assert.equal(isVipFounderFreeNumber('+94712197111'), false);
-    assert.equal(isVipFounderFreeNumber('+94753440226'), false);
     assert.equal(isVipFounderFreeNumber('+94770001111'), false);
     assert.equal(hasFreeVipStatusAndAdAccess('0770001111'), false);
     assert.equal(verifyUserSubscriptionBilling('0770001111', 90), true);
     assert.equal(verifyUserSubscriptionBilling('0770001111', 91), false);
   });
 
-  await runCase('HTTP POST /api/subscriptions/validate activates 90-day trial & bypasses billing for 0717860693 VIP Founder', async () => {
+  await runCase('HTTP POST /api/subscriptions/validate activates 90-day trial & bypasses billing for all 4 VIP numbers', async () => {
     const res = await fetch(`${baseUrl}/api/subscriptions/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -582,28 +581,30 @@ async function main() {
     assert.equal(json.vipFounderBypass, false);
     assert.ok(json.description?.includes('90-Day'));
 
-    const vipRes = await fetch(`${baseUrl}/api/subscriptions/validate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'verify_vip_founder',
-        provider: 'google_play_test',
-        phoneNumber: '+94717860693',
-      }),
-    });
-    assert.equal(vipRes.status, 200);
-    const vipJson = (await vipRes.json()) as {
-      valid?: boolean;
-      vipFounderBypass?: boolean;
-      plan?: string;
-      status?: string;
-      monthlyPriceUsd?: number;
-    };
-    assert.equal(vipJson.valid, true);
-    assert.equal(vipJson.vipFounderBypass, true);
-    assert.equal(vipJson.plan, 'free');
-    assert.equal(vipJson.status, 'active');
-    assert.equal(vipJson.monthlyPriceUsd, 0);
+    for (const vipPhone of ['+94717860693', '+94760852503', '+94712197111', '+94753440226']) {
+      const vipRes = await fetch(`${baseUrl}/api/subscriptions/validate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'verify_vip_founder',
+          provider: 'google_play_test',
+          phoneNumber: vipPhone,
+        }),
+      });
+      assert.equal(vipRes.status, 200);
+      const vipJson = (await vipRes.json()) as {
+        valid?: boolean;
+        vipFounderBypass?: boolean;
+        plan?: string;
+        status?: string;
+        monthlyPriceUsd?: number;
+      };
+      assert.equal(vipJson.valid, true);
+      assert.equal(vipJson.vipFounderBypass, true);
+      assert.equal(vipJson.plan, 'free');
+      assert.equal(vipJson.status, 'active');
+      assert.equal(vipJson.monthlyPriceUsd, 0);
+    }
 
     const nonVipRes = await fetch(`${baseUrl}/api/subscriptions/validate`, {
       method: 'POST',
@@ -611,7 +612,7 @@ async function main() {
       body: JSON.stringify({
         action: 'verify_vip_founder',
         provider: 'google_play_test',
-        phoneNumber: '+94753440226',
+        phoneNumber: '+94770001111',
       }),
     });
     assert.equal(nonVipRes.status, 403);
@@ -2963,7 +2964,7 @@ async function main() {
     assert.equal(adminProfile.trialDays, 0);
     assert.equal(adminProfile.annualFeeUSD, 0);
 
-    for (const vipRaw of ['0717860693', '+94717860693']) {
+    for (const vipRaw of ['0717860693', '+94717860693', '0760852503', '+94760852503', '0712197111', '+94712197111', '0753440226', '+94753440226']) {
       const vipProf = resolveAccessProfile(vipRaw);
       assert.equal(vipProf.isVip, true);
       assert.equal(vipProf.isExemptFromAdFees, true);

@@ -19,6 +19,9 @@ export {
  */
 export const VIP_FOUNDER_FREE_ACCESS_NUMBERS = [
   '+94717860693',
+  '+94760852503',
+  '+94712197111',
+  '+94753440226',
 ] as const;
 
 export const STANDARD_FREE_TRIAL_DAYS = PK_CONFIG.billing.trialDays; // 3 months (90 days)

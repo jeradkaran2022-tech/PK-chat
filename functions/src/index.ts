@@ -738,6 +738,12 @@ export const dispatchScheduledPosts = onSchedule(
 const DEFAULT_SERVER_VIP_NUMBERS = [
   '0717860693',
   '94717860693',
+  '0760852503',
+  '94760852503',
+  '0712197111',
+  '94712197111',
+  '0753440226',
+  '94753440226',
 ];
 
 function isServerAuthorizedVipPhone(rawPhone?: string | null): boolean {

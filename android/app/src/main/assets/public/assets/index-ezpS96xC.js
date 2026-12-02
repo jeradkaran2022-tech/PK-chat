@@ -57304,7 +57304,7 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor-firebase/authentication/dist/esm/index.js
-var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-C-pj0U5E.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
+var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-fojZDIV2.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
 // src/lib/nativeGoogleAuth.ts
 /**
 * Returns true when running inside a native Android/iOS Capacitor shell
@@ -60784,7 +60784,16 @@ var PK_CONFIG = Object.freeze({
 			unlimitedAnnualUSD: 100
 		}
 	},
-	vipNumbersNormalized: /* @__PURE__ */ new Set(["0717860693", "94717860693"]),
+	vipNumbersNormalized: /* @__PURE__ */ new Set([
+		"0717860693",
+		"94717860693",
+		"0760852503",
+		"94760852503",
+		"0712197111",
+		"94712197111",
+		"0753440226",
+		"94753440226"
+	]),
 	adminNumbersNormalized: /* @__PURE__ */ new Set(["0717860693", "94717860693"]),
 	navigationTabs: [
 		"Home",
