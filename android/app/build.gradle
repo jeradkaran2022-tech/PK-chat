@@ -7,13 +7,35 @@ android {
         applicationId "com.pkset.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode (System.getenv("PKCHAT_VERSION_CODE") ? System.getenv("PKCHAT_VERSION_CODE").toInteger() : rootProject.ext.appVersionCode)
+        versionName (System.getenv("PKCHAT_VERSION_NAME") ?: rootProject.ext.appVersionName)
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            // Universal ABI support for older 32-bit Android 8+ phones, modern 64-bit ARM phones, and x86_64 emulators/Chromebooks
+            abiFilters "armeabi-v7a", "arm64-v8a", "x86_64"
+        }
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    packaging {
+        jniLibs {
+            // Required for Android 15/16+ 16 KB ELF page-size alignment compliance (uncompressed 16 KB aligned native libs)
+            useLegacyPackaging = false
+        }
+    }
+    bundle {
+        abi {
+            enableSplit = true
+        }
+        density {
+            enableSplit = true
+        }
+        language {
+            // Keep all 130+ in-app languages bundled so runtime language switching works offline
+            enableSplit = false
         }
     }
     signingConfigs {

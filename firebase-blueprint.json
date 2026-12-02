@@ -917,6 +917,30 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "roomId", "speakerUid", "speakerName", "speakerLanguageCode", "listenerLanguageCode", "originalText", "translatedText", "isPassThrough", "createdAt"]
+    },
+    "AndroidRemoteConfig": {
+      "title": "AndroidRemoteConfig",
+      "description": "Remote configuration for Android/client compatibility: minimum supported version, update prompts, API base URL, TURN relay settings, and feature flags.",
+      "type": "object",
+      "properties": {
+        "platform": { "type": "string", "enum": ["android", "ios", "web"] },
+        "minSupportedVersion": { "type": "string", "maxLength": 32 },
+        "latestVersion": { "type": "string", "maxLength": 32 },
+        "minSupportedVersionCode": { "type": "integer" },
+        "latestVersionCode": { "type": "integer" },
+        "forceUpdate": { "type": "boolean" },
+        "releaseNotes": { "type": "string", "maxLength": 600 },
+        "playStoreUrl": { "type": "string", "maxLength": 512 },
+        "apiBaseUrl": { "type": "string", "maxLength": 512 },
+        "turnUrl": { "type": "string", "maxLength": 512 },
+        "turnUsername": { "type": "string", "maxLength": 128 },
+        "turnCredential": { "type": "string", "maxLength": 256 },
+        "featureFlags": { "type": "object", "description": "Remote boolean feature flags" },
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["platform", "minSupportedVersion", "latestVersion", "forceUpdate", "updatedAt"]
     }
   },
   "firestore": {
@@ -1111,6 +1135,10 @@
     "/classes/{roomId}/subtitles/{subtitleId}": {
       "schema": { "$ref": "#/entities/ClassSubtitle" },
       "description": "Real-time translated captions and subtitles inside a PK Live Class room."
+    },
+    "/app_config/{platformId}": {
+      "schema": { "$ref": "#/entities/AndroidRemoteConfig" },
+      "description": "Remote client configuration (app_config/android) for version gates, API endpoint overrides, TURN relay settings, and feature flags."
     }
   }
 }

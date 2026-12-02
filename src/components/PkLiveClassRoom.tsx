@@ -44,6 +44,12 @@ import {
 import { usePkChat } from '../context/PkChatContext';
 import { buildSilentBeautyCssFilter, computeSilentNaturalLightProfile } from '../lib/silentBeautify';
 import { buildRtcIceServers } from '../lib/webrtcConfig';
+import {
+  ensureFeaturePermissions,
+  formatMediaPermissionError,
+  isNativeAndroidBridgeAvailable,
+  openAndroidAppSettings,
+} from '../lib/androidPermissions';
 import { UserAvatar } from './UserAvatar';
 
 export interface PkLiveClassUser {
@@ -264,6 +270,8 @@ export function PkLiveClassRoom({
   const [activeSidePanel, setActiveSidePanel] = useState<'participants' | 'chat' | null>(null);
   const [admitted, setAdmitted] = useState<boolean>(isHost);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [mediaPermDenied, setMediaPermDenied] = useState(false);
+  const [mediaRetryTick, setMediaRetryTick] = useState(0);
   const [roomEnded, setRoomEnded] = useState(false);
   const [remoteMediaVersion, setRemoteMediaVersion] = useState(0);
 
@@ -540,6 +548,18 @@ export function PkLiveClassRoom({
     let active = true;
     const startMedia = async () => {
       try {
+        setMediaPermDenied(false);
+        const permCheck = await ensureFeaturePermissions('call_video');
+        if (!active) return;
+        if (permCheck.nativeAndroid && !permCheck.granted) {
+          setCamOn(false);
+          setMediaPermDenied(true);
+          setStatusNotice(
+            permCheck.deniedMessage ||
+              'Camera/Microphone permission denied; joined in listen-only mode.'
+          );
+          return;
+        }
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } },
           audio: {
@@ -555,14 +575,19 @@ export function PkLiveClassRoom({
           t.enabled = micOnRef.current;
         });
         localStreamRef.current = stream;
+        setCamOn(true);
+        setStatusNotice(null);
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
           localVideoRef.current.play().catch(() => {});
         }
         await syncLocalTracksToAllPeers();
-      } catch {
+      } catch (err) {
         setCamOn(false);
-        setStatusNotice('Camera/mic unavailable; joined in listen-only mode.');
+        setMediaPermDenied(true);
+        setStatusNotice(
+          `${formatMediaPermissionError(err, 'camera_and_mic')} Joined in listen-only mode.`
+        );
       }
     };
 
@@ -572,7 +597,7 @@ export function PkLiveClassRoom({
       active = false;
       stopAllMediaTracks();
     };
-  }, [admitted, stopAllMediaTracks, syncLocalTracksToAllPeers]);
+  }, [admitted, mediaRetryTick, stopAllMediaTracks, syncLocalTracksToAllPeers]);
 
   // 2. Host initializes room + joins participants; Student enters Waiting Room cleanly
   useEffect(() => {
@@ -1395,11 +1420,36 @@ export function PkLiveClassRoom({
       </div>
 
       {statusNotice && (
-        <div className="mx-3 mt-2 px-3 py-1.5 rounded-xl bg-[#0284c7]/35 border border-[#7dd3fc]/40 text-sky-100 text-xs flex items-center justify-between shrink-0">
-          <span>{statusNotice}</span>
-          <button type="button" onClick={() => setStatusNotice(null)} aria-label="Dismiss notice">
-            <X className="w-3.5 h-3.5" />
-          </button>
+        <div
+          role="alert"
+          className="mx-3 mt-2 px-3 py-2 rounded-xl bg-[#0284c7]/35 border border-[#7dd3fc]/40 text-sky-100 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <span className="flex-1 min-w-[180px]">{statusNotice}</span>
+          <div className="flex items-center gap-2 shrink-0">
+            {mediaPermDenied && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMediaRetryTick((t) => t + 1)}
+                  className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
+                >
+                  Retry Camera/Mic
+                </button>
+                {isNativeAndroidBridgeAvailable() && (
+                  <button
+                    type="button"
+                    onClick={() => openAndroidAppSettings()}
+                    className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold"
+                  >
+                    Open App Settings
+                  </button>
+                )}
+              </>
+            )}
+            <button type="button" onClick={() => setStatusNotice(null)} aria-label="Dismiss notice">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       )}
 

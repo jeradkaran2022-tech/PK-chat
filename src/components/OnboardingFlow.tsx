@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isNativeCapacitorApp } from '../lib/nativeGoogleAuth';
 import {
+  ensureFeaturePermissions,
+  formatMediaPermissionError,
+  isNativeAndroidBridgeAvailable,
+  openAndroidAppSettings,
+} from '../lib/androidPermissions';
+import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
@@ -51,6 +57,8 @@ export function OnboardingFlow() {
     setPendingPhone,
     startTrialWithLanguage,
     signInWithGoogle,
+    sendPhoneOtp,
+    verifyPhoneOtp,
     otpStatusMessage,
     otpError,
     otpErrorCode,
@@ -115,6 +123,9 @@ export function OnboardingFlow() {
   const [authBusy, setAuthBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const [localSuccess, setLocalSuccess] = useState<string | null>(null);
+  const [showSmsOtpFallback, setShowSmsOtpFallback] = useState(false);
+  const [smsOtpSent, setSmsOtpSent] = useState(false);
+  const [smsOtpCode, setSmsOtpCode] = useState('');
 
   // Profile Creation & Independent Language Selection (editable Gmail display name auto-fill)
   const [fullName, setFullName] = useState(() => {
@@ -193,8 +204,16 @@ export function OnboardingFlow() {
     setLocalError(null);
     stopStep2Camera();
     try {
+      const permCheck = await ensureFeaturePermissions('camera');
+      if (permCheck.nativeAndroid && !permCheck.granted) {
+        setLocalError(
+          permCheck.deniedMessage ||
+            'Camera permission was denied. You can upload a photo or tap "Skip Photo for Now".'
+        );
+        return;
+      }
       if (!navigator.mediaDevices?.getUserMedia) {
-        setLocalError('Camera unavailable here — please upload your verification photo below.');
+        setLocalError('Camera unavailable here — upload a photo or tap "Skip Photo for Now".');
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -211,9 +230,7 @@ export function OnboardingFlow() {
       }, 50);
     } catch (err) {
       setLocalError(
-        err instanceof Error
-          ? `Camera permission note: ${err.message}. You can upload a photo directly below.`
-          : 'Unable to access front camera. Upload a verification photo below.'
+        `${formatMediaPermissionError(err, 'camera')} You can upload a photo or tap "Skip Photo for Now".`
       );
     }
   };
@@ -260,7 +277,12 @@ export function OnboardingFlow() {
     setBiometricStatus(null);
     setBiometricBusy(true);
     try {
-      if (navigator.mediaDevices?.getUserMedia) {
+      const permCheck = await ensureFeaturePermissions('camera');
+      if (permCheck.nativeAndroid && !permCheck.granted) {
+        setBiometricStatus(
+          `${permCheck.deniedMessage || 'Camera permission denied.'} You can still restore via Gmail or Phone below.`
+        );
+      } else if (navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
           video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
           audio: false,
@@ -559,6 +581,114 @@ export function OnboardingFlow() {
       });
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Unable to save phone number.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSkipPhoneEnterChat = async () => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    setAuthBusy(true);
+    try {
+      const { code: langCode, name: langName } = resolveWelcomeLanguagePayload(welcomeLangChoice);
+      setChosenLangCode((prev) => prev || langCode);
+      setActiveUserMode(userModeChoice, firebaseUser?.uid);
+      try {
+        sessionStorage.removeItem('pk_onboarding_3step_active');
+        if (firebaseUser?.uid) {
+          localStorage.setItem(`pk_seq_onboarding_done_${firebaseUser.uid}`, '1');
+        }
+      } catch {
+        // ignore storage errors
+      }
+      await completeOnboardingProfile({
+        fullName:
+          fullName.trim() ||
+          firebaseUser?.displayName?.trim() ||
+          (firebaseUser?.email ? firebaseUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+          'PK Chat Member',
+        avatarUrl: avatarUrl || firebaseUser?.photoURL || '',
+        country: selectedCountry,
+        preferredLanguageCode: langCode,
+        preferredLanguageName: langName,
+        trusted: trustDevice,
+        phoneNumber: undefined,
+        allowPhoneDiscovery: false,
+        userMode: userModeChoice,
+        allowLocalFallback: true,
+      });
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to enter PK Chat right now.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSendOptionalSmsOtp = async () => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    const e164 = phoneLocal.trim()
+      ? normalizePhoneToE164(phoneLocal, selectedCountry.dialCode)
+      : '';
+    if (!e164 || e164.replace(/\D/g, '').length < 8) {
+      setLocalError('Enter a valid mobile phone number before requesting an SMS OTP.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      setPendingPhone(e164);
+      const sent = await sendPhoneOtp(e164, 'pk-phone-otp-recaptcha', 'invisible', trustDevice);
+      if (sent) {
+        setSmsOtpSent(true);
+        setLocalSuccess(`Verification code sent to ${e164}. Enter the 6-digit SMS OTP below.`);
+      } else {
+        setLocalError(
+          'SMS OTP delivery unavailable on this network. You can tap "OK / Next" above for instant registration or sign in with Gmail.'
+        );
+      }
+    } catch (err) {
+      setLocalError(
+        err instanceof Error
+          ? `${err.message} — You can also tap "OK / Next" above or continue with Gmail.`
+          : 'Unable to send SMS OTP. Use instant registration or Gmail.'
+      );
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleVerifyOptionalSmsOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setLocalSuccess(null);
+    const cleanCode = smsOtpCode.replace(/\D/g, '').trim();
+    if (cleanCode.length < 4) {
+      setLocalError('Enter the 6-digit SMS verification code.');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const ok = await verifyPhoneOtp(cleanCode);
+      if (ok) {
+        setLocalSuccess('Phone number verified via SMS OTP! Finishing setup...');
+        const { code: langCode, name: langName } = resolveWelcomeLanguagePayload(welcomeLangChoice);
+        const e164 = normalizePhoneToE164(phoneLocal, selectedCountry.dialCode);
+        await completeOnboardingProfile({
+          fullName: fullName.trim() || 'PK Chat Member',
+          avatarUrl: avatarUrl || '',
+          country: selectedCountry,
+          preferredLanguageCode: langCode,
+          preferredLanguageName: langName,
+          trusted: trustDevice,
+          phoneNumber: e164,
+          allowPhoneDiscovery,
+          userMode: userModeChoice,
+          allowLocalFallback: true,
+        });
+      }
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Invalid or expired OTP code.');
     } finally {
       setAuthBusy(false);
     }
@@ -1127,21 +1257,36 @@ export function OnboardingFlow() {
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!avatarUrl) {
-                        setLocalError('Please capture or upload a verification photo before continuing.');
-                        return;
-                      }
-                      setLocalError(null);
-                      setPhotoVerified(true);
-                    }}
-                    className="w-full min-h-[48px] py-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
-                  >
-                    <span>Confirm Photo &amp; Continue to Phone Verification</span>
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!avatarUrl) {
+                          setLocalError(
+                            'Capture or upload a profile photo above, or tap "Skip Photo for Now" below.'
+                          );
+                          return;
+                        }
+                        setLocalError(null);
+                        setPhotoVerified(true);
+                      }}
+                      className="w-full min-h-[48px] py-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
+                    >
+                      <span>Confirm Photo &amp; Continue to Phone Verification</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        stopStep2Camera();
+                        setLocalError(null);
+                        setPhotoVerified(true);
+                      }}
+                      className="w-full min-h-[42px] py-2 rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/80 hover:bg-[#dff1ff] text-[#0369a1] text-xs font-bold"
+                    >
+                      Skip Photo for Now (Add Later in Profile)
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1228,6 +1373,15 @@ export function OnboardingFlow() {
                     </button>
                   </form>
 
+                  <button
+                    type="button"
+                    disabled={authBusy || isLockedDown}
+                    onClick={() => void handleSkipPhoneEnterChat()}
+                    className="w-full min-h-[42px] py-2 rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/80 hover:bg-[#dff1ff] text-[#0369a1] text-xs font-bold"
+                  >
+                    Skip Phone for Now · Enter PK Chat
+                  </button>
+
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                     <span>OTP-free instant verification</span>
                     <span>
@@ -1240,9 +1394,19 @@ export function OnboardingFlow() {
               )}
 
               {(localError || otpError) && (
-                <p className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
-                  {localError || otpError}
-                </p>
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700 space-y-2">
+                  <p>{localError || otpError}</p>
+                  {isNativeAndroidBridgeAvailable() &&
+                    /permission|camera|denied/i.test(localError || otpError || '') && (
+                      <button
+                        type="button"
+                        onClick={() => openAndroidAppSettings()}
+                        className="px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
+                      >
+                        Open App Settings
+                      </button>
+                    )}
+                </div>
               )}
               {localSuccess && (
                 <p className="p-3 rounded-xl bg-sky-50 border border-[#bae6fd] text-xs font-medium text-[#0369a1]">
@@ -1573,6 +1737,66 @@ export function OnboardingFlow() {
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </form>
+
+                {/* Optional SMS OTP Verification Fallback */}
+                <div className="rounded-2xl bg-[#eef8ff]/85 dark:bg-slate-950/70 border border-[#7dd3fc]/75 dark:border-slate-800 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#0369a1] dark:text-[#38bdf8]">
+                      SMS OTP Sign-In Fallback (Optional)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSmsOtpFallback((v) => !v)}
+                      className="text-[11px] font-bold text-[#0284c7] hover:underline"
+                    >
+                      {showSmsOtpFallback ? 'Hide OTP' : 'Verify via SMS OTP'}
+                    </button>
+                  </div>
+                  <div id="pk-phone-otp-recaptcha" />
+                  {showSmsOtpFallback && (
+                    <div className="space-y-2.5">
+                      <button
+                        type="button"
+                        disabled={authBusy || !phoneLocal.trim()}
+                        onClick={() => void handleSendOptionalSmsOtp()}
+                        className="w-full min-h-[42px] py-2 px-3 rounded-xl bg-[#0369a1] hover:bg-[#075985] disabled:opacity-60 text-white text-xs font-bold"
+                      >
+                        {authBusy ? 'Sending SMS OTP...' : smsOtpSent ? 'Resend 6-Digit SMS OTP' : 'Send 6-Digit SMS OTP'}
+                      </button>
+                      {smsOtpSent && (
+                        <form onSubmit={handleVerifyOptionalSmsOtp} className="flex gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={6}
+                            value={smsOtpCode}
+                            onChange={(e) => setSmsOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                            placeholder="6-digit OTP"
+                            className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#7dd3fc] text-sm font-mono text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="submit"
+                            disabled={authBusy || smsOtpCode.length < 4}
+                            className="px-4 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-xs font-bold"
+                          >
+                            Verify OTP
+                          </button>
+                        </form>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {(localError || otpError) && (
+                  <p role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
+                    {localError || otpError}
+                  </p>
+                )}
+                {(localSuccess || otpStatusMessage) && !(localError || otpError) && (
+                  <p role="status" className="p-3 rounded-xl bg-sky-50 border border-[#bae6fd] text-xs font-medium text-[#0369a1]">
+                    {localSuccess || otpStatusMessage}
+                  </p>
+                )}
 
                 <div className="pt-3 border-t border-sky-200/70 dark:border-slate-800 space-y-2.5">
                   <button

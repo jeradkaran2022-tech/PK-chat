@@ -64,6 +64,12 @@ import {
   transcribeAndTranslateAudio,
 } from '../lib/api';
 import {
+  ensureFeaturePermissions,
+  formatMediaPermissionError,
+  isNativeAndroidBridgeAvailable,
+  openAndroidAppSettings,
+} from '../lib/androidPermissions';
+import {
   CHAT_ANIMATION_META,
   CelebrationCategory,
   ChatAnimationType,
@@ -1647,6 +1653,14 @@ export function ChatWorkspace() {
     }
 
     try {
+      const permCheck = await ensureFeaturePermissions('microphone');
+      if (permCheck.nativeAndroid && !permCheck.granted) {
+        setChatActionError(
+          permCheck.deniedMessage ||
+            'Microphone permission is required to record voice messages.'
+        );
+        return;
+      }
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       micStreamRef.current = stream;
       const recorder = new MediaRecorder(stream);
@@ -1684,8 +1698,8 @@ export function ChatWorkspace() {
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-    } catch {
-      setChatActionError('Microphone permission is required to record voice messages.');
+    } catch (err) {
+      setChatActionError(formatMediaPermissionError(err, 'microphone'));
     }
   };
 
@@ -4095,15 +4109,30 @@ export function ChatWorkspace() {
 
         {/* Inline Error Banner (Replaces native alerts & surfaces LOCKDOWN notices) */}
         {chatActionError && (
-          <div className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/60 border-b border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200 shrink-0">
-            <span>{chatActionError}</span>
-            <button
-              type="button"
-              onClick={() => setChatActionError(null)}
-              className="font-semibold underline shrink-0"
-            >
-              Dismiss
-            </button>
+          <div
+            role="alert"
+            className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/60 border-b border-rose-200 dark:border-rose-800 flex flex-wrap items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200 shrink-0"
+          >
+            <span className="flex-1 min-w-[180px]">{chatActionError}</span>
+            <div className="flex items-center gap-3 shrink-0">
+              {isNativeAndroidBridgeAvailable() &&
+                /permission|microphone|camera|denied/i.test(chatActionError) && (
+                  <button
+                    type="button"
+                    onClick={() => openAndroidAppSettings()}
+                    className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
+                  >
+                    Open App Settings
+                  </button>
+                )}
+              <button
+                type="button"
+                onClick={() => setChatActionError(null)}
+                className="font-semibold underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 

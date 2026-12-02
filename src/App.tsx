@@ -21,6 +21,7 @@ import { ClassWhiteboardView } from './components/ClassWhiteboardView';
 import { PKChatMirrorApp } from './components/PKChatMirrorApp';
 import { AppI18nProvider } from './lib/i18n';
 import { BRAND_LOGO_URL, PK_WORLD_PEACE_WALLPAPER_URL } from './data/constants';
+import { initRemoteAppConfigSync } from './lib/remoteAppConfig';
 
 const ONBOARDING_SCREENS = new Set([
   'splash',
@@ -180,9 +181,14 @@ function PkChatRouter() {
 
 export default function App() {
   useEffect(() => {
-    if (typeof window === 'undefined' || !PK_WORLD_PEACE_WALLPAPER_URL) return;
-    const img = new window.Image();
-    img.src = PK_WORLD_PEACE_WALLPAPER_URL;
+    const stopRemoteConfig = initRemoteAppConfigSync();
+    if (typeof window !== 'undefined' && PK_WORLD_PEACE_WALLPAPER_URL) {
+      const img = new window.Image();
+      img.src = PK_WORLD_PEACE_WALLPAPER_URL;
+    }
+    return () => {
+      stopRemoteConfig();
+    };
   }, []);
 
   return (

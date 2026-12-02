@@ -108,29 +108,39 @@
 }
 
 :root {
-  --pk-safe-top: env(safe-area-inset-top, 0px);
-  --pk-safe-bottom: env(safe-area-inset-bottom, 0px);
-  --pk-safe-left: env(safe-area-inset-left, 0px);
-  --pk-safe-right: env(safe-area-inset-right, 0px);
+  --pk-android-inset-top: 0px;
+  --pk-android-inset-bottom: 0px;
+  --pk-android-inset-left: 0px;
+  --pk-android-inset-right: 0px;
+  --pk-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px), var(--pk-android-inset-top, 0px));
+  --pk-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px), var(--pk-android-inset-bottom, 0px));
+  --pk-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px), var(--pk-android-inset-left, 0px));
+  --pk-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px), var(--pk-android-inset-right, 0px));
 }
 
 .pk-safe-top {
   padding-top: env(safe-area-inset-top, 0px);
+  padding-top: var(--pk-safe-top);
 }
 
 .pk-safe-bottom {
   padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-bottom: var(--pk-safe-bottom);
 }
 
 .pk-safe-x {
   padding-left: env(safe-area-inset-left, 0px);
+  padding-left: var(--pk-safe-left);
   padding-right: env(safe-area-inset-right, 0px);
+  padding-right: var(--pk-safe-right);
 }
 
 @media (display-mode: standalone) {
   body {
     padding-left: env(safe-area-inset-left, 0px);
+    padding-left: var(--pk-safe-left);
     padding-right: env(safe-area-inset-right, 0px);
+    padding-right: var(--pk-safe-right);
   }
 }
 

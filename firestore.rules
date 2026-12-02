@@ -912,6 +912,27 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidAppRemoteConfig(data) {
+      return data.keys().hasAll(['platform', 'minSupportedVersion', 'latestVersion', 'forceUpdate', 'updatedAt'])
+        && data.keys().hasOnly(['platform', 'minSupportedVersion', 'latestVersion', 'minSupportedVersionCode', 'latestVersionCode', 'forceUpdate', 'releaseNotes', 'playStoreUrl', 'apiBaseUrl', 'turnUrl', 'turnUsername', 'turnCredential', 'featureFlags', 'maintenanceMode', 'maintenanceMessage', 'updatedAt'])
+        && data.platform in ['android', 'ios', 'web']
+        && data.minSupportedVersion is string && data.minSupportedVersion.size() >= 1 && data.minSupportedVersion.size() <= 32
+        && data.latestVersion is string && data.latestVersion.size() >= 1 && data.latestVersion.size() <= 32
+        && (!('minSupportedVersionCode' in data) || (data.minSupportedVersionCode is int && data.minSupportedVersionCode >= 1 && data.minSupportedVersionCode <= 9999999))
+        && (!('latestVersionCode' in data) || (data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 9999999))
+        && data.forceUpdate is bool
+        && (!('releaseNotes' in data) || (data.releaseNotes is string && data.releaseNotes.size() <= 600))
+        && (!('playStoreUrl' in data) || (data.playStoreUrl is string && data.playStoreUrl.size() <= 512 && (data.playStoreUrl == '' || data.playStoreUrl.matches('^https://.*'))))
+        && (!('apiBaseUrl' in data) || (data.apiBaseUrl is string && data.apiBaseUrl.size() <= 512 && (data.apiBaseUrl == '' || data.apiBaseUrl.matches('^https://.*'))))
+        && (!('turnUrl' in data) || (data.turnUrl is string && data.turnUrl.size() <= 512 && (data.turnUrl == '' || data.turnUrl.matches('^(turns?|stuns?):.*'))))
+        && (!('turnUsername' in data) || (data.turnUsername is string && data.turnUsername.size() <= 128))
+        && (!('turnCredential' in data) || (data.turnCredential is string && data.turnCredential.size() <= 256))
+        && (!('featureFlags' in data) || (data.featureFlags is map && data.featureFlags.size() <= 30))
+        && (!('maintenanceMode' in data) || data.maintenanceMode is bool)
+        && (!('maintenanceMessage' in data) || (data.maintenanceMessage is string && data.maintenanceMessage.size() <= 300))
+        && data.updatedAt is timestamp;
+    }
+
     // 1. users (Private PII)
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -2129,6 +2150,17 @@ service cloud.firestore {
           isAdmin()
         );
       }
+    }
+
+    // 42. app_config (Remote client config for Android/iOS/Web: version gates, API endpoint, TURN relay, feature flags)
+    match /app_config/{platformId} {
+      allow get: if isValidId(platformId) && platformId in ['android', 'ios', 'web'];
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(platformId) && platformId in ['android', 'ios', 'web']
+        && isValidAppRemoteConfig(incoming())
+        && incoming().platform == platformId
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
     }
   }
 }

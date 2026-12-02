@@ -4,6 +4,8 @@
  * and multi-peer PK Live Class rooms (PkLiveClassRoom).
  */
 
+import { getRemoteTurnConfig } from './remoteAppConfig';
+
 export interface CallIceCandidateRecord {
   candidateId: string;
   callId: string;
@@ -22,10 +24,13 @@ function readTurnEnv(
     typeof process !== 'undefined' && process?.env
       ? (process.env as Record<string, string | undefined>)
       : {};
+  const remoteTurn = getRemoteTurnConfig();
   return {
-    VITE_TURN_URL: metaEnv.VITE_TURN_URL ?? procEnv.VITE_TURN_URL,
-    VITE_TURN_USERNAME: metaEnv.VITE_TURN_USERNAME ?? procEnv.VITE_TURN_USERNAME,
-    VITE_TURN_CREDENTIAL: metaEnv.VITE_TURN_CREDENTIAL ?? procEnv.VITE_TURN_CREDENTIAL,
+    VITE_TURN_URL: metaEnv.VITE_TURN_URL || procEnv.VITE_TURN_URL || remoteTurn.turnUrl || undefined,
+    VITE_TURN_USERNAME:
+      metaEnv.VITE_TURN_USERNAME || procEnv.VITE_TURN_USERNAME || remoteTurn.turnUsername || undefined,
+    VITE_TURN_CREDENTIAL:
+      metaEnv.VITE_TURN_CREDENTIAL || procEnv.VITE_TURN_CREDENTIAL || remoteTurn.turnCredential || undefined,
   };
 }
 

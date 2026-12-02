@@ -21,10 +21,12 @@ import {
 } from '../types/pkchat';
 
 import { Capacitor } from '@capacitor/core';
+import { getRemoteApiBaseUrl } from './remoteAppConfig';
 
 /**
- * Returns configured external API base URL (VITE_API_BASE_URL) without a trailing slash,
- * enabling Capacitor Android/iOS APKs and GitHub Pages builds to reach a hosted Express backend.
+ * Returns configured external API base URL (build-time VITE_API_BASE_URL or remote
+ * Firestore `app_config/android` apiBaseUrl) without a trailing slash, enabling Capacitor
+ * Android/iOS APKs and GitHub Pages builds to reach a hosted Express backend dynamically.
  */
 export function getApiBaseUrl(): string {
   const metaEnv =
@@ -32,8 +34,9 @@ export function getApiBaseUrl(): string {
       ? (import.meta as unknown as { env: Record<string, string | undefined> }).env
       : {};
   const raw = (metaEnv.VITE_API_BASE_URL || '').trim();
-  if (!raw) return '';
-  return raw.replace(/\/+$/, '');
+  if (raw) return raw.replace(/\/+$/, '');
+  const remoteBase = getRemoteApiBaseUrl();
+  return remoteBase ? remoteBase.replace(/\/+$/, '') : '';
 }
 
 /**

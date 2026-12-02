@@ -4,6 +4,14 @@ import {
   PK_CHAT_CLIENT_VERSION,
   PK_CHAT_PLAY_STORE_URL,
 } from './appVersion';
+import { isStaticHostedWithoutApi, resolveApiUrl } from './api';
+import {
+  AndroidRemoteConfig,
+  compareAppVersions,
+  evaluateRemoteVersionPolicy,
+  fetchRemoteAppConfigOnce,
+  subscribeRemoteAppConfig,
+} from './remoteAppConfig';
 
 export { PK_CHAT_ANDROID_PACKAGE, PK_CHAT_CLIENT_VERSION, PK_CHAT_PLAY_STORE_URL };
 
@@ -17,7 +25,14 @@ export interface NativePlayAppUpdateBridge {
 
 export interface AppUpdateCheckResult {
   updateAvailable: boolean;
-  source: 'play_store_native' | 'pwa_service_worker' | 'cloud_version' | 'up_to_date';
+  forceUpdate?: boolean;
+  minSupportedVersion?: string;
+  source:
+    | 'play_store_native'
+    | 'pwa_service_worker'
+    | 'firestore_remote_config'
+    | 'cloud_version'
+    | 'up_to_date';
   currentVersion: string;
   latestVersion: string;
   playStoreUrl: string;
@@ -32,6 +47,9 @@ export interface AppUpdateState {
   checking: boolean;
   updating: boolean;
   updateAvailable: boolean;
+  forceUpdate: boolean;
+  minSupportedVersion: string;
+  playStoreUrl: string;
   source: AppUpdateCheckResult['source'];
   currentVersion: string;
   latestVersion: string;
@@ -51,17 +69,16 @@ function getNativePlayUpdateBridge(): NativePlayAppUpdateBridge | null {
   return win.SpbAppUpdate || win.Capacitor?.Plugins?.AppUpdate || win.AndroidAppUpdate || null;
 }
 
-function compareSemverOrDate(a: string, b: string): number {
-  const pa = a.split('.').map((n) => Number.parseInt(n, 10) || 0);
-  const pb = b.split('.').map((n) => Number.parseInt(n, 10) || 0);
-  const len = Math.max(pa.length, pb.length);
-  for (let i = 0; i < len; i++) {
-    const va = pa[i] ?? 0;
-    const vb = pb[i] ?? 0;
-    if (va > vb) return 1;
-    if (va < vb) return -1;
-  }
-  return 0;
+function openExternalStoreUrl(url: string): void {
+  if (typeof document === 'undefined' || !/^https:\/\//i.test(url)) return;
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.target = '_blank';
+  anchor.rel = 'noopener noreferrer';
+  anchor.style.display = 'none';
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
 }
 
 class AppUpdateManager {
@@ -69,6 +86,9 @@ class AppUpdateManager {
     checking: false,
     updating: false,
     updateAvailable: false,
+    forceUpdate: false,
+    minSupportedVersion: '2026.01.01',
+    playStoreUrl: PK_CHAT_PLAY_STORE_URL,
     source: 'up_to_date',
     currentVersion: PK_CHAT_CLIENT_VERSION,
     latestVersion: PK_CHAT_CLIENT_VERSION,
@@ -80,6 +100,7 @@ class AppUpdateManager {
 
   private listeners = new Set<UpdateListener>();
   private swRegistered = false;
+  private remoteSubscribed = false;
   private swUpdateFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
   private swWaitingAvailable = false;
 
@@ -105,7 +126,31 @@ class AppUpdateManager {
     });
   }
 
+  private applyRemoteConfigPolicy(cfg: AndroidRemoteConfig, checkedAt: string): void {
+    const policy = evaluateRemoteVersionPolicy(PK_CHAT_CLIENT_VERSION, cfg);
+    if (!policy.updateAvailable) return;
+    this.setState({
+      updateAvailable: true,
+      forceUpdate: policy.forceUpdate,
+      minSupportedVersion: policy.minSupportedVersion,
+      playStoreUrl: policy.playStoreUrl,
+      source: 'firestore_remote_config',
+      latestVersion: policy.latestVersion,
+      releaseNotes: policy.releaseNotes,
+      lastCheckedAt: checkedAt,
+      statusMessage: policy.forceUpdate
+        ? `Update required (min v${policy.minSupportedVersion}). Tap Update Now for v${policy.latestVersion}.`
+        : `New PK Chat v${policy.latestVersion} is available.`,
+    });
+  }
+
   ensureServiceWorkerRegistered(): void {
+    if (!this.remoteSubscribed) {
+      this.remoteSubscribed = true;
+      subscribeRemoteAppConfig((cfg) => {
+        this.applyRemoteConfigPolicy(cfg, new Date().toISOString());
+      });
+    }
     if (this.swRegistered || typeof window === 'undefined') return;
     this.swRegistered = true;
     try {
@@ -133,8 +178,11 @@ class AppUpdateManager {
   }
 
   /**
-   * Checks Google Play Store In-App Update bridge (if running inside Android APK/TWA),
-   * PWA Service Worker update status, and live cloud release version endpoint.
+   * Checks:
+   * 1. Native Android Play Store In-App Update bridge (Play Core)
+   * 2. Firestore remote config (`app_config/android`) minimum-supported-version & feature policy
+   * 3. Live PWA Service Worker update status
+   * 4. Backend `/api/app/version` endpoint (when an Express backend is reachable)
    */
   async checkForAppUpdates(): Promise<AppUpdateCheckResult> {
     this.ensureServiceWorkerRegistered();
@@ -142,7 +190,7 @@ class AppUpdateManager {
     const checkedAt = new Date().toISOString();
 
     try {
-      // 1. Native Android Play Store In-App Update bridge check (if wrapped in APK / Capacitor / Play Core)
+      // 1. Native Android Play Store In-App Update bridge check
       const nativeBridge = getNativePlayUpdateBridge();
       if (nativeBridge) {
         if (nativeBridge.checkForUpdate) {
@@ -173,7 +221,6 @@ class AppUpdateManager {
           }
         } else if (nativeBridge.getAppUpdateInfo) {
           const info = await nativeBridge.getAppUpdateInfo();
-          // Android Play Core AppUpdateManager UPDATE_AVAILABLE === 2
           if (info?.updateAvailability === 2) {
             const res: AppUpdateCheckResult = {
               updateAvailable: true,
@@ -201,7 +248,40 @@ class AppUpdateManager {
         }
       }
 
-      // 2. Live Service Worker check
+      // 2. Dynamic Firestore remote config (`app_config/android`) check — works offline/cached & in APKs
+      const remoteCfg = await fetchRemoteAppConfigOnce();
+      const remotePolicy = evaluateRemoteVersionPolicy(PK_CHAT_CLIENT_VERSION, remoteCfg);
+      if (remotePolicy.updateAvailable) {
+        const res: AppUpdateCheckResult = {
+          updateAvailable: true,
+          forceUpdate: remotePolicy.forceUpdate,
+          minSupportedVersion: remotePolicy.minSupportedVersion,
+          source: 'firestore_remote_config',
+          currentVersion: PK_CHAT_CLIENT_VERSION,
+          latestVersion: remotePolicy.latestVersion,
+          playStoreUrl: remotePolicy.playStoreUrl,
+          releaseNotes: remotePolicy.releaseNotes,
+          checkedAt,
+          canApplyInPlace: !isStaticHostedWithoutApi(),
+        };
+        this.setState({
+          checking: false,
+          updateAvailable: true,
+          forceUpdate: remotePolicy.forceUpdate,
+          minSupportedVersion: remotePolicy.minSupportedVersion,
+          playStoreUrl: remotePolicy.playStoreUrl,
+          source: 'firestore_remote_config',
+          latestVersion: remotePolicy.latestVersion,
+          releaseNotes: remotePolicy.releaseNotes,
+          lastCheckedAt: checkedAt,
+          statusMessage: remotePolicy.forceUpdate
+            ? `Update required (min v${remotePolicy.minSupportedVersion}). Tap Update Now for v${remotePolicy.latestVersion}.`
+            : `New version ${remotePolicy.latestVersion} is available.`,
+        });
+        return res;
+      }
+
+      // 3. Live Service Worker check
       if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
         try {
           const reg = await navigator.serviceWorker.getRegistration();
@@ -214,7 +294,7 @@ class AppUpdateManager {
                 source: 'pwa_service_worker',
                 currentVersion: PK_CHAT_CLIENT_VERSION,
                 latestVersion: `${PK_CHAT_CLIENT_VERSION}+new`,
-                playStoreUrl: PK_CHAT_PLAY_STORE_URL,
+                playStoreUrl: remotePolicy.playStoreUrl,
                 releaseNotes: 'Fresh PK Chat bundle cached in background and ready to apply.',
                 checkedAt,
                 canApplyInPlace: true,
@@ -236,14 +316,14 @@ class AppUpdateManager {
         }
       }
 
-      // 3. Authoritative server version check (/api/app/version)
+      // 4. Authoritative backend version check (/api/app/version) when backend API is available
       let latestVersion = PK_CHAT_CLIENT_VERSION;
       let releaseNotes = 'PK Chat is running the latest verified build.';
       let serverSaysUpdate = false;
 
-      if (typeof fetch !== 'undefined') {
+      if (typeof fetch !== 'undefined' && !isStaticHostedWithoutApi()) {
         const resp = await fetch(
-          `/api/app/version?clientVersion=${encodeURIComponent(PK_CHAT_CLIENT_VERSION)}`,
+          resolveApiUrl(`/api/app/version?clientVersion=${encodeURIComponent(PK_CHAT_CLIENT_VERSION)}`),
           { cache: 'no-store' }
         );
         const contentType = resp.headers.get('content-type') || '';
@@ -257,7 +337,7 @@ class AppUpdateManager {
             latestVersion = data.latestVersion;
             serverSaysUpdate =
               Boolean(data.updateAvailable) ||
-              compareSemverOrDate(latestVersion, PK_CHAT_CLIENT_VERSION) > 0;
+              compareAppVersions(latestVersion, PK_CHAT_CLIENT_VERSION) > 0;
           }
           if (data.releaseNotes) {
             releaseNotes = data.releaseNotes;
@@ -267,10 +347,12 @@ class AppUpdateManager {
 
       const result: AppUpdateCheckResult = {
         updateAvailable: serverSaysUpdate,
+        forceUpdate: false,
+        minSupportedVersion: remotePolicy.minSupportedVersion,
         source: serverSaysUpdate ? 'cloud_version' : 'up_to_date',
         currentVersion: PK_CHAT_CLIENT_VERSION,
         latestVersion,
-        playStoreUrl: PK_CHAT_PLAY_STORE_URL,
+        playStoreUrl: remotePolicy.playStoreUrl,
         releaseNotes,
         checkedAt,
         canApplyInPlace: true,
@@ -279,6 +361,9 @@ class AppUpdateManager {
       this.setState({
         checking: false,
         updateAvailable: serverSaysUpdate,
+        forceUpdate: false,
+        minSupportedVersion: remotePolicy.minSupportedVersion,
+        playStoreUrl: remotePolicy.playStoreUrl,
         source: result.source,
         latestVersion,
         releaseNotes,
@@ -310,7 +395,8 @@ class AppUpdateManager {
 
   /**
    * Executes Immediate or Flexible update flow:
-   * - Play Store native bridge when running inside an Android APK/TWA
+   * - Play Store native bridge when available
+   * - Play Store external link when running as native APK with a remote Firestore update
    * - Service Worker activation + clean reload for PWA / Web
    */
   async startUpdateFlow(mode: 'immediate' | 'flexible' = 'immediate'): Promise<void> {
@@ -335,6 +421,15 @@ class AppUpdateManager {
         }
       }
 
+      if (this.state.source === 'firestore_remote_config' && isStaticHostedWithoutApi()) {
+        openExternalStoreUrl(this.state.playStoreUrl || PK_CHAT_PLAY_STORE_URL);
+        this.setState({
+          updating: false,
+          statusMessage: 'Opening Google Play Store to install the latest PK Chat release.',
+        });
+        return;
+      }
+
       if (this.swUpdateFn && this.swWaitingAvailable) {
         await this.swUpdateFn(true);
         this.setState({
@@ -357,6 +452,7 @@ class AppUpdateManager {
   }
 
   dismissBanner(): void {
+    if (this.state.forceUpdate) return;
     this.setState({ updateAvailable: false });
   }
 }

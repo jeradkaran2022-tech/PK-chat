@@ -7,6 +7,7 @@ import {
 } from '@capacitor/push-notifications';
 import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db } from './firebase';
+import { ensureFeaturePermissions } from './androidPermissions';
 
 export const PKCHAT_INCOMING_CALL_CHANNEL_ID = 'pkchat_incoming_calls';
 const FCM_TOKEN_STORAGE_KEY = 'pkchat_native_fcm_token_v1';
@@ -116,6 +117,11 @@ export async function initNativePushNotifications(
         lightColor: '#0284c7',
         sound: 'default',
       }).catch(() => {});
+    }
+
+    const androidNotifPerm = await ensureFeaturePermissions('notifications');
+    if (androidNotifPerm.nativeAndroid && !androidNotifPerm.granted) {
+      return noopCleanup;
     }
 
     let permStatus = await PushNotifications.checkPermissions();

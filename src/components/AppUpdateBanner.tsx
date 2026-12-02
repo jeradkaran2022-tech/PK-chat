@@ -16,11 +16,13 @@ export function AppUpdateBanner() {
     return null;
   }
 
+  const isMandatory = Boolean(updateState.forceUpdate);
+
   return (
     <div
-      role="status"
+      role={isMandatory ? 'alertdialog' : 'status'}
       aria-live="polite"
-      className="fixed bottom-4 right-4 z-[90] max-w-sm w-[calc(100vw-2rem)] rounded-2xl bg-gradient-to-r from-[#0284c7] to-[#0369a1] text-white border border-sky-300/50 shadow-2xl p-4 space-y-2.5 backdrop-blur-xl"
+      className="fixed bottom-[calc(4.75rem+var(--pk-safe-bottom,env(safe-area-inset-bottom,0px)))] lg:bottom-4 right-4 z-[90] max-w-sm w-[calc(100vw-2rem)] rounded-2xl bg-gradient-to-r from-[#0284c7] to-[#0369a1] text-white border border-sky-300/50 shadow-2xl p-4 space-y-2.5 backdrop-blur-xl"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-2.5">
@@ -29,21 +31,25 @@ export function AppUpdateBanner() {
           </div>
           <div>
             <p className="text-xs font-bold leading-tight">
-              PK Chat Update Available · புதிய பதிப்பு ({updateState.latestVersion})
+              {isMandatory
+                ? `PK Chat Required Update · அவசிய புதுப்பிப்பு (${updateState.latestVersion})`
+                : `PK Chat Update Available · புதிய பதிப்பு (${updateState.latestVersion})`}
             </p>
             <p className="text-[11px] text-sky-100 mt-0.5 leading-snug">
               {updateState.releaseNotes || 'Tap Update Now for the latest features and security fixes.'}
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => appUpdater.dismissBanner()}
-          className="p-1 rounded-lg hover:bg-white/15 text-sky-100"
-          aria-label="Dismiss update notification"
-        >
-          <X className="w-4 h-4" />
-        </button>
+        {!isMandatory && (
+          <button
+            type="button"
+            onClick={() => appUpdater.dismissBanner()}
+            className="p-1 rounded-lg hover:bg-white/15 text-sky-100"
+            aria-label="Dismiss update notification"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex items-center gap-2">
@@ -56,13 +62,15 @@ export function AppUpdateBanner() {
           <RefreshCw className={`w-3.5 h-3.5 ${updateState.updating ? 'animate-spin' : ''}`} />
           <span>{updateState.updating ? 'Updating...' : 'Update Now · உடனே புதுப்பி'}</span>
         </button>
-        <button
-          type="button"
-          onClick={() => appUpdater.dismissBanner()}
-          className="py-2 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium transition-colors"
-        >
-          Later
-        </button>
+        {!isMandatory && (
+          <button
+            type="button"
+            onClick={() => appUpdater.dismissBanner()}
+            className="py-2 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-medium transition-colors"
+          >
+            Later
+          </button>
+        )}
       </div>
     </div>
   );

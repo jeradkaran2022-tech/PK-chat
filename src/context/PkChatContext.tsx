@@ -3118,9 +3118,21 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // Safe fallback under restricted iframe storage
       }
 
-      // If Firebase Auth session is not yet signed in (e.g., direct phone flow or blocked iframe/TWA popup),
-      // enter PK Chat cleanly via local preview session instead of trapping the user on "Authentication required."
-      if (!user) {
+      // If Firebase Auth session is not yet signed in (e.g., phone-first fresh install),
+      // try Anonymous Firebase Auth first so chats, calls, live classes, and scheduled posts
+      // run with a real Firestore-backed UID; fall back to local preview only if offline/disabled.
+      let activeUser = user;
+      if (!activeUser) {
+        try {
+          const anonCred = await signInAnonymously(auth);
+          activeUser = anonCred.user;
+          setFirebaseUser(activeUser);
+          setIsLocalPreviewSession(false);
+        } catch {
+          activeUser = null;
+        }
+      }
+      if (!activeUser) {
         if (params.allowLocalFallback !== false) {
           enterLocalPreviewSession({
             fullName: cleanName,
@@ -3133,13 +3145,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           });
           return;
         }
-        throw new Error('Authentication required. Please sign in with Gmail or continue in preview mode.');
+        throw new Error('Authentication required. Please sign in with Gmail or Phone to continue.');
       }
-      const uid = user.uid;
+      const uid = activeUser.uid;
 
       if (cleanAvatar && cleanAvatar.startsWith('data:image/')) {
         try {
-          const idToken = await user.getIdToken();
+          const idToken = await activeUser.getIdToken();
           await validateProfileImageUpload({
             idToken,
             dataUrl: cleanAvatar,
@@ -3173,7 +3185,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (validPhone) {
         try {
           await claimUniquePhoneTransaction({
-            user,
+            user: activeUser,
             phoneRaw: validPhone,
             dialCode: params.country.dialCode,
             countryName: params.country.name,
@@ -3197,9 +3209,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
               phoneDiscoveryEnabled: false,
               updatedAt: serverTimestamp(),
             };
-            if (user.email) {
-              userUpdate.email = user.email;
-              userUpdate.recoveryEmail = user.email;
+            if (activeUser.email) {
+              userUpdate.email = activeUser.email;
+              userUpdate.recoveryEmail = activeUser.email;
             }
             await updateDoc(doc(db, 'users', uid), userUpdate);
           } else {
@@ -3212,9 +3224,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             };
-            if (user.email) {
-              userPayload.email = user.email;
-              userPayload.recoveryEmail = user.email;
+            if (activeUser.email) {
+              userPayload.email = activeUser.email;
+              userPayload.recoveryEmail = activeUser.email;
             }
             await setDoc(doc(db, 'users', uid), userPayload);
           }
@@ -3432,7 +3444,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         uid,
         ...(prev || {}),
         ...(validPhone ? { phoneNumber: validPhone } : {}),
-        ...(user.email ? { email: user.email, recoveryEmail: user.email } : {}),
+        ...(activeUser.email ? { email: activeUser.email, recoveryEmail: activeUser.email } : {}),
         country: params.country.name,
         countryDialCode: params.country.dialCode,
         phoneDiscoveryEnabled: allowDiscovery,
@@ -5738,7 +5750,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       wishTime: Date;
     }) => {
       const user = auth.currentUser;
-      if (!user) throw new Error('Please login first');
+      if (!user) {
+        throw new Error('Sign in with Gmail or Phone first so PK Chat can schedule cloud posts.');
+      }
       if (params.postType !== 'chat_wish' && params.postType !== 'status') {
         throw new Error('Invalid post type');
       }

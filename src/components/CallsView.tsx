@@ -53,6 +53,14 @@ import { usePkChat } from '../context/PkChatContext';
 import { useAppI18n } from '../lib/i18n';
 import { synthesizeTranslatedSpeech } from '../lib/api';
 import {
+  ensureFeaturePermissions,
+  formatMediaPermissionError,
+  isNativeAndroidBridgeAvailable,
+  needsFullScreenIntentApproval,
+  openAndroidAppSettings,
+  openAndroidFullScreenIntentSettings,
+} from '../lib/androidPermissions';
+import {
   DEFAULT_RING_TIMEOUT_MS,
   FULL_TRACK_RING_TIMEOUT_MS,
   getRingtoneLabel,
@@ -1237,6 +1245,10 @@ export function CallsView() {
       let localStream = streamRef.current;
       if (!localStream && navigator.mediaDevices?.getUserMedia) {
         try {
+          const permCheck = await ensureFeaturePermissions(wantVideo ? 'call_video' : 'call_audio');
+          if (permCheck.nativeAndroid && !permCheck.granted && permCheck.deniedMessage) {
+            setMediaError(permCheck.deniedMessage);
+          }
           const stream = await navigator.mediaDevices.getUserMedia({
             audio: {
               noiseSuppression: noiseReduction,
@@ -1258,12 +1270,8 @@ export function CallsView() {
             localVideoRef.current.srcObject = stream;
           }
         } catch (mediaErr) {
-          const permissionMsg =
-            mediaErr instanceof Error && mediaErr.message
-              ? mediaErr.message
-              : 'Microphone or camera permission denied.';
           setMediaError(
-            `${permissionMsg} Allow microphone/camera access in your device settings to talk.`
+            formatMediaPermissionError(mediaErr, wantVideo ? 'camera_and_mic' : 'microphone')
           );
         }
       }
@@ -1648,6 +1656,10 @@ export function CallsView() {
     }
 
     try {
+      const permCheck = await ensureFeaturePermissions(targetIsVideo ? 'call_video' : 'call_audio');
+      if (permCheck.nativeAndroid && !permCheck.granted && permCheck.deniedMessage) {
+        setMediaError(permCheck.deniedMessage);
+      }
       const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
       const effective = conn?.effectiveType;
       const adaptiveLowBw =
@@ -1717,9 +1729,7 @@ export function CallsView() {
       lastAppliedAnswerSdpRef.current = null;
     } catch (mediaErr) {
       setMediaError(
-        mediaErr instanceof Error && mediaErr.message
-          ? `${mediaErr.message} — Allow microphone/camera permission in device settings to talk.`
-          : 'Microphone or camera permission denied. Allow access in device settings to talk.'
+        formatMediaPermissionError(mediaErr, targetIsVideo ? 'camera_and_mic' : 'microphone')
       );
     }
 
@@ -2460,19 +2470,53 @@ export function CallsView() {
           {mediaError && (
             <div
               role="alert"
-              className="relative z-20 w-full max-w-2xl mt-2 px-3.5 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-300/60 backdrop-blur-xl text-amber-100 text-xs font-medium flex items-start justify-between gap-2.5 text-left shadow-lg"
+              className="relative z-20 w-full max-w-2xl mt-2 px-3.5 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-300/60 backdrop-blur-xl text-amber-100 text-xs font-medium flex flex-col gap-2 text-left shadow-lg"
             >
-              <div className="flex items-start gap-2 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
-                <span className="break-words">{mediaError}</span>
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <span className="break-words">{mediaError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setMediaError(null)}
+                  aria-label="Dismiss call media warning"
+                  className="p-1 rounded-full hover:bg-white/15 text-amber-100 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
+              {isNativeAndroidBridgeAvailable() && (
+                <div className="flex flex-wrap items-center gap-2 pl-6">
+                  <button
+                    type="button"
+                    onClick={() => openAndroidAppSettings()}
+                    className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold"
+                  >
+                    Open App Settings
+                  </button>
+                  {needsFullScreenIntentApproval() && (
+                    <button
+                      type="button"
+                      onClick={() => openAndroidFullScreenIntentSettings()}
+                      className="px-2.5 py-1 rounded-lg bg-sky-500/80 hover:bg-sky-500 text-white text-[11px] font-bold"
+                    >
+                      Allow Lock-Screen Calls
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {!mediaError && needsFullScreenIntentApproval() && (
+            <div className="relative z-20 w-full max-w-2xl mt-2 px-3.5 py-2 rounded-2xl bg-sky-500/20 border border-sky-300/50 backdrop-blur-xl text-sky-100 text-[11px] flex items-center justify-between gap-2 shadow">
+              <span>Enable full-screen alerts so incoming PK Chat calls ring on your lock screen.</span>
               <button
                 type="button"
-                onClick={() => setMediaError(null)}
-                aria-label="Dismiss call media warning"
-                className="p-1 rounded-full hover:bg-white/15 text-amber-100 shrink-0"
+                onClick={() => openAndroidFullScreenIntentSettings()}
+                className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold shrink-0"
               >
-                <X className="w-3.5 h-3.5" />
+                Allow Lock-Screen Calls
               </button>
             </div>
           )}

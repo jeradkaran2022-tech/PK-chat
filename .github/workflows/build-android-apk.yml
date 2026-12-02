@@ -54,7 +54,12 @@ jobs:
           if [ -n "${GOOGLE_SERVICES_JSON_B64:-}" ]; then
             mkdir -p android/app
             printf '%s' "$GOOGLE_SERVICES_JSON_B64" | tr -d '\r\n' | base64 -d > android/app/google-services.json
-            echo "Decoded android/app/google-services.json from secret."
+            if grep -q '"package_name"[[:space:]]*:[[:space:]]*"com.pkset.app"' android/app/google-services.json; then
+              echo "Decoded and verified android/app/google-services.json for com.pkset.app."
+            else
+              echo "::error::Decoded google-services.json does not contain package_name com.pkset.app!"
+              exit 1
+            fi
           else
             echo "GOOGLE_SERVICES_JSON_B64 secret not set; skipping native google-services.json."
           fi
@@ -72,7 +77,7 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Optional Signed Release APK (when RELEASE_KEYSTORE_B64 secret is configured)
+      - name: Optional Signed Release APK & Play Store AAB (when RELEASE_KEYSTORE_B64 secret is configured)
         shell: bash
         env:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
@@ -82,16 +87,26 @@ jobs:
         run: |
           if [ -n "${RELEASE_KEYSTORE_B64:-}" ] && [ -n "${RELEASE_STORE_PASSWORD:-}" ] && [ -n "${RELEASE_KEY_ALIAS:-}" ] && [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then
             printf '%s' "$RELEASE_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > android/app/pkchat-release.keystore
+            echo "=== Release Upload Key Public Certificate Fingerprints (register SHA-1 in Firebase Console for com.pkset.app) ==="
+            keytool -list -v -keystore android/app/pkchat-release.keystore -alias "$RELEASE_KEY_ALIAS" -storepass "$RELEASE_STORE_PASSWORD" 2>/dev/null | grep -E 'SHA1:|SHA256:' || true
             export RELEASE_STORE_FILE="pkchat-release.keystore"
-            cd android && ./gradlew assembleRelease --no-daemon
-            echo "Built signed release APK for com.pkset.app."
+            cd android
+            ./gradlew assembleRelease bundleRelease --no-daemon
+            echo "Built universal signed Release APK and Play Store AAB with identical keystore & Firebase config for com.pkset.app."
           else
-            echo "Release keystore secrets not configured; skipping signed release APK build."
+            echo "Release keystore secrets not configured; skipping signed release APK/AAB build."
           fi
 
-      - name: Upload PK Chat Signed Release APK (if built)
+      - name: Upload PK Chat Signed Universal Release APK (if built)
         uses: actions/upload-artifact@v4
         with:
           name: pk-chat-release-apk
           path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore
+
+      - name: Upload PK Chat Signed Play Store AAB (if built)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pk-chat-release-aab
+          path: android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: ignore

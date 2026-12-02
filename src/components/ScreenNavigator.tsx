@@ -326,7 +326,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <div className="absolute -bottom-24 left-1/3 w-96 h-96 rounded-full bg-[#0ea5e9]/25 blur-3xl" />
       </div>
       {/* Clean Light-Blue Frosted Glass Header (WhatsApp-Exact 56px + Safe-Area Top Inset) */}
-      <header className="sticky top-0 z-30 min-h-14 pt-[env(safe-area-inset-top,0px)] bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
+      <header className="sticky top-0 z-30 min-h-14 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
         {/* Zone 1: Brand + Live Weather Pill (hidden on 360px mobile; available in overflow Menu) */}
         <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
@@ -860,7 +860,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <main
           onTouchStart={handleMainTouchStart}
           onTouchEnd={handleMainTouchEnd}
-          className="flex-1 min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:pb-8"
+          className="flex-1 min-w-0 pb-[calc(5rem+var(--pk-safe-bottom,env(safe-area-inset-bottom,0px)))] lg:pb-8"
         >
           {children}
         </main>
@@ -869,7 +869,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
       {/* Mobile Bottom Tab Bar (Exact WhatsApp 5-Tab Proportions + Safe-Area Bottom Inset) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[62px] pb-[env(safe-area-inset-bottom,0px)] bg-[#eaf6ff]/88 dark:bg-[#0b141a]/94 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[62px] pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/88 dark:bg-[#0b141a]/94 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
       >
         {[
           {

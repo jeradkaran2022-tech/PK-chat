@@ -4210,12 +4210,210 @@ async function main() {
     assert.ok(wfSrc.includes('RELEASE_KEYSTORE_B64'));
   });
 
+  await runCase('Future-Proof Universal Android Compatibility (ABIs, 16KB Page Alignment, AAB+APK, FGS Types, Predictive Back, Safe-Area Fallback & app_config/android)', async () => {
+    const varsGradle = fs.readFileSync(path.resolve('android/variables.gradle'), 'utf8');
+    const appGradle = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
+    const manifest = fs.readFileSync(path.resolve('android/app/src/main/AndroidManifest.xml'), 'utf8');
+    const mainActivity = fs.readFileSync(
+      path.resolve('android/app/src/main/java/com/pkset/app/MainActivity.java'),
+      'utf8'
+    );
+    const fgsService = fs.readFileSync(
+      path.resolve('android/app/src/main/java/com/pkset/app/PkCallForegroundService.java'),
+      'utf8'
+    );
+    const stylesXml = fs.readFileSync(path.resolve('android/app/src/main/res/values/styles.xml'), 'utf8');
+    const capCfg = fs.readFileSync(path.resolve('capacitor.config.ts'), 'utf8');
+    const wfSrc = fs.readFileSync(path.resolve('.github/workflows/build-android-apk.yml'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+    const blueprintSrc = fs.readFileSync(path.resolve('firebase-blueprint.json'), 'utf8');
+
+    // 1. Universal ABIs, 16 KB page-size alignment, SDK 24..36, APK + Play Store AAB
+    assert.ok(varsGradle.includes('minSdkVersion = 24'));
+    assert.ok(varsGradle.includes('compileSdkVersion = 36'));
+    assert.ok(varsGradle.includes('targetSdkVersion = 36'));
+    assert.ok(appGradle.includes('armeabi-v7a'));
+    assert.ok(appGradle.includes('arm64-v8a'));
+    assert.ok(appGradle.includes('x86_64'));
+    assert.ok(appGradle.includes('useLegacyPackaging = false'));
+    assert.ok(appGradle.includes('bundle {'));
+    assert.ok(wfSrc.includes('assembleRelease bundleRelease'));
+    assert.ok(wfSrc.includes('pk-chat-release-aab'));
+
+    // 2. Android 8–16+ Foreground Service types, runtime permissions, predictive back, safe-area inset fallbacks
+    assert.ok(manifest.includes('android:enableOnBackInvokedCallback="true"'));
+    assert.ok(manifest.includes('android:foregroundServiceType="phoneCall|microphone|camera"'));
+    assert.ok(manifest.includes('android.permission.POST_NOTIFICATIONS'));
+    assert.ok(manifest.includes('android.permission.BLUETOOTH_CONNECT'));
+    assert.ok(manifest.includes('android.permission.USE_FULL_SCREEN_INTENT'));
+    assert.ok(fgsService.includes('FOREGROUND_SERVICE_TYPE_PHONE_CALL'));
+    assert.ok(fgsService.includes('FOREGROUND_SERVICE_TYPE_MICROPHONE'));
+    assert.ok(fgsService.includes('FOREGROUND_SERVICE_TYPE_CAMERA'));
+    assert.ok(mainActivity.includes('WindowInsetsCompat'));
+    assert.ok(mainActivity.includes('--pk-android-inset-top'));
+    assert.ok(mainActivity.includes('POST_NOTIFICATIONS'));
+    assert.ok(mainActivity.includes('BLUETOOTH_CONNECT'));
+    assert.ok(mainActivity.includes('canUseFullScreenIntent'));
+    assert.ok(stylesXml.includes('windowLayoutInDisplayCutoutMode'));
+    assert.ok(capCfg.includes("insetsHandling: 'css'"));
+    assert.ok(capCfg.includes("initialViewportFitValueHint: 'cover'"));
+    assert.ok(cssSrc.includes('--pk-android-inset-top'));
+    assert.ok(
+      cssSrc.includes(
+        'max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px), var(--pk-android-inset-top, 0px))'
+      )
+    );
+
+    // 3. Firestore app_config/android schema, rules, URL sanitization, TURN/API overrides & version policy
+    assert.ok(blueprintSrc.includes('"/app_config/{platformId}"'));
+    assert.ok(rulesSrc.includes('match /app_config/{platformId}'));
+    assert.ok(rulesSrc.includes('isValidAppRemoteConfig'));
+
+    const {
+      sanitizeRemoteHttpsUrl,
+      sanitizeRemoteTurnUrl,
+      evaluateRemoteVersionPolicy,
+      setRemoteAppConfigForRuntime,
+    } = await import('../src/lib/remoteAppConfig');
+    const { getApiBaseUrl } = await import('../src/lib/api');
+    const { buildRtcIceServers } = await import('../src/lib/webrtcConfig');
+
+    // SSRF & scheme protection on remote URLs
+    assert.equal(sanitizeRemoteHttpsUrl('https://api.pkchat.example/v1/'), 'https://api.pkchat.example/v1');
+    assert.equal(sanitizeRemoteHttpsUrl('http://insecure.example'), '');
+    assert.equal(sanitizeRemoteHttpsUrl('https://127.0.0.1/admin'), '');
+    assert.equal(sanitizeRemoteHttpsUrl('https://169.254.169.254/latest'), '');
+    assert.equal(sanitizeRemoteHttpsUrl('javascript:alert(1)'), '');
+    assert.equal(sanitizeRemoteTurnUrl('turns:turn.pkchat.example:5349?transport=tcp'), 'turns:turn.pkchat.example:5349?transport=tcp');
+    assert.equal(sanitizeRemoteTurnUrl('https://evil.example'), '');
+
+    // Version policy evaluation (graceful vs mandatory update)
+    const upToDate = evaluateRemoteVersionPolicy('2026.11.15', {
+      platform: 'android',
+      minSupportedVersion: '2026.01.01',
+      latestVersion: '2026.11.15',
+      forceUpdate: false,
+      featureFlags: {},
+    });
+    assert.equal(upToDate.updateAvailable, false);
+    assert.equal(upToDate.forceUpdate, false);
+
+    const graceful = evaluateRemoteVersionPolicy('2026.11.15', {
+      platform: 'android',
+      minSupportedVersion: '2026.01.01',
+      latestVersion: '2027.02.01',
+      forceUpdate: false,
+      releaseNotes: 'Android 17 optimization',
+      featureFlags: {},
+    });
+    assert.equal(graceful.updateAvailable, true);
+    assert.equal(graceful.forceUpdate, false);
+
+    const mandatory = evaluateRemoteVersionPolicy('2026.11.15', {
+      platform: 'android',
+      minSupportedVersion: '2026.12.01',
+      latestVersion: '2027.02.01',
+      forceUpdate: false,
+      featureFlags: {},
+    });
+    assert.equal(mandatory.updateAvailable, true);
+    assert.equal(mandatory.belowMinSupported, true);
+    assert.equal(mandatory.forceUpdate, true);
+
+    // Remote API base URL + TURN server override live wiring
+    setRemoteAppConfigForRuntime({
+      apiBaseUrl: 'https://api.pkchat.example',
+      turnUrl: 'turns:relay.pkchat.example:5349',
+      turnUsername: 'remote_u',
+      turnCredential: 'remote_p',
+    });
+    assert.equal(getApiBaseUrl(), 'https://api.pkchat.example');
+    const servers = buildRtcIceServers();
+    assert.ok(servers.some((s) => s.urls === 'turns:relay.pkchat.example:5349' && s.username === 'remote_u'));
+    // Clean up runtime override
+    setRemoteAppConfigForRuntime({ apiBaseUrl: '', turnUrl: '', turnUsername: '', turnCredential: '' });
+  });
+
+  await runCase('APK & Google Play 14-Day Closed Testing Readiness: Just-in-Time Permissions, Zero Dead-Ends & Keystore Parity', async () => {
+    const mainActivity = fs.readFileSync(
+      path.resolve('android/app/src/main/java/com/pkset/app/MainActivity.java'),
+      'utf8'
+    );
+    const nativeAuthSrc = fs.readFileSync(path.resolve('src/lib/nativeGoogleAuth.ts'), 'utf8');
+    const nativePushSrc = fs.readFileSync(path.resolve('src/lib/nativePushNotifications.ts'), 'utf8');
+    const onboardingSrc = fs.readFileSync(path.resolve('src/components/OnboardingFlow.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+    const liveClassSrc = fs.readFileSync(path.resolve('src/components/PkLiveClassRoom.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+    const wfSrc = fs.readFileSync(path.resolve('.github/workflows/build-android-apk.yml'), 'utf8');
+
+    // 1. No first-launch permission popup crash/blocking in MainActivity.onCreate()
+    assert.ok(!mainActivity.includes('requestModernAndroidRuntimePermissions()'));
+    assert.ok(mainActivity.includes('addJavascriptInterface(new PkAndroidPermissionsBridge(), "PkAndroidPermissions")'));
+    assert.ok(mainActivity.includes('public void requestNotificationPermission()'));
+    assert.ok(mainActivity.includes('public void requestCameraPermission()'));
+    assert.ok(mainActivity.includes('public void requestAudioPermission()'));
+    assert.ok(mainActivity.includes('public void requestCallPermissions(boolean includeVideo)'));
+    assert.ok(mainActivity.includes('public void openFullScreenIntentSettings()'));
+    assert.ok(mainActivity.includes('public void openAppSettings()'));
+    assert.ok(mainActivity.includes('ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT'));
+    assert.ok(mainActivity.includes('pkchat-android-permissions-result'));
+
+    // 2. androidPermissions runtime helper safely no-ops on web and formats clear errors
+    const { ensureFeaturePermissions, formatMediaPermissionError } = await import(
+      '../src/lib/androidPermissions'
+    );
+    const webPerm = await ensureFeaturePermissions('call_video');
+    assert.equal(webPerm.granted, true);
+    assert.equal(webPerm.nativeAndroid, false);
+
+    const deniedErr = new Error('Permission denied');
+    deniedErr.name = 'NotAllowedError';
+    assert.ok(formatMediaPermissionError(deniedErr, 'microphone').includes('Microphone permission is denied'));
+    const notFoundErr = new Error('Requested device not found');
+    notFoundErr.name = 'NotFoundError';
+    assert.ok(formatMediaPermissionError(notFoundErr, 'camera').includes('No camera was detected'));
+
+    // 3. Native Google Auth Credential Manager fallback + SHA-1 diagnostics
+    assert.ok(nativeAuthSrc.includes('useCredentialManager: false'));
+    assert.ok(nativeAuthSrc.includes('useCredentialManager: true'));
+    assert.ok(nativeAuthSrc.includes('DEVELOPER_ERROR'));
+    assert.ok(nativeAuthSrc.includes('Play App Signing SHA-1'));
+
+    // 4. Zero fresh-install onboarding dead-ends & phone/OTP fallback
+    assert.ok(onboardingSrc.includes('Skip Photo for Now'));
+    assert.ok(onboardingSrc.includes('Skip Phone for Now'));
+    assert.ok(onboardingSrc.includes('Verify via SMS OTP'));
+    assert.ok(onboardingSrc.includes('sendPhoneOtp('));
+    assert.ok(onboardingSrc.includes('verifyPhoneOtp('));
+    assert.ok(onboardingSrc.includes("ensureFeaturePermissions('camera')"));
+    assert.ok(ctxSrc.includes('const anonCred = await signInAnonymously(auth)'));
+    assert.ok(ctxSrc.includes('Sign in with Gmail or Phone first so PK Chat can schedule cloud posts.'));
+
+    // 5. Just-in-time feature permissions + clear Settings recovery across Calls, Live Class, Chat, Push
+    assert.ok(callsSrc.includes("ensureFeaturePermissions(wantVideo ? 'call_video' : 'call_audio')"));
+    assert.ok(callsSrc.includes("ensureFeaturePermissions(targetIsVideo ? 'call_video' : 'call_audio')"));
+    assert.ok(callsSrc.includes('Allow Lock-Screen Calls'));
+    assert.ok(callsSrc.includes('Open App Settings'));
+    assert.ok(liveClassSrc.includes("ensureFeaturePermissions('call_video')"));
+    assert.ok(liveClassSrc.includes('Retry Camera/Mic'));
+    assert.ok(chatSrc.includes("ensureFeaturePermissions('microphone')"));
+    assert.ok(chatSrc.includes('Open App Settings'));
+    assert.ok(nativePushSrc.includes("ensureFeaturePermissions('notifications')"));
+
+    // 6. APK + Play Store AAB release keystore & Firebase config parity in CI workflow
+    assert.ok(wfSrc.includes('"com.pkset.app"'));
+    assert.ok(wfSrc.includes("keytool -list -v -keystore android/app/pkchat-release.keystore"));
+    assert.ok(wfSrc.includes("grep -E 'SHA1:|SHA256:'"));
+    assert.ok(wfSrc.includes('./gradlew assembleRelease bundleRelease --no-daemon'));
+  });
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
   console.log(`\nSummary: ${passedCount} passed, ${failedCount} failed (total ${results.length})\n`);
-  if (failedCount > 0) {
-    process.exit(1);
-  }
+  process.exit(failedCount > 0 ? 1 : 0);
 }
 
 main().catch((err) => {
