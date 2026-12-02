@@ -166,12 +166,13 @@ service cloud.firestore {
 
     function isValidUserDevice(data) {
       return data.keys().hasAll(['deviceId', 'userId', 'deviceName', 'platform', 'trusted', 'createdAt'])
-        && data.keys().hasOnly(['deviceId', 'userId', 'deviceName', 'platform', 'trusted', 'otpVerifiedAt', 'lastActiveAt', 'createdAt'])
+        && data.keys().hasOnly(['deviceId', 'userId', 'deviceName', 'platform', 'trusted', 'fcmToken', 'otpVerifiedAt', 'lastActiveAt', 'createdAt'])
         && isValidId(data.deviceId)
         && isValidId(data.userId)
         && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 120
         && data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 40
         && data.trusted is bool
+        && (!('fcmToken' in data) || (data.fcmToken is string && data.fcmToken.size() <= 512))
         && (!('otpVerifiedAt' in data) || data.otpVerifiedAt is timestamp)
         && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp)
         && data.createdAt is timestamp;
@@ -303,6 +304,17 @@ service cloud.firestore {
         && (!('answerSdp' in data) || (data.answerSdp is string && data.answerSdp.size() <= 32000))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidCallIceCandidate(data) {
+      return data.keys().hasAll(['candidateId', 'callId', 'senderId', 'participantIds', 'candidate', 'createdAt'])
+        && data.keys().hasOnly(['candidateId', 'callId', 'senderId', 'participantIds', 'candidate', 'createdAt'])
+        && isValidId(data.candidateId)
+        && isValidId(data.callId)
+        && isValidId(data.senderId)
+        && data.participantIds is list && data.participantIds.size() >= 1 && data.participantIds.size() <= 20 && data.participantIds[0] is string
+        && data.candidate is string && data.candidate.size() >= 2 && data.candidate.size() <= 4000
+        && data.createdAt is timestamp;
     }
 
     function isValidCallSignal(data) {
@@ -808,12 +820,14 @@ service cloud.firestore {
 
     function isValidClassSession(data) {
       return data.keys().hasAll(['roomId', 'hostUid', 'hostName', 'title', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['roomId', 'hostUid', 'hostName', 'title', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['roomId', 'hostUid', 'hostName', 'title', 'status', 'isLocked', 'teacherLanguage', 'createdAt', 'updatedAt'])
         && isValidId(data.roomId)
         && isValidId(data.hostUid)
         && data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 100
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.status in ['active', 'ended']
+        && (!('isLocked' in data) || data.isLocked is bool)
+        && (!('teacherLanguage' in data) || (data.teacherLanguage is string && data.teacherLanguage.size() <= 24))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -863,6 +877,38 @@ service cloud.firestore {
         && data.type in ['offer', 'answer', 'ice', 'bye']
         && (!('sdp' in data) || (data.sdp is string && data.sdp.size() <= 32000))
         && (!('candidate' in data) || (data.candidate is string && data.candidate.size() <= 4000))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClassStroke(data) {
+      return data.keys().hasAll(['strokeId', 'roomId', 'authorUid', 'authorName', 'tool', 'color', 'width', 'pointsJson', 'createdAt'])
+        && data.keys().hasOnly(['strokeId', 'roomId', 'authorUid', 'authorName', 'tool', 'color', 'width', 'pointsJson', 'createdAt'])
+        && isValidId(data.strokeId)
+        && isValidId(data.roomId)
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 100
+        && data.tool in ['pen', 'highlighter', 'eraser']
+        && data.color is string && data.color.size() >= 1 && data.color.size() <= 32
+        && data.width is number && data.width >= 1 && data.width <= 64
+        && data.pointsJson is string && data.pointsJson.size() >= 2 && data.pointsJson.size() <= 60000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClassSubtitle(data) {
+      return data.keys().hasAll(['id', 'roomId', 'speakerUid', 'speakerName', 'speakerLanguageCode', 'listenerLanguageCode', 'originalText', 'translatedText', 'isPassThrough', 'createdAt'])
+        && data.keys().hasOnly(['id', 'roomId', 'speakerUid', 'speakerName', 'speakerLanguageCode', 'listenerLanguageCode', 'originalText', 'translatedText', 'isPassThrough', 'latencyMs', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.roomId)
+        && isValidId(data.speakerUid)
+        && data.speakerUid == request.auth.uid
+        && data.speakerName is string && data.speakerName.size() >= 1 && data.speakerName.size() <= 100
+        && data.speakerLanguageCode is string && data.speakerLanguageCode.size() >= 1 && data.speakerLanguageCode.size() <= 24
+        && data.listenerLanguageCode is string && data.listenerLanguageCode.size() >= 1 && data.listenerLanguageCode.size() <= 24
+        && data.originalText is string && data.originalText.size() >= 1 && data.originalText.size() <= 2000
+        && data.translatedText is string && data.translatedText.size() >= 1 && data.translatedText.size() <= 2000
+        && data.isPassThrough is bool
+        && (!('latencyMs' in data) || (data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 60000))
         && data.createdAt is timestamp;
     }
 
@@ -940,7 +986,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && (
           isAdmin() ||
-          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['trusted', 'otpVerifiedAt', 'lastActiveAt', 'deviceName']))
+          (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['trusted', 'fcmToken', 'otpVerifiedAt', 'lastActiveAt', 'deviceName']))
         );
       allow delete: if isSignedIn() && isValidId(deviceId) && (existing().userId == request.auth.uid || isAdmin());
     }
@@ -1155,6 +1201,32 @@ service cloud.firestore {
           (request.auth.uid in existing().participantIds && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'durationSeconds', 'callType', 'offerSdp', 'answerSdp', 'updatedAt']))
         );
       allow delete: if isAdmin();
+
+      match /candidates/{candidateId} {
+        allow get: if isSignedIn() && isValidId(callId) && isValidId(candidateId) && (
+          request.auth.uid in existing().participantIds || isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          request.auth.uid in resource.data.participantIds || isAdmin()
+        );
+        allow create: if isVerifiedUser() && isValidId(callId) && isValidId(candidateId)
+          && isValidCallIceCandidate(incoming())
+          && (!isSystemLockedDown() || isAdmin())
+          && incoming().candidateId == candidateId
+          && incoming().callId == callId
+          && incoming().senderId == request.auth.uid
+          && request.auth.uid in incoming().participantIds
+          && exists(/databases/$(database)/documents/call_records/$(callId))
+          && request.auth.uid in get(/databases/$(database)/documents/call_records/$(callId)).data.participantIds
+          && incoming().participantIds == get(/databases/$(database)/documents/call_records/$(callId)).data.participantIds
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(callId) && isValidId(candidateId) && (
+          existing().senderId == request.auth.uid ||
+          request.auth.uid in existing().participantIds ||
+          isAdmin()
+        );
+      }
     }
 
     // 11. user_settings
@@ -1876,7 +1948,7 @@ service cloud.firestore {
         && existing().status != 'ended'
         && (
           isAdmin() ||
-          (existing().hostUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'updatedAt']))
+          (existing().hostUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'isLocked', 'teacherLanguage', 'updatedAt']))
         );
       allow delete: if isSignedIn() && isValidId(roomId) && (existing().hostUid == request.auth.uid || isAdmin());
 
@@ -1996,6 +2068,63 @@ service cloud.firestore {
         allow delete: if isSignedIn() && isValidId(roomId) && isValidId(signalId) && (
           existing().fromUid == request.auth.uid ||
           existing().toUid == request.auth.uid ||
+          isClassHost(roomId) ||
+          isAdmin()
+        );
+      }
+
+      match /strokes/{strokeId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(strokeId) && (
+          isClassHost(roomId) ||
+          isClassParticipant(roomId) ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          isClassHost(roomId) ||
+          isClassParticipant(roomId) ||
+          isAdmin()
+        );
+        allow create: if isVerifiedUser() && isValidId(roomId) && isValidId(strokeId)
+          && isValidClassStroke(incoming())
+          && (!isSystemLockedDown() || isAdmin())
+          && incoming().strokeId == strokeId
+          && incoming().roomId == roomId
+          && incoming().createdAt == request.time
+          && (
+            isClassHost(roomId) ||
+            (
+              isClassParticipant(roomId) &&
+              get(/databases/$(database)/documents/classes/$(roomId)).data.get('isLocked', false) == false
+            )
+          );
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(roomId) && isValidId(strokeId) && (
+          isClassHost(roomId) ||
+          existing().authorUid == request.auth.uid ||
+          isAdmin()
+        );
+      }
+
+      match /subtitles/{subtitleId} {
+        allow get: if isSignedIn() && isValidId(roomId) && isValidId(subtitleId) && (
+          isClassHost(roomId) ||
+          isClassParticipant(roomId) ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && (
+          isClassHost(roomId) ||
+          isClassParticipant(roomId) ||
+          isAdmin()
+        );
+        allow create: if isVerifiedUser() && isValidId(roomId) && isValidId(subtitleId)
+          && isValidClassSubtitle(incoming())
+          && (!isSystemLockedDown() || isAdmin())
+          && incoming().id == subtitleId
+          && incoming().roomId == roomId
+          && incoming().createdAt == request.time
+          && (isClassHost(roomId) || isClassParticipant(roomId));
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(roomId) && isValidId(subtitleId) && (
           isClassHost(roomId) ||
           isAdmin()
         );

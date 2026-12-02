@@ -8,6 +8,8 @@ export type ChatAnimationType =
   | 'birthday'
   | 'fireworks'
   | 'anniversary'
+  | 'wedding'
+  | 'takecare'
   | 'sun'
   | 'miss'
   | 'snow'
@@ -71,6 +73,28 @@ export const FESTIVAL_3D_CARDS: Celebration3DCard[] = [
     animation: 'anniversary',
     text: '💍❤️✨ இனிய திருமண நாள் நல்வாழ்த்துகள்! Happy Anniversary!',
     gradient: 'from-rose-600 via-fuchsia-600 to-indigo-700',
+  },
+  {
+    id: 'fest_wedding',
+    category: 'milestone',
+    emoji: '💒',
+    title: 'Wedding 💒',
+    shortLabel: 'Wedding',
+    effectTa: 'மங்கள திருமண நல்வாழ்த்து',
+    animation: 'wedding',
+    text: '💒💐✨ இனிய திருமண நல்வாழ்த்துகள்! Wishing you a lifetime of love, joy, and togetherness! Happy Wedding Day!',
+    gradient: 'from-sky-600 via-blue-600 to-indigo-700',
+  },
+  {
+    id: 'fest_take_care',
+    category: 'special',
+    emoji: '🫂',
+    title: 'Take Care 🫂',
+    shortLabel: 'Take Care',
+    effectTa: 'அன்பான அக்கறை & பாதுகாப்பு',
+    animation: 'takecare',
+    text: '🫂💙✨ அன்புடன் பாதுகாப்பாக இருங்கள்! Take Care — stay safe, healthy, and blessed always!',
+    gradient: 'from-[#0284c7] via-sky-500 to-blue-700',
   },
   {
     id: 'fest_mothers_day',
@@ -244,6 +268,24 @@ export const CHAT_ANIMATION_META: Record<
     effectKind: 'hearts_friendship',
     particleSymbol: '💍',
   },
+  wedding: {
+    emoji: '💒',
+    title: 'Wedding 💒💐 · இனிய திருமண நல்வாழ்த்துகள்!',
+    subtitle: 'மங்கள திருமண நல்வாழ்த்துகள் · Lifetime of love & togetherness',
+    gradient: 'from-sky-600 via-blue-600 to-indigo-700 text-white',
+    floaters: ['💒', '💐', '💍', '✨'],
+    effectKind: 'hearts_friendship',
+    particleSymbol: '💐',
+  },
+  takecare: {
+    emoji: '🫂',
+    title: 'Take Care 🫂💙 · அன்புடன் பாதுகாப்பாக இருங்கள்!',
+    subtitle: 'Stay safe, healthy, and cared for always',
+    gradient: 'from-[#0284c7] via-sky-500 to-blue-700 text-white',
+    floaters: ['🫂', '💙', '🕊️', '✨'],
+    effectKind: 'hearts_friendship',
+    particleSymbol: '💙',
+  },
   sun: {
     emoji: '☀️',
     title: 'Good Morning! Sun Rising...',
@@ -292,6 +334,26 @@ export function detectChatKeywordAnimation(text: string): ChatAnimationType {
   }
   if (lower.includes('anniversary') || text.includes('திருமண நாள்') || text.includes('💍')) {
     return 'anniversary';
+  }
+  if (
+    lower.includes('wedding') ||
+    lower.includes('newlywed') ||
+    text.includes('கல்யாணம்') ||
+    text.includes('மங்கள திருமண') ||
+    text.includes('திருமண நல்வாழ்த்து') ||
+    text.includes('💒')
+  ) {
+    return 'wedding';
+  }
+  if (
+    lower.includes('take care') ||
+    lower.includes('takecare') ||
+    lower.includes('stay safe') ||
+    text.includes('பாதுகாப்பாக இருங்கள்') ||
+    text.includes('கவனமாக இருங்கள்') ||
+    text.includes('🫂')
+  ) {
+    return 'takecare';
   }
   if (
     lower.includes('valentine') ||

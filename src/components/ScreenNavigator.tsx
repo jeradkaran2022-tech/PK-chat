@@ -325,9 +325,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <div className="absolute top-1/3 -right-24 w-96 h-96 rounded-full bg-[#38bdf8]/30 blur-3xl" />
         <div className="absolute -bottom-24 left-1/3 w-96 h-96 rounded-full bg-[#0ea5e9]/25 blur-3xl" />
       </div>
-      {/* Clean Light-Blue Frosted Glass Header (WhatsApp-Exact 56px Height) */}
-      <header className="sticky top-0 z-30 h-14 bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
-        {/* Zone 1: Brand + Live Weather Pill */}
+      {/* Clean Light-Blue Frosted Glass Header (WhatsApp-Exact 56px + Safe-Area Top Inset) */}
+      <header className="sticky top-0 z-30 min-h-14 pt-[env(safe-area-inset-top,0px)] bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
+        {/* Zone 1: Brand + Live Weather Pill (hidden on 360px mobile; available in overflow Menu) */}
         <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
             onClick={() => setActiveScreen('chat_list')}
@@ -346,16 +346,16 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             </span>
           </button>
 
-          {/* Compact Instant Weather Pill in Top Header */}
+          {/* Compact Instant Weather Pill in Top Header (sm+ only; moved into Menu overflow on 360px mobile) */}
           <button
             type="button"
             onClick={() => void refreshWeatherNow()}
             title={`${weatherSnapshot.city}: ${weatherSnapshot.condition} (${weatherSnapshot.tempC}°C) · Tap to refresh`}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white/18 hover:bg-white/28 border border-white/25 text-[11px] font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
+            className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-full bg-white/18 hover:bg-white/28 border border-white/25 text-[11px] font-semibold text-white whitespace-nowrap shrink-0 transition-colors"
           >
             <span aria-hidden="true">{weatherSnapshot.icon}</span>
             <span className="tabular-nums font-bold">{weatherSnapshot.tempC}°C</span>
-            <span className="hidden sm:inline text-[#e0f2fe] max-w-[90px] truncate">
+            <span className="hidden md:inline text-[#e0f2fe] max-w-[90px] truncate">
               · {weatherSnapshot.city}
             </span>
           </button>
@@ -400,7 +400,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             }}
             title="PK Chat Remember Alerts"
             aria-label="Create Remember Alert"
-            className="relative flex min-h-[38px] min-w-[34px] items-center justify-center rounded-xl hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
+            className="hidden sm:flex relative min-h-[38px] min-w-[34px] items-center justify-center rounded-xl hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
           >
             <BellPlus className="w-4 h-4" />
             {pendingRemindersCount > 0 && (
@@ -506,6 +506,23 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                 >
                   <span>⚙️</span>
                   <span>Settings · Profile, DND &amp; Data</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    void refreshWeatherNow();
+                  }}
+                  className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center justify-between gap-2 font-semibold text-[#0284c7] dark:text-[#38bdf8]"
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <span aria-hidden="true">{weatherSnapshot.icon}</span>
+                    <span className="truncate">Weather · {weatherSnapshot.city}</span>
+                  </span>
+                  <span className="tabular-nums text-[11px] font-bold shrink-0">
+                    {weatherSnapshot.tempC}°C
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -843,16 +860,16 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <main
           onTouchStart={handleMainTouchStart}
           onTouchEnd={handleMainTouchEnd}
-          className="flex-1 min-w-0 pb-20 lg:pb-8"
+          className="flex-1 min-w-0 pb-[calc(5rem+env(safe-area-inset-bottom,0px))] lg:pb-8"
         >
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Exact WhatsApp 5-Tab Proportions: Chats | Updates | Calls | Live Class | Settings) */}
+      {/* Mobile Bottom Tab Bar (Exact WhatsApp 5-Tab Proportions + Safe-Area Bottom Inset) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 h-[62px] bg-[#eaf6ff]/88 dark:bg-[#0b141a]/94 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[62px] pb-[env(safe-area-inset-bottom,0px)] bg-[#eaf6ff]/88 dark:bg-[#0b141a]/94 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
       >
         {[
           {

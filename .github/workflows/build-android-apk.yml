@@ -71,3 +71,27 @@ jobs:
           name: pk-chat-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Optional Signed Release APK (when RELEASE_KEYSTORE_B64 secret is configured)
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          if [ -n "${RELEASE_KEYSTORE_B64:-}" ] && [ -n "${RELEASE_STORE_PASSWORD:-}" ] && [ -n "${RELEASE_KEY_ALIAS:-}" ] && [ -n "${RELEASE_KEY_PASSWORD:-}" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_B64" | tr -d '\r\n' | base64 -d > android/app/pkchat-release.keystore
+            export RELEASE_STORE_FILE="pkchat-release.keystore"
+            cd android && ./gradlew assembleRelease --no-daemon
+            echo "Built signed release APK for com.pkset.app."
+          else
+            echo "Release keystore secrets not configured; skipping signed release APK build."
+          fi
+
+      - name: Upload PK Chat Signed Release APK (if built)
+        uses: actions/upload-artifact@v4
+        with:
+          name: pk-chat-release-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: ignore

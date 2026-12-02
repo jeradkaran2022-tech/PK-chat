@@ -164,12 +164,27 @@ const TANGLISH_GREETING_CARDS = [
     meaning: 'I am safe and well. Do not worry!',
     gradient: 'from-sky-600 to-blue-700',
   },
+  {
+    id: 'takecare',
+    emoji: '🫂💙',
+    tanglish: 'Kavanama paadhugaappaga irunga! Take Care!',
+    meaning: 'Take Care! Stay safe, healthy & blessed always',
+    gradient: 'from-[#0284c7] to-sky-600',
+  },
+  {
+    id: 'wedding',
+    emoji: '💒💐',
+    tanglish: 'Iniya Thirumana Vaazhthukkal! Happy Wedding Day!',
+    meaning: 'Warm Wedding wishes for a lifetime of joy!',
+    gradient: 'from-blue-600 to-indigo-700',
+  },
 ];
 
 type FontStyleOption = 'normal' | 'bold' | 'italic' | 'fancy' | 'mono' | 'caps';
 
 const WHATSAPP_ANIMATED_EMOJIS: ReadonlyArray<{ emoji: string; label: string }> = [
   { emoji: '❤️', label: 'Heart' },
+  { emoji: '🫂', label: 'Take Care' },
   { emoji: '😂', label: 'Laugh' },
   { emoji: '😍', label: 'Love' },
   { emoji: '🔥', label: 'Fire' },
@@ -180,6 +195,7 @@ const WHATSAPP_ANIMATED_EMOJIS: ReadonlyArray<{ emoji: string; label: string }> 
   { emoji: '🥳', label: 'Celebrate' },
   { emoji: '💐', label: 'Flowers' },
   { emoji: '🎂', label: 'Birthday' },
+  { emoji: '💒', label: 'Wedding' },
   { emoji: '🕊️', label: 'Peace' },
   { emoji: '✨', label: 'Sparkle' },
   { emoji: '💯', label: '100' },
@@ -193,10 +209,10 @@ const WHATSAPP_ANIMATED_EMOJIS: ReadonlyArray<{ emoji: string; label: string }> 
 
 const WHATSAPP_STANDARD_EMOJIS = [
   '😀', '😁', '😂', '🤣', '😊', '😇', '🙂', '😉', '😌', '😍',
-  '🥰', '😘', '😋', '😜', '🤩', '🥳', '😎', '🤔', '🤗', '🤭',
+  '🥰', '😘', '😋', '😜', '🤩', '🥳', '😎', '🤔', '🤗', '🫂',
   '😮', '😢', '😭', '😤', '🙏', '👍', '👎', '👏', '🙌', '🤝',
   '❤️', '🧡', '💛', '💚', '💙', '💜', '🤍', '💖', '🌹', '💐',
-  '🌸', '🎂', '🎁', '🎈', '🎉', '🎊', '🔥', '✨', '⭐', '🕊️',
+  '🌸', '🎂', '💍', '💒', '🎁', '🎈', '🎉', '🎊', '🔥', '✨', '⭐', '🕊️',
 ];
 
 const THREE_D_EMOJI_CARDS = [
@@ -208,6 +224,24 @@ const THREE_D_EMOJI_CARDS = [
     animation: 'birthday' as const,
     text: '🎂🎈✨ Happy Birthday! Wishing you endless joy, health & success! Iniya Pirandha Naal Vaazhthukkal! 🥳🎉',
     gradient: 'from-amber-500 via-orange-500 to-rose-600',
+  },
+  {
+    id: '3d_wedding',
+    emoji: '💒💐✨',
+    label: 'Wedding Wishes 3D',
+    badge: '3D Milestone',
+    animation: 'wedding' as const,
+    text: '💒💐✨ இனிய திருமண நல்வாழ்த்துகள்! Wishing you a lifetime of love, joy, and togetherness! Happy Wedding Day!',
+    gradient: 'from-sky-600 via-blue-600 to-indigo-700',
+  },
+  {
+    id: '3d_take_care',
+    emoji: '🫂💙✨',
+    label: 'Take Care Card 3D',
+    badge: '3D Warm Care',
+    animation: 'takecare' as const,
+    text: '🫂💙✨ அன்புடன் பாதுகாப்பாக இருங்கள்! Take Care — stay safe, healthy, and blessed always!',
+    gradient: 'from-[#0284c7] via-sky-500 to-blue-700',
   },
   {
     id: '3d_love',
@@ -1859,7 +1893,7 @@ export function ChatWorkspace() {
         </div>
 
         <div className="flex flex-wrap gap-1.5">
-          {['🎉', '🎆', '🌾', '🪔', '🌙', '🎄', '🎂', '🏛️', '✨'].map((em) => (
+          {['🎉', '🎆', '🎂', '💍', '💒', '🫂', '🌾', '🪔', '🌙', '🎄', '🏛️', '✨'].map((em) => (
             <button
               key={em}
               type="button"

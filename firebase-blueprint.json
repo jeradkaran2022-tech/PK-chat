@@ -59,6 +59,7 @@
         "deviceName": { "type": "string", "maxLength": 120 },
         "platform": { "type": "string", "maxLength": 40 },
         "trusted": { "type": "boolean" },
+        "fcmToken": { "type": "string", "maxLength": 512 },
         "otpVerifiedAt": { "type": "string", "format": "date-time" },
         "lastActiveAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -212,6 +213,20 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["callId", "callerId", "callerName", "participantIds", "callType", "status", "sourceLanguage", "targetLanguage", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "CallIceCandidate": {
+      "title": "CallIceCandidate",
+      "description": "Trickle WebRTC ICE candidate exchanged between 1-to-1 call participants for reliable 4G/5G NAT traversal.",
+      "type": "object",
+      "properties": {
+        "candidateId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantIds": { "type": "array" },
+        "candidate": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["candidateId", "callId", "senderId", "participantIds", "candidate", "createdAt"]
     },
     "UserSettings": {
       "title": "UserSettings",
@@ -800,6 +815,8 @@
         "hostName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "title": { "type": "string", "minLength": 1, "maxLength": 120 },
         "status": { "type": "string", "enum": ["active", "ended"] },
+        "isLocked": { "type": "boolean" },
+        "teacherLanguage": { "type": "string", "maxLength": 24 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -864,6 +881,42 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "roomId", "fromUid", "toUid", "type", "createdAt"]
+    },
+    "ClassWhiteboardStroke": {
+      "title": "ClassWhiteboardStroke",
+      "description": "Real-time collaborative whiteboard stroke synchronized inside a PK Live Class room.",
+      "type": "object",
+      "properties": {
+        "strokeId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "tool": { "type": "string", "enum": ["pen", "highlighter", "eraser"] },
+        "color": { "type": "string", "maxLength": 32 },
+        "width": { "type": "number" },
+        "pointsJson": { "type": "string", "minLength": 2, "maxLength": 60000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["strokeId", "roomId", "authorUid", "authorName", "tool", "color", "width", "pointsJson", "createdAt"]
+    },
+    "ClassSubtitle": {
+      "title": "ClassSubtitle",
+      "description": "Real-time classroom caption and translated subtitle entry inside a PK Live Class room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "speakerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "speakerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "speakerLanguageCode": { "type": "string", "maxLength": 24 },
+        "listenerLanguageCode": { "type": "string", "maxLength": 24 },
+        "originalText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "translatedText": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "isPassThrough": { "type": "boolean" },
+        "latencyMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "speakerUid", "speakerName", "speakerLanguageCode", "listenerLanguageCode", "originalText", "translatedText", "isPassThrough", "createdAt"]
     }
   },
   "firestore": {
@@ -906,6 +959,10 @@
     "/call_records/{callId}": {
       "schema": { "$ref": "#/entities/CallRecord" },
       "description": "WebRTC call records and SDP signaling."
+    },
+    "/call_records/{callId}/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/CallIceCandidate" },
+      "description": "Trickle WebRTC ICE candidates for 1-to-1 voice and video calls."
     },
     "/user_settings/{userId}": {
       "schema": { "$ref": "#/entities/UserSettings" },
@@ -1046,6 +1103,14 @@
     "/classes/{roomId}/signals/{signalId}": {
       "schema": { "$ref": "#/entities/ClassRtcSignal" },
       "description": "Real-time WebRTC offer/answer/ICE signals exchanged between admitted PK Live Class room participants."
+    },
+    "/classes/{roomId}/strokes/{strokeId}": {
+      "schema": { "$ref": "#/entities/ClassWhiteboardStroke" },
+      "description": "Real-time collaborative whiteboard strokes inside a PK Live Class room."
+    },
+    "/classes/{roomId}/subtitles/{subtitleId}": {
+      "schema": { "$ref": "#/entities/ClassSubtitle" },
+      "description": "Real-time translated captions and subtitles inside a PK Live Class room."
     }
   }
 }

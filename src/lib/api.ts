@@ -20,14 +20,53 @@ import {
   TranslationConfidenceLevel,
 } from '../types/pkchat';
 
+import { Capacitor } from '@capacitor/core';
+
 /**
- * Returns true when running on a purely static frontend host (e.g., GitHub Pages)
- * where Express /api/* endpoints are not mounted, preventing noisy HTTP 404 errors.
+ * Returns configured external API base URL (VITE_API_BASE_URL) without a trailing slash,
+ * enabling Capacitor Android/iOS APKs and GitHub Pages builds to reach a hosted Express backend.
+ */
+export function getApiBaseUrl(): string {
+  const metaEnv =
+    typeof import.meta !== 'undefined' && (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ? (import.meta as unknown as { env: Record<string, string | undefined> }).env
+      : {};
+  const raw = (metaEnv.VITE_API_BASE_URL || '').trim();
+  if (!raw) return '';
+  return raw.replace(/\/+$/, '');
+}
+
+/**
+ * Resolves relative `/api/*` paths against `VITE_API_BASE_URL` when configured.
+ */
+export function resolveApiUrl(url: string): string {
+  if (/^https?:\/\//i.test(url)) return url;
+  const base = getApiBaseUrl();
+  if (!base) return url;
+  const normalizedPath = url.startsWith('/') ? url : `/${url}`;
+  return `${base}${normalizedPath}`;
+}
+
+/**
+ * Returns true when running on a purely static frontend host (e.g., GitHub Pages or
+ * Capacitor Android `https://localhost` / iOS `capacitor://localhost` WebView) without
+ * a configured `VITE_API_BASE_URL` backend, preventing noisy HTTP 404 errors.
  */
 export function isStaticHostedWithoutApi(): boolean {
+  if (getApiBaseUrl()) return false;
   if (typeof window === 'undefined') return false;
+  try {
+    if (Capacitor.isNativePlatform()) return true;
+  } catch {
+    // Ignore in non-browser/test runtimes
+  }
   const host = (window.location?.hostname || '').toLowerCase();
-  return host.endsWith('.github.io') || window.location?.protocol === 'file:';
+  const protocol = (window.location?.protocol || '').toLowerCase();
+  const port = window.location?.port || '';
+  const isCapacitorLocalhost =
+    protocol === 'capacitor:' ||
+    (protocol === 'https:' && host === 'localhost' && port === '');
+  return host.endsWith('.github.io') || protocol === 'file:' || isCapacitorLocalhost;
 }
 
 const DEFAULT_STATIC_AD_CONFIG: RemoteAdPricingConfig = {
@@ -59,7 +98,7 @@ async function apiFetchJson<T>(
   const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const res = await fetch(url, {
+    const res = await fetch(resolveApiUrl(url), {
       ...init,
       signal: controller.signal,
     });
@@ -749,10 +788,10 @@ export function subscribeQrServerStream(
     onRevoked?: (payload: { newTokenId: string; rotatedAt: string }) => void;
   }
 ): () => void {
-  if (typeof window === 'undefined' || typeof EventSource === 'undefined' || !uid) {
+  if (typeof window === 'undefined' || typeof EventSource === 'undefined' || !uid || isStaticHostedWithoutApi()) {
     return () => {};
   }
-  const source = new EventSource(`/api/qr/stream?uid=${encodeURIComponent(uid)}`);
+  const source = new EventSource(resolveApiUrl(`/api/qr/stream?uid=${encodeURIComponent(uid)}`));
   const handleScanned = (event: MessageEvent) => {
     try {
       const data = JSON.parse(event.data) as { tokenId: string; scanCount: number; verifiedAt: string };

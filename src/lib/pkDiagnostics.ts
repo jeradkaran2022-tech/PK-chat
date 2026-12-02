@@ -159,7 +159,7 @@ export async function runPKChatSystemDiagnostics(
   try {
     const detected = detectChatKeywordAnimation('Happy Global New Year 🎆');
     const newYearMeta = detected ? CHAT_ANIMATION_META[detected] : null;
-    if (detected !== 'fireworks' || !newYearMeta || FESTIVAL_3D_CARDS.length !== 10) {
+    if (detected !== 'fireworks' || !newYearMeta || FESTIVAL_3D_CARDS.length < 12) {
       throw new Error('3D celebration animation registry failed check.');
     }
 

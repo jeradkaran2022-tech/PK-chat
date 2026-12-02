@@ -23,14 +23,8 @@ export const PK_CONFIG = Object.freeze({
   },
   // Normalized digits-only phone registry (prevents 0 vs +94 duplicate mismatches)
   vipNumbersNormalized: new Set<string>([
-    '0760852503',
-    '94760852503',
-    '0712197111',
-    '94712197111',
     '0717860693',
     '94717860693',
-    '0753440226',
-    '94753440226',
   ]),
   adminNumbersNormalized: new Set<string>([
     '0717860693',
@@ -146,6 +140,49 @@ export function resolveAccessProfile(rawPhone = ''): PKAccessProfile {
     isExemptFromStatusLimits: isVip || isAdmin,
     trialDays: isVip || isAdmin ? 0 : PK_CONFIG.billing.trialDays,
     annualFeeUSD: isVip || isAdmin ? 0 : PK_CONFIG.billing.annualSubscriptionUSD,
+  };
+}
+
+/**
+ * Parses a comma-separated server-side PK_VIP_NUMBERS allowlist into a normalized
+ * digits-only Set so backend routes and Cloud Functions can enforce exact VIP numbers
+ * authoritatively without trusting client-submitted flags.
+ */
+export function parseVipNumbersCsv(rawCsv?: string | null): Set<string> {
+  const result = new Set<string>();
+  const trimmed = String(rawCsv ?? '').trim();
+  if (!trimmed) return result;
+  for (const part of trimmed.split(',')) {
+    const digits = normalizePhoneNumber(part);
+    if (digits.length >= 7) {
+      result.add(digits);
+    }
+  }
+  return result;
+}
+
+export function resolveServerAccessProfile(
+  rawPhone = '',
+  envVipCsv?: string | null
+): PKAccessProfile {
+  const digits = normalizePhoneNumber(rawPhone);
+  const overrideSet = parseVipNumbersCsv(envVipCsv);
+  const activeVipRegistry =
+    overrideSet.size > 0 ? overrideSet : PK_CONFIG.vipNumbersNormalized;
+  const isVip = matchesNormalizedRegistry(digits, activeVipRegistry);
+  const isAdmin = matchesNormalizedRegistry(digits, PK_CONFIG.adminNumbersNormalized);
+  // When an explicit server PK_VIP_NUMBERS override is configured, enforce VIP strictly from it
+  const hasFreePrivilege = overrideSet.size > 0 ? isVip : isVip || isAdmin;
+
+  return {
+    phoneDigits: digits,
+    isVip,
+    isAdmin,
+    hasLifetimeFreeAccess: hasFreePrivilege,
+    isExemptFromAdFees: hasFreePrivilege,
+    isExemptFromStatusLimits: hasFreePrivilege,
+    trialDays: hasFreePrivilege ? 0 : PK_CONFIG.billing.trialDays,
+    annualFeeUSD: hasFreePrivilege ? 0 : PK_CONFIG.billing.annualSubscriptionUSD,
   };
 }
 

@@ -2,20 +2,23 @@ import type { PkChatUserMode, SubscriptionRecord } from '../types/pkchat';
 import {
   PK_CONFIG,
   normalizePhoneNumber,
+  parseVipNumbersCsv,
   resolveAccessProfile,
+  resolveServerAccessProfile,
 } from './pkCoreController';
 
-export { resolveAccessProfile } from './pkCoreController';
+export {
+  parseVipNumbersCsv,
+  resolveAccessProfile,
+  resolveServerAccessProfile,
+} from './pkCoreController';
 
 /**
  * PK CHAT - VIP FREE ACCESS NUMBERS
- * Strictly 4 phone numbers (no names stored or displayed next to VIP numbers).
+ * Strictly designated VIP phone allowlist (no names stored or displayed next to VIP numbers).
  */
 export const VIP_FOUNDER_FREE_ACCESS_NUMBERS = [
-  '+94760852503',
-  '+94712197111',
   '+94717860693',
-  '+94753440226',
 ] as const;
 
 export const STANDARD_FREE_TRIAL_DAYS = PK_CONFIG.billing.trialDays; // 3 months (90 days)

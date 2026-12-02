@@ -101,6 +101,7 @@ export interface UserDevice {
   deviceName: string;
   platform: string;
   trusted: boolean;
+  fcmToken?: string;
   otpVerifiedAt?: unknown;
   lastActiveAt?: unknown;
   createdAt?: unknown;

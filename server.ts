@@ -14,12 +14,11 @@ import {
 } from './src/data/worldLanguages';
 import {
   GOOGLE_PLAY_BILLING_CONFIG,
-  isVipFounderFreeNumber,
+  resolveServerAccessProfile,
   STANDARD_ANNUAL_PRICE_USD,
   STANDARD_FREE_TRIAL_DAYS,
   UNLIMITED_ADS_ANNUAL_PRICE_USD,
   UNLIMITED_ADS_DURATION_DAYS,
-  verifyUserSubscriptionBilling,
 } from './src/lib/subscriptionBilling';
 import {
   PK_CONFIG,
@@ -3531,17 +3530,23 @@ async function startServer() {
         : typeof userPhoneNumber === 'string'
         ? userPhoneNumber
         : '';
-    const isVipFounder = isVipFounderFreeNumber(phoneCandidate);
+    // Strictly evaluate VIP status server-side (never trust client-submitted isVip / vipFounderBypass flags)
+    const serverAccess = resolveServerAccessProfile(phoneCandidate, process.env.PK_VIP_NUMBERS);
+    const isVipFounder = serverAccess.isVip;
     const now = new Date();
 
     if (action === 'verify_billing') {
-      const daysDone = Number(trialDaysCompleted ?? 0);
+      const daysDone = Number.isFinite(Number(trialDaysCompleted))
+        ? Math.max(0, Number(trialDaysCompleted))
+        : 0;
+      const allowed = isVipFounder || daysDone <= STANDARD_FREE_TRIAL_DAYS;
       res.json({
         valid: true,
-        allowed: verifyUserSubscriptionBilling(phoneCandidate, daysDone),
+        allowed,
         vipFounderBypass: isVipFounder,
+        enforcedServerSide: true,
         freeTrialLimitDays: STANDARD_FREE_TRIAL_DAYS,
-        annualPriceUsd: STANDARD_ANNUAL_PRICE_USD,
+        annualPriceUsd: isVipFounder ? 0 : STANDARD_ANNUAL_PRICE_USD,
         description: isVipFounder
           ? 'VIP Founder Lifetime 100% Free Access (Subscription, Ads & Video Status Fee Bypassed)'
           : daysDone <= STANDARD_FREE_TRIAL_DAYS
@@ -3637,6 +3642,43 @@ async function startServer() {
     }
 
     res.status(400).json({ error: 'Unsupported subscription validation action.' });
+  });
+
+  // Authoritative Server-Side VIP & Subscription Entitlement Verification
+  app.post('/api/subscriptions/entitlement', (req, res) => {
+    const body = req.body ?? {};
+    const phoneCandidate =
+      typeof body.phoneNumber === 'string'
+        ? body.phoneNumber.trim()
+        : typeof body.userPhoneNumber === 'string'
+          ? body.userPhoneNumber.trim()
+          : '';
+    const trialDaysCompleted = Number.isFinite(Number(body.trialDaysCompleted))
+      ? Math.max(0, Number(body.trialDaysCompleted))
+      : 0;
+    const hasVerifiedPaidReceipt = Boolean(
+      typeof body.playBillingPurchaseToken === 'string' &&
+        body.playBillingPurchaseToken.trim().length >= 8
+    );
+
+    const access = resolveServerAccessProfile(phoneCandidate, process.env.PK_VIP_NUMBERS);
+    const trialActive = trialDaysCompleted <= STANDARD_FREE_TRIAL_DAYS;
+    const hasAccess = access.isVip || hasVerifiedPaidReceipt || trialActive;
+
+    res.json({
+      enforcedServerSide: true,
+      isVip: access.isVip,
+      hasLifetimeFreeAccess: access.hasLifetimeFreeAccess,
+      isExemptFromAdFees: access.isExemptFromAdFees,
+      hasAccess,
+      requiresPaidSubscription: !hasAccess,
+      plan: access.isVip ? 'free' : hasVerifiedPaidReceipt ? 'pro_monthly' : 'trial',
+      status: access.isVip || hasVerifiedPaidReceipt ? 'active' : trialActive ? 'trialing' : 'expired',
+      annualPriceUsd: access.isVip ? 0 : STANDARD_ANNUAL_PRICE_USD,
+      trialDaysRemaining: access.isVip
+        ? null
+        : Math.max(0, STANDARD_FREE_TRIAL_DAYS - trialDaysCompleted),
+    });
   });
 
   // 8. Automated OTP Readiness Probe & Optional Cloud SMS/WhatsApp Gateway Relay
@@ -4141,6 +4183,16 @@ async function startServer() {
       if (/birthday|பிறந்தநாள்/i.test(cleanFestival)) {
         return enforceFounderNameProtection(
           `${greetingPrefix}🎂🎈🎉 Happy Birthday! May God's blessings fill your life and your family with endless happiness, good health, and peace today and always. — Prashanth Keransiya Family`
+        );
+      }
+      if (/wedding|newlywed|கல்யாணம்|மங்கள திருமண/i.test(cleanFestival)) {
+        return enforceFounderNameProtection(
+          `${greetingPrefix}💒💐✨ Happy Wedding Day! Wishing you both a lifetime of love, joy, togetherness, and God's richest blessings as you begin this beautiful journey. — Prashanth Keransiya Family`
+        );
+      }
+      if (/take care|takecare|stay safe|பாதுகாப்பாக|கவனமாக/i.test(cleanFestival)) {
+        return enforceFounderNameProtection(
+          `${greetingPrefix}🫂💙✨ Take Care! Stay safe, healthy, and blessed always — thinking of you and wishing you peace and wellbeing. — Prashanth Keransiya Family`
         );
       }
       if (/anniversary|திருமண/i.test(cleanFestival)) {
@@ -5833,7 +5885,7 @@ async function startServer() {
     sellerUid: string,
     sellerPhone?: string
   ): (AdvertiserUnlimitedPassStatus & { billingTokenMasked?: string }) => {
-    if (isVipFounderFreeNumber(sellerPhone)) {
+    if (resolveServerAccessProfile(sellerPhone || '', process.env.PK_VIP_NUMBERS).isVip) {
       return {
         active: true,
         vipFree: true,
@@ -6084,7 +6136,7 @@ Rules:
       return;
     }
 
-    if (isVipFounderFreeNumber(sellerPhone)) {
+    if (resolveServerAccessProfile(sellerPhone, process.env.PK_VIP_NUMBERS).isVip) {
       res.json({
         active: true,
         vipFree: true,

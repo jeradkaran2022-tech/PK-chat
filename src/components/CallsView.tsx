@@ -23,6 +23,7 @@ import {
   Play,
   RotateCw,
   Search,
+  Share2,
   ShieldCheck,
   Sparkles,
   Square,
@@ -34,7 +35,18 @@ import {
   Volume2,
   VolumeX,
   Wifi,
+  X,
 } from 'lucide-react';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db } from '../lib/firebase';
 import { BRAND_LOGO_URL } from '../data/constants';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { usePkChat } from '../context/PkChatContext';
@@ -225,6 +237,12 @@ export function CallsView() {
   const [screenShareFallbackActive, setScreenShareFallbackActive] = useState(false);
   const [beautyFilterEnabled, setBeautyFilterEnabled] = useState(true);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [unregisteredDialTarget, setUnregisteredDialTarget] = useState<{
+    number: string;
+    label: string;
+    callType: 'audio' | 'video';
+  } | null>(null);
+  const [inviteFeedback, setInviteFeedback] = useState<string | null>(null);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const overlayVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -240,6 +258,11 @@ export function CallsView() {
   const audioChunksRef = useRef<Blob[]>([]);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const sessionCallIdRef = useRef<string | null>(null);
+  const iceUnsubRef = useRef<(() => void) | null>(null);
+  const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const queuedLocalIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const processedCandidateIdsRef = useRef<Set<string>>(new Set());
+  const activeIceMetaRef = useRef<{ callId: string; participantIds: string[] } | null>(null);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const keepListeningRef = useRef(false);
   const speechRestartTimerRef = useRef<number | null>(null);
@@ -841,11 +864,122 @@ export function CallsView() {
     };
   }, []);
 
+  const stopTrickleIceSync = useCallback(() => {
+    if (iceUnsubRef.current) {
+      try {
+        iceUnsubRef.current();
+      } catch {
+        // ignore unsubscribe cleanup error
+      }
+      iceUnsubRef.current = null;
+    }
+    pendingRemoteIceRef.current = [];
+    queuedLocalIceRef.current = [];
+    processedCandidateIdsRef.current.clear();
+    activeIceMetaRef.current = null;
+  }, []);
+
+  const publishLocalIceCandidate = useCallback(
+    async (callId: string, participantIds: string[], candidateInit: RTCIceCandidateInit) => {
+      const uid = auth.currentUser?.uid || userProfile?.uid;
+      if (!uid || !callId || !candidateInit.candidate || participantIds.length === 0) return;
+      try {
+        const candRef = doc(collection(db, 'call_records', callId, 'candidates'));
+        await setDoc(candRef, {
+          candidateId: candRef.id,
+          callId,
+          senderId: uid,
+          participantIds,
+          candidate: JSON.stringify(candidateInit),
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Non-fatal: SDP-bundled candidates and subsequent trickle candidates continue
+      }
+    },
+    [userProfile?.uid]
+  );
+
+  const flushPendingRemoteIce = useCallback(async (pc: RTCPeerConnection | null) => {
+    if (!pc || !pc.remoteDescription || pc.signalingState === 'closed') return;
+    const queued = pendingRemoteIceRef.current.splice(0, pendingRemoteIceRef.current.length);
+    for (const cand of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(cand));
+      } catch {
+        // Ignore stale or duplicate ICE candidate
+      }
+    }
+  }, []);
+
+  const startTrickleIceSync = useCallback(
+    (callId: string, participantIds: string[], pc: RTCPeerConnection) => {
+      const uid = auth.currentUser?.uid || userProfile?.uid;
+      if (!uid || !callId || participantIds.length === 0) return;
+
+      if (iceUnsubRef.current) {
+        try {
+          iceUnsubRef.current();
+        } catch {
+          // ignore
+        }
+        iceUnsubRef.current = null;
+      }
+
+      processedCandidateIdsRef.current.clear();
+      activeIceMetaRef.current = { callId, participantIds };
+
+      // Flush any local ICE candidates gathered before Firestore created the call record
+      const bufferedLocal = queuedLocalIceRef.current.splice(0, queuedLocalIceRef.current.length);
+      for (const localCand of bufferedLocal) {
+        void publishLocalIceCandidate(callId, participantIds, localCand);
+      }
+
+      const candidatesQuery = query(
+        collection(db, 'call_records', callId, 'candidates'),
+        where('participantIds', 'array-contains', uid)
+      );
+
+      iceUnsubRef.current = onSnapshot(
+        candidatesQuery,
+        (snapshot) => {
+          snapshot.docChanges().forEach((change) => {
+            if (change.type !== 'added') return;
+            const candId = change.doc.id;
+            if (processedCandidateIdsRef.current.has(candId)) return;
+            processedCandidateIdsRef.current.add(candId);
+
+            const data = change.doc.data() as { senderId?: string; candidate?: string };
+            if (!data.candidate || data.senderId === uid) return;
+
+            try {
+              const parsed = JSON.parse(data.candidate) as RTCIceCandidateInit;
+              if (!parsed || !parsed.candidate) return;
+              if (pc.signalingState === 'closed') return;
+              if (pc.remoteDescription) {
+                void pc.addIceCandidate(new RTCIceCandidate(parsed)).catch(() => {});
+              } else {
+                pendingRemoteIceRef.current.push(parsed);
+              }
+            } catch {
+              // Ignore malformed candidate JSON
+            }
+          });
+        },
+        () => {
+          // Keep active call running even if trickle ICE subscription encounters a transient error
+        }
+      );
+    },
+    [publishLocalIceCandidate, userProfile?.uid]
+  );
+
   const stopMediaTracks = useCallback(() => {
     stopRingingLoop();
     stopOutgoingRingbackLoop();
     stopCallRecording();
     stopContinuousSpeechRecognition();
+    stopTrickleIceSync();
     if (screenFallbackTimerRef.current !== null) {
       window.clearInterval(screenFallbackTimerRef.current);
       screenFallbackTimerRef.current = null;
@@ -871,7 +1005,7 @@ export function CallsView() {
     pcRef.current = null;
     audioQueueRef.current?.stopAll();
     sentenceBufferRef.current?.reset();
-  }, [stopCallRecording, stopContinuousSpeechRecognition]);
+  }, [stopCallRecording, stopContinuousSpeechRecognition, stopTrickleIceSync]);
 
   useEffect(() => {
     isUnmountedRef.current = false;
@@ -1123,21 +1257,48 @@ export function CallsView() {
           if (localVideoRef.current && wantVideo) {
             localVideoRef.current.srcObject = stream;
           }
-        } catch {
-          // Keep active live call overlay responsive smoothly even if browser camera/mic permission is denied
+        } catch (mediaErr) {
+          const permissionMsg =
+            mediaErr instanceof Error && mediaErr.message
+              ? mediaErr.message
+              : 'Microphone or camera permission denied.';
+          setMediaError(
+            `${permissionMsg} Allow microphone/camera access in your device settings to talk.`
+          );
         }
       }
 
-      // Complete real two-way WebRTC answer handshake when an offerSdp is present on Firestore call_records
+      // Complete real two-way WebRTC answer handshake + trickle ICE when offerSdp is present on Firestore call_records
       if (!handoff.isSimulated && typeof RTCPeerConnection !== 'undefined') {
         const recordFromStore = callRecordsRef.current.find((c) => c.callId === handoff.callId);
         const remoteOfferSdp = handoff.offerSdp || recordFromStore?.offerSdp;
+        const calleeParticipants = Array.from(
+          new Set(
+            [
+              ...(recordFromStore?.participantIds || []),
+              handoff.callerId || '',
+              auth.currentUser?.uid || userProfile?.uid || '',
+            ].filter(Boolean)
+          )
+        );
         if (remoteOfferSdp) {
           try {
+            stopTrickleIceSync();
             pcRef.current?.close();
             const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
             pcRef.current = pc;
             attachRemoteTracksToPeerConnection(pc);
+            pc.onicecandidate = (event) => {
+              if (!event.candidate) return;
+              const candInit = event.candidate.toJSON();
+              const meta = activeIceMetaRef.current;
+              if (meta) {
+                void publishLocalIceCandidate(meta.callId, meta.participantIds, candInit);
+              } else {
+                queuedLocalIceRef.current.push(candInit);
+              }
+            };
+            startTrickleIceSync(handoff.callId, calleeParticipants, pc);
             if (localStream) {
               localStream.getTracks().forEach((track) => pc.addTrack(track, localStream!));
             }
@@ -1145,6 +1306,7 @@ export function CallsView() {
               new RTCSessionDescription({ type: 'offer', sdp: remoteOfferSdp })
             );
             lastAppliedOfferSdpRef.current = remoteOfferSdp;
+            await flushPendingRemoteIce(pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             await waitForIceGatheringComplete(pc, 1200);
@@ -1160,7 +1322,17 @@ export function CallsView() {
         }
       }
     },
-    [attachRemoteTracksToPeerConnection, lowBandwidth, noiseReduction, setActiveCallId]
+    [
+      attachRemoteTracksToPeerConnection,
+      flushPendingRemoteIce,
+      lowBandwidth,
+      noiseReduction,
+      publishLocalIceCandidate,
+      setActiveCallId,
+      startTrickleIceSync,
+      stopTrickleIceSync,
+      userProfile?.uid,
+    ]
   );
 
   useEffect(() => {
@@ -1230,6 +1402,7 @@ export function CallsView() {
       lastAppliedAnswerSdpRef.current = activeCall.answerSdp;
       pcRef.current
         .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: activeCall.answerSdp }))
+        .then(() => flushPendingRemoteIce(pcRef.current))
         .catch(() => {
           // Ignore duplicate remote answer application
         });
@@ -1258,6 +1431,7 @@ export function CallsView() {
           await pc.setRemoteDescription(
             new RTCSessionDescription({ type: 'offer', sdp: incomingOffer })
           );
+          await flushPendingRemoteIce(pc);
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           await waitForIceGatheringComplete(pc, 1000);
@@ -1305,6 +1479,7 @@ export function CallsView() {
     activeCall?.status,
     callPhase,
     durationSec,
+    flushPendingRemoteIce,
     isLocalPreview,
     setActiveScreen,
     stopMediaTracks,
@@ -1366,9 +1541,39 @@ export function CallsView() {
           matchedProfile = directoryProfiles.find((p) => p.uid === phoneMatch.userId) || matchedProfile;
         }
       } catch {
-        // Proceed gracefully even if phone lookup is offline
+        // Treat offline lookup failure cleanly without creating a ghost single-user call record
       }
     }
+
+    // Strict guard: never create a single-user [userProfile.uid] call_records doc when lookupUserByPhone() returns null
+    const hasRemoteParticipant =
+      Boolean(resolvedTargetUid && resolvedTargetUid !== userProfile?.uid) ||
+      Boolean(targetOverride?.participantIds?.some((id) => Boolean(id) && id !== userProfile?.uid));
+
+    if (!hasRemoteParticipant) {
+      stopRingingLoop();
+      stopOutgoingRingbackLoop();
+      setIsLocalPreview(false);
+      setCallPhase('idle');
+      setCallStatusLabel('Idle');
+      setShowCallOverlay(false);
+      setCallState('idle');
+      setInviteFeedback(null);
+      if (cleanDigits.length >= 6) {
+        setUnregisteredDialTarget({
+          number: resolvedNumber,
+          label: sanitizeCallLabel(resolvedLabel),
+          callType: targetIsVideo ? 'video' : 'audio',
+        });
+      } else {
+        setUnregisteredDialTarget(null);
+        setMediaError('Enter a valid phone number or select a registered PK Chat contact to call.');
+      }
+      return;
+    }
+
+    setUnregisteredDialTarget(null);
+    setInviteFeedback(null);
 
     const rawTargetStatus =
       targetOverride?.onlineStatus ?? matchedProfile?.onlineStatus ?? (networkOnline ? 'online' : 'offline');
@@ -1478,8 +1683,19 @@ export function CallsView() {
         overlayVideoRef.current.play().catch(() => {});
       }
 
+      stopTrickleIceSync();
       const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
       attachRemoteTracksToPeerConnection(pc);
+      pc.onicecandidate = (event) => {
+        if (!event.candidate) return;
+        const candInit = event.candidate.toJSON();
+        const meta = activeIceMetaRef.current;
+        if (meta) {
+          void publishLocalIceCandidate(meta.callId, meta.participantIds, candInit);
+        } else {
+          queuedLocalIceRef.current.push(candInit);
+        }
+      };
       pc.oniceconnectionstatechange = () => {
         if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
           stopOutgoingRingbackLoop();
@@ -1501,9 +1717,9 @@ export function CallsView() {
       lastAppliedAnswerSdpRef.current = null;
     } catch (mediaErr) {
       setMediaError(
-        mediaErr instanceof Error
-          ? `${mediaErr.message}. Running live two-way buffered translation caption mode.`
-          : 'Camera/microphone unavailable. Running caption mode.'
+        mediaErr instanceof Error && mediaErr.message
+          ? `${mediaErr.message} — Allow microphone/camera permission in device settings to talk.`
+          : 'Microphone or camera permission denied. Allow access in device settings to talk.'
       );
     }
 
@@ -1512,9 +1728,26 @@ export function CallsView() {
         ? targetOverride.participantIds
         : resolvedTargetUid && resolvedTargetUid !== userProfile?.uid
           ? [userProfile?.uid || '', resolvedTargetUid]
-          : [userProfile?.uid || ''];
+          : [];
+      const finalParticipants = Array.from(
+        new Set([userProfile?.uid || '', ...baseParticipants].filter(Boolean))
+      );
+      if (finalParticipants.length < 2) {
+        stopMediaTracks();
+        setIsLocalPreview(false);
+        setCallPhase('idle');
+        setCallStatusLabel('Idle');
+        setShowCallOverlay(false);
+        setCallState('idle');
+        setUnregisteredDialTarget({
+          number: resolvedNumber,
+          label: sanitizeCallLabel(resolvedLabel),
+          callType: targetIsVideo ? 'video' : 'audio',
+        });
+        return;
+      }
       const createdCall = await startCall({
-        participantIds: Array.from(new Set([userProfile?.uid || '', ...baseParticipants].filter(Boolean))),
+        participantIds: finalParticipants,
         callType: targetIsVideo ? 'video' : 'audio',
         targetLanguage: speakerBLangCode,
         offerSdp,
@@ -1523,6 +1756,9 @@ export function CallsView() {
           resolvedNumber && resolvedNumber !== 'PK Chat Secure Line' ? resolvedNumber : undefined,
       });
       sessionCallIdRef.current = createdCall.callId;
+      if (pcRef.current) {
+        startTrickleIceSync(createdCall.callId, finalParticipants, pcRef.current);
+      }
       // Stay honestly in 'ringing' / 'connecting' until remote peer answers or user ends/switches to carrier tel:
     } catch (callErr) {
       sessionCallIdRef.current = null;
@@ -1548,10 +1784,13 @@ export function CallsView() {
     lowBandwidth,
     networkOnline,
     noiseReduction,
+    publishLocalIceCandidate,
     speakerBLangCode,
     speakerOn,
     startCall,
+    startTrickleIceSync,
     stopMediaTracks,
+    stopTrickleIceSync,
     userProfile?.fullName,
     userProfile?.uid,
   ]);
@@ -2217,6 +2456,27 @@ export function CallsView() {
             <div className="w-11 shrink-0" aria-hidden="true" />
           </div>
 
+          {/* Live Microphone / Camera Permission Notice Inside Full-Screen Call Overlay */}
+          {mediaError && (
+            <div
+              role="alert"
+              className="relative z-20 w-full max-w-2xl mt-2 px-3.5 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-300/60 backdrop-blur-xl text-amber-100 text-xs font-medium flex items-start justify-between gap-2.5 text-left shadow-lg"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                <span className="break-words">{mediaError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMediaError(null)}
+                aria-label="Dismiss call media warning"
+                className="p-1 rounded-full hover:bg-white/15 text-amber-100 shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Center Stage: Open & Unobstructed on Active Video; Clean Avatar + Status on Audio or Ringing */}
           <div className="relative z-10 flex flex-col items-center gap-3 my-auto pointer-events-auto">
             {(!isVideo || cameraOff || (callPhase === 'ringing' && !hasRemoteVideo && cameraOff)) && (
@@ -2702,6 +2962,109 @@ export function CallsView() {
           </div>
         </div>
       </div>
+
+      {/* Unregistered Number Guard Notice: One-Tap Carrier SIM Call (tel:) + Invite to PK Chat */}
+      {unregisteredDialTarget && (
+        <div
+          role="alert"
+          className="w-full max-w-xl mx-auto p-4 rounded-2xl bg-sky-50/95 dark:bg-sky-950/75 border border-[#7dd3fc] dark:border-sky-700 shadow-sm space-y-3"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-full bg-sky-100 dark:bg-sky-900/70 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  This number is not registered on PK Chat
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 break-all">
+                  <span className="font-mono font-semibold text-[#0369a1] dark:text-[#7dd3fc]">
+                    {unregisteredDialTarget.number}
+                  </span>{' '}
+                  doesn&apos;t have a PK Chat account yet. Place a direct carrier call or send a PK Chat invite.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setUnregisteredDialTarget(null);
+                setInviteFeedback(null);
+              }}
+              aria-label="Dismiss unregistered number notice"
+              className="p-1 rounded-lg hover:bg-sky-100 dark:hover:bg-sky-900 text-slate-500 dark:text-slate-300 shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {buildTelDialUri(unregisteredDialTarget.number) && (
+              <button
+                type="button"
+                onClick={() => triggerCellularDialFallback(unregisteredDialTarget.number)}
+                className="px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <Phone className="w-3.5 h-3.5" />
+                <span>Call via SIM</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                const appUrl =
+                  typeof window !== 'undefined' && window.location?.origin
+                    ? window.location.origin
+                    : 'https://pkchat.app';
+                const inviteText = `Join me on PK Chat for free HD voice & video calls with live translation: ${appUrl}`;
+                const cleanNum = unregisteredDialTarget.number.replace(/[^\d+]/g, '');
+                void (async () => {
+                  try {
+                    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+                      await navigator.share({
+                        title: 'Join me on PK Chat',
+                        text: inviteText,
+                        url: appUrl,
+                      });
+                      setInviteFeedback('PK Chat invite shared.');
+                      return;
+                    }
+                  } catch {
+                    // Fall through to SMS or clipboard invite
+                  }
+                  if (cleanNum && typeof document !== 'undefined') {
+                    const smsAnchor = document.createElement('a');
+                    smsAnchor.href = `sms:${cleanNum}?body=${encodeURIComponent(inviteText)}`;
+                    smsAnchor.style.display = 'none';
+                    document.body.appendChild(smsAnchor);
+                    smsAnchor.click();
+                    document.body.removeChild(smsAnchor);
+                    setInviteFeedback('Opened SMS invite composer.');
+                    return;
+                  }
+                  try {
+                    await navigator.clipboard?.writeText(inviteText);
+                    setInviteFeedback('PK Chat invite link copied to clipboard.');
+                  } catch {
+                    setInviteFeedback(inviteText);
+                  }
+                })();
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 hover:bg-sky-100/80 dark:hover:bg-slate-800 border border-[#7dd3fc] dark:border-sky-700 text-[#0369a1] dark:text-[#38bdf8] text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Share2 className="w-3.5 h-3.5" />
+              <span>Invite to PK Chat</span>
+            </button>
+          </div>
+
+          {inviteFeedback && (
+            <p className="text-[11px] font-medium text-[#0369a1] dark:text-[#7dd3fc]">
+              {inviteFeedback}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Glass Marble Dial Pad with PK Chat Logo (Dove & Connected Globe) Visibly Behind */}
       {showDialPad && (

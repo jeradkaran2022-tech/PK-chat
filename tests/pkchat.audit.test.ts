@@ -535,12 +535,9 @@ async function main() {
     assert.ok(res.status === 401 || res.status === 403, `Expected 401/403, got ${res.status}`);
   });
 
-  await runCase('subscriptionBilling: all 4 canonical +94 VIP Founder numbers get lifetime free bypass & standard users get 90-day (3-month) trial', async () => {
+  await runCase('subscriptionBilling: designated VIP Founder number (+94717860693) gets lifetime free bypass & standard users get 90-day (3-month) trial', async () => {
     assert.deepEqual([...VIP_FOUNDER_FREE_ACCESS_NUMBERS], [
-      '+94760852503',
-      '+94712197111',
       '+94717860693',
-      '+94753440226',
     ]);
     assert.equal(STANDARD_FREE_TRIAL_DAYS, 90);
     assert.equal(STANDARD_ANNUAL_RENEWAL_DAYS, 365);
@@ -555,13 +552,17 @@ async function main() {
       assert.equal(verifyUserSubscriptionBilling(num, 3650), true);
       assert.equal(verifyUserSubscriptionBilling(local0, 3650), true);
     }
+    // Previously hardcoded extra numbers must no longer have VIP bypass
+    assert.equal(isVipFounderFreeNumber('+94760852503'), false);
+    assert.equal(isVipFounderFreeNumber('+94712197111'), false);
+    assert.equal(isVipFounderFreeNumber('+94753440226'), false);
     assert.equal(isVipFounderFreeNumber('+94770001111'), false);
     assert.equal(hasFreeVipStatusAndAdAccess('0770001111'), false);
     assert.equal(verifyUserSubscriptionBilling('0770001111', 90), true);
     assert.equal(verifyUserSubscriptionBilling('0770001111', 91), false);
   });
 
-  await runCase('HTTP POST /api/subscriptions/validate activates 90-day trial & bypasses billing for 0753440226 VIP Founder', async () => {
+  await runCase('HTTP POST /api/subscriptions/validate activates 90-day trial & bypasses billing for 0717860693 VIP Founder', async () => {
     const res = await fetch(`${baseUrl}/api/subscriptions/validate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -587,7 +588,7 @@ async function main() {
       body: JSON.stringify({
         action: 'verify_vip_founder',
         provider: 'google_play_test',
-        phoneNumber: '+94753440226',
+        phoneNumber: '+94717860693',
       }),
     });
     assert.equal(vipRes.status, 200);
@@ -603,6 +604,17 @@ async function main() {
     assert.equal(vipJson.plan, 'free');
     assert.equal(vipJson.status, 'active');
     assert.equal(vipJson.monthlyPriceUsd, 0);
+
+    const nonVipRes = await fetch(`${baseUrl}/api/subscriptions/validate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'verify_vip_founder',
+        provider: 'google_play_test',
+        phoneNumber: '+94753440226',
+      }),
+    });
+    assert.equal(nonVipRes.status, 403);
   });
 
   await runCase('HTTP POST /api/subscriptions/validate rejects unsupported action with 400', async () => {
@@ -697,8 +709,8 @@ async function main() {
     assert.ok(Array.isArray(routeJson.geometry) && routeJson.geometry.length >= 2);
   });
 
-  await runCase('celebrations: universal 10-card catalog, keyword detection & presets are complete', () => {
-    assert.equal(FESTIVAL_3D_CARDS.length, 10);
+  await runCase('celebrations: universal 12-card catalog, keyword detection & presets are complete', () => {
+    assert.equal(FESTIVAL_3D_CARDS.length, 12);
     for (const card of FESTIVAL_3D_CARDS) {
       assert.ok(Boolean(CHAT_ANIMATION_META[card.animation]), `Missing meta for ${card.animation}`);
     }
@@ -710,6 +722,8 @@ async function main() {
     assert.equal(detectChatKeywordAnimation('Happy Global New Year 🎆'), 'fireworks');
     assert.equal(detectChatKeywordAnimation('Happy Birthday 🎂'), 'birthday');
     assert.equal(detectChatKeywordAnimation('Happy Anniversary 💍'), 'anniversary');
+    assert.equal(detectChatKeywordAnimation('Happy Wedding Day 💒'), 'wedding');
+    assert.equal(detectChatKeywordAnimation('Take Care 🫂 Stay safe!'), 'takecare');
 
     const familyCards = getUniversalCelebrationCards('family');
     assert.ok(familyCards.some((c) => c.id === 'fest_mothers_day'));
@@ -718,6 +732,9 @@ async function main() {
 
     const presets = getUniversalBroadcastPresets();
     assert.ok(presets.some((p) => p.id === 'fest_birthday'));
+    assert.ok(presets.some((p) => p.id === 'fest_anniversary'));
+    assert.ok(presets.some((p) => p.id === 'fest_wedding'));
+    assert.ok(presets.some((p) => p.id === 'fest_take_care'));
     assert.ok(presets.some((p) => p.id === 'fest_global_newyear' && p.midnightRecommended));
 
     const tajCard = FESTIVAL_3D_CARDS.find((c) => c.id === 'fest_taj_mahal');
@@ -815,10 +832,9 @@ async function main() {
       ])
     );
 
-    assert.equal(isPreseededNonUserSosNumber('0760852503'), true);
-    assert.equal(isPreseededNonUserSosNumber('+94712197111'), true);
     assert.equal(isPreseededNonUserSosNumber('0717860693'), true);
-    assert.equal(isPreseededNonUserSosNumber('0753440226'), true);
+    assert.equal(isPreseededNonUserSosNumber('0717868693'), true);
+    assert.equal(isPreseededNonUserSosNumber('119'), true);
     assert.equal(isPreseededNonUserSosNumber('0785554321'), false);
 
     const result = await autoDeleteCountryEmergencyData('user_123');
@@ -2242,7 +2258,7 @@ async function main() {
 
     assert.equal(STANDARD_FREE_TRIAL_DAYS, 90);
     assert.equal(STANDARD_ANNUAL_PRICE_USD, 10);
-    for (const num of ['+94760852503', '+94712197111', '+94717860693', '+94753440226']) {
+    for (const num of ['+94717860693']) {
       assert.equal(isVipFounderFreeNumber(num), true);
       assert.equal(isVipFounderFreeNumber(num.replace('+', '')), true);
       assert.equal(hasFreeVipStatusAndAdAccess(num), true);
@@ -2740,8 +2756,8 @@ async function main() {
     assert.ok(incomingSrc.includes('pk_full_ringtone.mp3'));
 
     // Zero names next to VIP numbers
-    const vipSubBlock = billingSrc.slice(0, 650);
-    assert.ok(vipSubBlock.includes('+94753440226'));
+    const vipSubBlock = billingSrc.slice(0, 750);
+    assert.ok(vipSubBlock.includes('+94717860693'));
     assert.equal(/Prashanth|Wife|Nithya|Priya|Kamal/i.test(vipSubBlock), false);
 
     // Strictly Google Play Store Billing ONLY in billing UI & payout modal
@@ -2855,7 +2871,7 @@ async function main() {
     assert.equal(unlimPubJson.ad.pricePaidUsd, 0);
     assert.deepEqual(unlimPubJson.ad.targetCountries, ['All Country']);
 
-    // Publish second multi-country ad from 4th VIP phone (0753440226) with $0 & no purchase token
+    // Publish second multi-country ad from designated VIP phone (0717860693) with $0 & no purchase token
     const vipSellerUid = `e2e_vip_${Date.now()}`;
     await fetch(`${baseUrl}/api/ads/business-profile`, {
       method: 'POST',
@@ -2873,7 +2889,7 @@ async function main() {
       body: JSON.stringify({
         ownerUid: vipSellerUid,
         selfieDataUrl: `data:image/jpeg;base64,${sampleImgB64}`,
-        phoneNumber: '+94753440226',
+        phoneNumber: '+94717860693',
       }),
     });
     const vipPubRes = await fetch(`${baseUrl}/api/ads/publish`, {
@@ -2881,7 +2897,7 @@ async function main() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sellerUid: vipSellerUid,
-        sellerPhone: '0753440226',
+        sellerPhone: '0717860693',
         businessName: 'Lanka Digital Academy',
         category: 'Education & Coaching',
         title: '130-Language Spoken Workshop',
@@ -2947,7 +2963,7 @@ async function main() {
     assert.equal(adminProfile.trialDays, 0);
     assert.equal(adminProfile.annualFeeUSD, 0);
 
-    for (const vipRaw of ['0760852503', '+94712197111', '0717860693', '+94753440226']) {
+    for (const vipRaw of ['0717860693', '+94717860693']) {
       const vipProf = resolveAccessProfile(vipRaw);
       assert.equal(vipProf.isVip, true);
       assert.equal(vipProf.isExemptFromAdFees, true);
@@ -2962,7 +2978,7 @@ async function main() {
 
     // Business Track Ad Builder & All Countries vs Selected Countries filtering
     const vipGlobalAd = createBusinessAd({
-      advertiserPhone: '+94760852503',
+      advertiserPhone: '+94717860693',
       advertiserName: 'Colombo Traders',
       adPackage: 'unlimited_annual',
       selectAllCountries: true,
@@ -4000,6 +4016,197 @@ async function main() {
     assert.ok(classRoomSrc.includes('spotlightRemote'));
     assert.equal(/Zoom Class|Zoom Settings|Zoom DND|Zoom-Style/.test(classRoomSrc), false);
     assert.equal(/bg-(green|emerald)-|text-(green|emerald)-/.test(classRoomSrc), false);
+  });
+
+  await runCase('Unregistered Dial Guard, Overlay mediaError, TURN + Trickle ICE Candidates & Native FCM Incoming Call Push', async () => {
+    const { buildRtcIceServers, hasConfiguredTurnRelay } = await import('../src/lib/webrtcConfig');
+
+    // 1. TURN env parsing (VITE_TURN_URL, VITE_TURN_USERNAME, VITE_TURN_CREDENTIAL)
+    const stunOnly = buildRtcIceServers({
+      VITE_TURN_URL: '',
+      VITE_TURN_USERNAME: '',
+      VITE_TURN_CREDENTIAL: '',
+    });
+    assert.ok(stunOnly.length >= 2);
+    assert.equal(
+      hasConfiguredTurnRelay({ VITE_TURN_URL: '', VITE_TURN_USERNAME: '', VITE_TURN_CREDENTIAL: '' }),
+      false
+    );
+
+    const withTurn = buildRtcIceServers({
+      VITE_TURN_URL: 'turn:turn.pkchat.example:3478, turns:turn.pkchat.example:5349?transport=tcp',
+      VITE_TURN_USERNAME: 'pkturnuser',
+      VITE_TURN_CREDENTIAL: 'pkturnpass',
+    });
+    const turnEntry = withTurn.find((s) =>
+      Array.isArray(s.urls)
+        ? s.urls.some((u) => u.startsWith('turn:'))
+        : typeof s.urls === 'string' && s.urls.startsWith('turn:')
+    );
+    assert.ok(turnEntry, 'Expected TURN server entry when VITE_TURN_URL is configured');
+    assert.equal(turnEntry?.username, 'pkturnuser');
+    assert.equal(turnEntry?.credential, 'pkturnpass');
+    assert.equal(
+      hasConfiguredTurnRelay({
+        VITE_TURN_URL: 'turn:turn.pkchat.example:3478',
+        VITE_TURN_USERNAME: 'pkturnuser',
+        VITE_TURN_CREDENTIAL: 'pkturnpass',
+      }),
+      true
+    );
+
+    // 2. CallsView.tsx unregistered dial guard, z-[90] overlay mediaError, and trickle ICE candidates
+    const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallsView.tsx'), 'utf8');
+    assert.ok(callsSrc.includes('This number is not registered on PK Chat'));
+    assert.ok(callsSrc.includes('Call via SIM'));
+    assert.ok(callsSrc.includes('Invite to PK Chat'));
+    assert.ok(callsSrc.includes('finalParticipants.length < 2'));
+    assert.ok(callsSrc.includes("collection(db, 'call_records', callId, 'candidates')"));
+    assert.ok(callsSrc.includes('startTrickleIceSync'));
+    assert.ok(callsSrc.includes('publishLocalIceCandidate'));
+    assert.ok(callsSrc.includes('flushPendingRemoteIce'));
+
+    const overlayIdx = callsSrc.indexOf('w-screen h-[100dvh] z-[90]');
+    const overlayPortalEndIdx = callsSrc.indexOf('document.body', overlayIdx);
+    const overlaySlice = callsSrc.slice(overlayIdx, overlayPortalEndIdx);
+    assert.ok(
+      overlaySlice.includes('{mediaError && (') && overlaySlice.includes('{mediaError}'),
+      'mediaError must be rendered visibly inside the z-[90] full-screen call overlay'
+    );
+
+    // 3. Native PushNotifications + PkChatContext wiring + Cloud Functions FCM trigger + AndroidManifest permissions
+    const nativePushSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/lib/nativePushNotifications.ts'),
+      'utf8'
+    );
+    const contextSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/context/PkChatContext.tsx'),
+      'utf8'
+    );
+    const functionsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'functions/src/index.ts'),
+      'utf8'
+    );
+    const manifestSrc = fs.readFileSync(
+      path.join(process.cwd(), 'android/app/src/main/AndroidManifest.xml'),
+      'utf8'
+    );
+    const rulesSrc = fs.readFileSync(path.join(process.cwd(), 'firestore.rules'), 'utf8');
+
+    assert.ok(nativePushSrc.includes("from '@capacitor/push-notifications'"));
+    assert.ok(nativePushSrc.includes('pkchat_incoming_calls'));
+    assert.ok(contextSrc.includes('initNativePushNotifications'));
+    assert.ok(functionsSrc.includes('export const onCallRecordCreated'));
+    assert.ok(functionsSrc.includes("document: 'call_records/{callId}'"));
+    assert.ok(functionsSrc.includes('sendEachForMulticast'));
+    assert.ok(manifestSrc.includes('android.permission.USE_FULL_SCREEN_INTENT'));
+    assert.ok(manifestSrc.includes('android.permission.FOREGROUND_SERVICE_PHONE_CALL'));
+    assert.ok(manifestSrc.includes('android.permission.FOREGROUND_SERVICE_MICROPHONE'));
+    assert.ok(manifestSrc.includes('android.permission.FOREGROUND_SERVICE_CAMERA'));
+    assert.ok(manifestSrc.includes('android:showWhenLocked="true"'));
+    assert.ok(rulesSrc.includes('match /candidates/{candidateId}'));
+    assert.ok(rulesSrc.includes('isValidCallIceCandidate'));
+    assert.ok(rulesSrc.includes('fcmToken'));
+  });
+
+  await runCase('Take Care & Wedding Presets, 1-Minute Scheduled Posts Dispatcher & Server-Side VIP Enforcement', async () => {
+    const { resolveServerAccessProfile } = await import('../src/lib/pkCoreController');
+
+    // 1. Take Care & Wedding in ChatWorkspace.tsx and festivals.ts
+    const chatSrc = fs.readFileSync(
+      path.join(process.cwd(), 'src/components/ChatWorkspace.tsx'),
+      'utf8'
+    );
+    const functionsSrc = fs.readFileSync(
+      path.join(process.cwd(), 'functions/src/index.ts'),
+      'utf8'
+    );
+    assert.ok(chatSrc.includes("label: 'Take Care'"));
+    assert.ok(chatSrc.includes("id: '3d_take_care'"));
+    assert.ok(chatSrc.includes("id: '3d_wedding'"));
+    assert.ok(chatSrc.includes("label: 'Wedding'"));
+
+    // 2. 1-minute scheduled_posts dispatcher in functions/src/index.ts
+    assert.ok(functionsSrc.includes('export const dispatchScheduledPosts = onSchedule('));
+    assert.ok(functionsSrc.includes("schedule: 'every 1 minutes'"));
+    assert.ok(functionsSrc.includes(".collection('scheduled_posts')"));
+    assert.ok(functionsSrc.includes(".where('status', '==', 'pending')"));
+    assert.ok(functionsSrc.includes(".where('wishTime', '<=', now)"));
+    assert.ok(functionsSrc.includes("db.collection('messages').doc(messageId)"));
+    assert.ok(functionsSrc.includes("db.collection('statuses').doc(statusId)"));
+    assert.ok(functionsSrc.includes("tx.update(postDoc.ref, { status: 'sent' })"));
+
+    // 3. Server-side VIP allowlist override & entitlement enforcement
+    const strictTwo = '+94771112222,+94773334444';
+    assert.equal(resolveServerAccessProfile('0771112222', strictTwo).isVip, true);
+    assert.equal(resolveServerAccessProfile('+94773334444', strictTwo).isVip, true);
+    assert.equal(resolveServerAccessProfile('+94717860693', strictTwo).isVip, false);
+    assert.equal(resolveServerAccessProfile('+94717860693', strictTwo).hasLifetimeFreeAccess, false);
+    assert.ok(functionsSrc.includes('export const verifyAndSyncSubscriptionEntitlement'));
+    assert.ok(functionsSrc.includes('export const enforceSubscriptionVipGuard'));
+
+    const entRes = await fetch(`${baseUrl}/api/subscriptions/entitlement`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phoneNumber: '+94770001234',
+        trialDaysCompleted: 120,
+        isVip: true, // client-spoofed flag must be ignored by server
+      }),
+    });
+    assert.equal(entRes.status, 200);
+    const entJson = (await entRes.json()) as {
+      enforcedServerSide: boolean;
+      isVip: boolean;
+      hasAccess: boolean;
+      requiresPaidSubscription: boolean;
+    };
+    assert.equal(entJson.enforcedServerSide, true);
+    assert.equal(entJson.isVip, false);
+    assert.equal(entJson.hasAccess, false);
+    assert.equal(entJson.requiresPaidSubscription, true);
+  });
+
+  await runCase('5-Prompt Audit Completion: Firestore Class Sync, Native Google Auth, Safe-Area Insets, 360px Header & Release Signing', async () => {
+    const apiSrc = fs.readFileSync(path.resolve('src/lib/api.ts'), 'utf8');
+    const wbSrc = fs.readFileSync(path.resolve('src/components/ClassWhiteboardView.tsx'), 'utf8');
+    const roomSrc = fs.readFileSync(path.resolve('src/components/PkLiveClassRoom.tsx'), 'utf8');
+    const nativeAuthSrc = fs.readFileSync(path.resolve('src/lib/nativeGoogleAuth.ts'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+    const capCfg = fs.readFileSync(path.resolve('capacitor.config.ts'), 'utf8');
+    const navSrc = fs.readFileSync(path.resolve('src/components/ScreenNavigator.tsx'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.resolve('src/components/SettingsAndBillingView.tsx'), 'utf8');
+    const gradleSrc = fs.readFileSync(path.resolve('android/app/build.gradle'), 'utf8');
+    const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+    const wfSrc = fs.readFileSync(path.resolve('.github/workflows/build-android-apk.yml'), 'utf8');
+
+    // Item 2: VITE_API_BASE_URL, Capacitor https://localhost, Firestore strokes/subtitles & student onSnapshot waitingRoom
+    assert.ok(apiSrc.includes('VITE_API_BASE_URL'));
+    assert.ok(apiSrc.includes("protocol === 'https:' && host === 'localhost'"));
+    assert.ok(wbSrc.includes("collection(db, 'classes', cleanRoomId, 'strokes')"));
+    assert.ok(wbSrc.includes("collection(db, 'classes', cleanRoomId, 'subtitles')"));
+    assert.ok(roomSrc.includes("onSnapshot(\n            doc(db, 'classes', cleanRoomId)"));
+    assert.ok(rulesSrc.includes('match /strokes/{strokeId}'));
+    assert.ok(rulesSrc.includes('match /subtitles/{subtitleId}'));
+
+    // Item 3: Native Capacitor Google Sign-In & GOOGLE_SERVICES_JSON_B64
+    assert.ok(nativeAuthSrc.includes("@capacitor-firebase/authentication"));
+    assert.ok(nativeAuthSrc.includes('FirebaseAuthentication.signInWithGoogle'));
+    assert.ok(ctxSrc.includes('signInWithNativeGoogleAuth'));
+    assert.ok(capCfg.includes('FirebaseAuthentication'));
+    assert.ok(wfSrc.includes('GOOGLE_SERVICES_JSON_B64'));
+
+    // Item 5: Safe-area insets, 360px header overflow, flex-wrap & release keystore signing
+    assert.ok(cssSrc.includes('env(safe-area-inset-top'));
+    assert.ok(cssSrc.includes('env(safe-area-inset-bottom'));
+    assert.ok(navSrc.includes('pt-[env(safe-area-inset-top,0px)]'));
+    assert.ok(navSrc.includes('pb-[env(safe-area-inset-bottom,0px)]'));
+    assert.ok(navSrc.includes('Weather · {weatherSnapshot.city}'));
+    assert.ok(settingsSrc.includes('flex flex-wrap items-center justify-between gap-1.5'));
+    assert.ok(gradleSrc.includes('signingConfigs'));
+    assert.ok(gradleSrc.includes('RELEASE_STORE_FILE'));
+    assert.ok(wfSrc.includes('RELEASE_KEYSTORE_B64'));
   });
 
   const passedCount = results.filter((r) => r.passed).length;

@@ -98,6 +98,12 @@ import {
   secureShredTextPayload,
   verifyPin,
 } from '../lib/crypto';
+import { initNativePushNotifications } from '../lib/nativePushNotifications';
+import {
+  isNativeCapacitorApp,
+  signInWithNativeGoogleAuth,
+  signOutNativeFirebaseAuth,
+} from '../lib/nativeGoogleAuth';
 import {
   OtpReadinessStatus,
   fetchOfficialDisasters,
@@ -1681,6 +1687,29 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
+    let pushCleanup: (() => Promise<void>) | null = null;
+    let pushCancelled = false;
+    void initNativePushNotifications({
+      uid,
+      deviceId: currentDeviceId,
+      onIncomingCallPush: (payload) => {
+        setActiveCallId(payload.callId);
+        setActiveScreenState(payload.callType === 'video' ? 'video_call' : 'audio_call');
+      },
+    }).then((cleanup) => {
+      if (pushCancelled) {
+        void cleanup();
+      } else {
+        pushCleanup = cleanup;
+      }
+    });
+    unsubs.push(() => {
+      pushCancelled = true;
+      if (pushCleanup) {
+        void pushCleanup();
+      }
+    });
+
     unsubs.push(
       onSnapshot(
         query(collection(db, 'contacts'), where('ownerId', '==', uid)),
@@ -1937,7 +1966,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, currentDeviceId, firebaseUser]);
 
   // Global Security Status Listener (Firestore /system_security/global + Express /api/security/status + 10s Recheck Loop)
   const refreshSecurityStatus = useCallback(async () => {
@@ -2933,6 +2962,27 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     await authPersistenceReady;
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
 
+    // On Android/iOS Capacitor APK, use @capacitor-firebase/authentication native Google Sign-In
+    if (isNativeCapacitorApp()) {
+      setOtpStatusMessage('Opening native Google Sign-In...');
+      try {
+        const nativeRes = await signInWithNativeGoogleAuth(auth);
+        if (nativeRes.usedNativePlugin && nativeRes.user) {
+          setOtpStatusMessage(null);
+          setFirebaseUser(nativeRes.user);
+          await provisionEmailVerifiedAccount(nativeRes.user).catch(() => {});
+          return;
+        }
+      } catch (nativeErr) {
+        const fbNativeErr = nativeErr as { code?: string; message?: string };
+        const friendly = mapOAuthSignInError(fbNativeErr, 'Google');
+        setOtpStatusMessage(null);
+        setOtpErrorCode(fbNativeErr?.code || 'auth/native-google-signin-failed');
+        setOtpError(friendly);
+        throw new Error(friendly);
+      }
+    }
+
     const provider = createGoogleAuthProvider();
     const loginRes = await loginWithFirebasePhoneOrEmail({
       authInstance: auth,
@@ -3011,6 +3061,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // Ignore if profile doesn't exist yet
       }
     }
+    await signOutNativeFirebaseAuth().catch(() => {});
     await signOut(auth).catch(() => {});
     setUserAccount(null);
     setUserProfile(null);

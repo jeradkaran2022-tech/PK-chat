@@ -2317,9 +2317,9 @@ export function SettingsAndBillingView() {
 
             {/* Blocked Users Management */}
             <div className="p-4 rounded-2xl bg-[#dff1ff]/80 dark:bg-slate-950 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 space-y-3 text-xs">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
                 <p className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
-                  <Ban className="w-4 h-4 text-rose-600" />
+                  <Ban className="w-4 h-4 text-rose-600 shrink-0" />
                   <span>Blocked Users ({blockedIds.length})</span>
                 </p>
                 <span className="text-[11px] text-slate-500">
@@ -2328,11 +2328,11 @@ export function SettingsAndBillingView() {
               </div>
 
               {blockCandidates.length > 0 && (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <select
                     value={blockCandidateUid}
                     onChange={(e) => setBlockCandidateUid(e.target.value)}
-                    className="flex-1 px-3 py-2 rounded-xl bg-[#eef8ff]/88 dark:bg-slate-900 border border-[#7dd3fc]/75 dark:border-slate-800"
+                    className="flex-1 min-w-[200px] px-3 py-2 rounded-xl bg-[#eef8ff]/88 dark:bg-slate-900 border border-[#7dd3fc]/75 dark:border-slate-800"
                   >
                     <option value="">Select a member to block...</option>
                     {blockCandidates.map((m) => (

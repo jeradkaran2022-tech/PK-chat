@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isNativeCapacitorApp } from '../lib/nativeGoogleAuth';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -448,12 +449,15 @@ export function OnboardingFlow() {
 
   const handleGoogleSignIn = async () => {
     setLocalError(null);
-    setLocalSuccess(null);
+    setLocalSuccess(
+      isNativeCapacitorApp() ? 'Connecting to Android Google Sign-In...' : null
+    );
     setAuthBusy(true);
     try {
       await signInWithGoogle();
       setLocalSuccess('Gmail account signed in! Opening PK Chat...');
     } catch (err) {
+      setLocalSuccess(null);
       const fbErr = err as { code?: string; message?: string };
       const code = fbErr?.code ? `[${fbErr.code}] ` : '';
       const rawMsg =

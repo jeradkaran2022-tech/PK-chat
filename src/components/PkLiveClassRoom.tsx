@@ -578,6 +578,8 @@ export function PkLiveClassRoom({
   useEffect(() => {
     if (!cleanRoomId || !effectiveUid || !auth.currentUser) return;
     let cancelled = false;
+    let unsubStudentRoom: (() => void) | null = null;
+    let waitingSubmitted = false;
 
     const joinClass = async () => {
       const classRef = doc(db, 'classes', cleanRoomId);
@@ -620,39 +622,55 @@ export function PkLiveClassRoom({
           }
           setAdmitted(true);
         } else {
-          const roomSnap = await getDoc(classRef);
-          if (!roomSnap.exists()) {
-            setStatusNotice('Waiting for host to open this PK Live Class room...');
-            return;
-          }
-          if (roomSnap.data()?.status === 'ended') {
-            setRoomEnded(true);
-            return;
-          }
+          // Real-time student join via onSnapshot(doc(db, 'classes', cleanRoomId)) into waitingRoom
+          unsubStudentRoom = onSnapshot(
+            doc(db, 'classes', cleanRoomId),
+            async (roomSnap) => {
+              if (cancelled) return;
+              if (!roomSnap.exists()) {
+                setStatusNotice('Waiting for host to open this PK Live Class room...');
+                return;
+              }
+              if (roomSnap.data()?.status === 'ended') {
+                setRoomEnded(true);
+                return;
+              }
 
-          const selfPartSnap = await getDoc(
-            doc(db, 'classes', cleanRoomId, 'participants', effectiveUid)
-          );
-          if (selfPartSnap.exists()) {
-            setAdmitted(true);
-            return;
-          }
+              const selfPartSnap = await getDoc(
+                doc(db, 'classes', cleanRoomId, 'participants', effectiveUid)
+              ).catch(() => null);
+              if (cancelled) return;
+              if (selfPartSnap?.exists()) {
+                setStatusNotice(null);
+                setAdmitted(true);
+                return;
+              }
 
-          if (cancelled) return;
-          const waitPath = `classes/${cleanRoomId}/waitingRoom/${effectiveUid}`;
-          try {
-            await setDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', effectiveUid), {
-              uid: effectiveUid,
-              roomId: cleanRoomId,
-              name: effectiveName.slice(0, 100),
-              photoURL: effectivePhoto,
-              requestedAt: serverTimestamp(),
-            });
-          } catch (err) {
-            if (!isTransientFirestoreError(err)) {
-              handleFirestoreError(err, OperationType.WRITE, waitPath);
+              if (waitingSubmitted) return;
+              waitingSubmitted = true;
+              const waitPath = `classes/${cleanRoomId}/waitingRoom/${effectiveUid}`;
+              try {
+                await setDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', effectiveUid), {
+                  uid: effectiveUid,
+                  roomId: cleanRoomId,
+                  name: effectiveName.slice(0, 100),
+                  photoURL: effectivePhoto,
+                  requestedAt: serverTimestamp(),
+                });
+                setStatusNotice('In waiting room — waiting for host to admit you...');
+              } catch (err) {
+                waitingSubmitted = false;
+                if (!isTransientFirestoreError(err)) {
+                  handleFirestoreError(err, OperationType.WRITE, waitPath);
+                }
+              }
+            },
+            (err) => {
+              if (!isTransientFirestoreError(err)) {
+                setStatusNotice(err.message || 'Unable to connect to classroom.');
+              }
             }
-          }
+          );
         }
       } catch (err) {
         if (!isTransientFirestoreError(err)) {
@@ -664,6 +682,7 @@ export function PkLiveClassRoom({
     void joinClass();
     return () => {
       cancelled = true;
+      unsubStudentRoom?.();
     };
   }, [cleanRoomId, effectiveName, effectivePhoto, effectiveUid, isHost, roomTitle]);
 
