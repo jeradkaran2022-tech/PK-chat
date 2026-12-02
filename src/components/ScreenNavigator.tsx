@@ -325,15 +325,16 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <div className="absolute top-1/3 -right-24 w-96 h-96 rounded-full bg-[#38bdf8]/30 blur-3xl" />
         <div className="absolute -bottom-24 left-1/3 w-96 h-96 rounded-full bg-[#0ea5e9]/25 blur-3xl" />
       </div>
-      {/* Clean Light-Blue Frosted Glass Header (WhatsApp-Exact 56px + Safe-Area Top Inset) */}
-      <header className="sticky top-0 z-30 min-h-14 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
+      {/* Clean Top App Bar (Exact WhatsApp 56px Height + 16px Padding + Safe-Area Top Inset) */}
+      <header className="sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)]">
+        <div className="h-[56px] min-h-[56px] px-4 lg:px-6 flex items-center justify-between gap-2">
         {/* Zone 1: Brand + Live Weather Pill (hidden on 360px mobile; available in overflow Menu) */}
         <div className="flex items-center gap-2 shrink-0 min-w-0">
           <button
             onClick={() => setActiveScreen('chat_list')}
-            className="flex items-center gap-2 whitespace-nowrap text-left min-h-[44px] group"
+            className="flex items-center gap-2.5 whitespace-nowrap text-left min-h-[40px] group"
           >
-            <span className="relative flex items-center justify-center w-9 h-9 rounded-full bg-[#01123A] p-0.5 ring-2 ring-[#38bdf8]/90 shadow-[0_0_16px_rgba(56,189,248,0.65)] group-hover:scale-105 transition-transform shrink-0">
+            <span className="relative flex items-center justify-center w-8 h-8 rounded-full bg-[#01123A] p-0.5 ring-2 ring-[#38bdf8]/90 shadow-[0_0_16px_rgba(56,189,248,0.65)] group-hover:scale-105 transition-transform shrink-0">
               <img
                 src={BRAND_LOGO_URL}
                 alt="PK CHAT"
@@ -341,7 +342,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                 referrerPolicy="no-referrer"
               />
             </span>
-            <span className="text-base font-extrabold tracking-tight text-white dark:bg-gradient-to-r dark:from-white dark:to-[#38bdf8] dark:bg-clip-text dark:text-transparent">
+            <span className="text-[20px] font-bold tracking-tight leading-none text-white dark:bg-gradient-to-r dark:from-white dark:to-[#38bdf8] dark:bg-clip-text dark:text-transparent">
               PK Chat
             </span>
           </button>
@@ -361,8 +362,8 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
           </button>
         </div>
 
-        {/* Zone 3: Quick Actions (Theme, Quick Camera, Remember, Search, Install, SOS, Avatar, Menu) */}
-        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {/* Zone 3: Quick Actions (22px Icons in 40px x 40px Touch Targets) */}
+        <div className="flex items-center gap-1 shrink-0">
           {intentionalDataOff && (
             <button
               type="button"
@@ -370,7 +371,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               title="Intentional Data-Off Mode active"
               className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-900/70 border border-white/25 text-[10px] font-bold text-slate-200 whitespace-nowrap"
             >
-              <WifiOff className="w-3 h-3 text-slate-300" />
+              <WifiOff className="w-3.5 h-3.5 text-slate-300" />
               <span>Data Off</span>
             </button>
           )}
@@ -388,9 +389,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             }}
             title="Quick Camera"
             aria-label="Open Quick Camera"
-            className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded-xl hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
+            className="flex w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
           >
-            <Camera className="w-4 h-4" />
+            <Camera className="w-[22px] h-[22px]" />
           </button>
           <button
             type="button"
@@ -400,11 +401,11 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             }}
             title="PK Chat Remember Alerts"
             aria-label="Create Remember Alert"
-            className="hidden sm:flex relative min-h-[38px] min-w-[34px] items-center justify-center rounded-xl hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
+            className="hidden sm:flex relative w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
           >
-            <BellPlus className="w-4 h-4" />
+            <BellPlus className="w-[22px] h-[22px]" />
             {pendingRemindersCount > 0 && (
-              <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#0284c7] text-[9px] font-extrabold flex items-center justify-center shadow-xs">
+              <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-white text-[#0284c7] text-[9px] font-extrabold flex items-center justify-center shadow-xs">
                 {pendingRemindersCount}
               </span>
             )}
@@ -417,16 +418,16 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             }}
             title="Search Chats"
             aria-label="Search Chats"
-            className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded-xl hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
+            className="flex w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-white/15 text-[#e0f2fe] hover:text-white transition-colors"
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-[22px] h-[22px]" />
           </button>
           <button
             type="button"
             onClick={() => setStoreOpen(true)}
-            className="hidden lg:flex min-h-[34px] px-2.5 py-1 rounded-xl bg-white/18 hover:bg-white/28 border border-white/25 text-white text-xs font-semibold items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="hidden lg:flex min-h-[36px] px-2.5 py-1 rounded-xl bg-white/18 hover:bg-white/28 border border-white/25 text-white text-xs font-semibold items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4" />
             <span>{t('nav.installApp', 'Install App')}</span>
           </button>
 
@@ -440,7 +441,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             onContextMenu={(e) => e.preventDefault()}
             title="Tap: Send Live GPS to 3 Emergency Contacts · Hold 1s: Trigger Urgent SOS Siren"
             aria-label="Emergency SOS (Tap for GPS, Hold 1 second for Urgent Siren)"
-            className="relative overflow-hidden min-h-[34px] px-2.5 py-1 rounded-full bg-[#FF3333] hover:bg-[#dc2626] border border-white/85 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-all shadow-[0_0_12px_rgba(255,51,51,0.5)] inline-flex items-center gap-1 select-none touch-none"
+            className="relative overflow-hidden min-h-[36px] px-2.5 py-1 rounded-full bg-[#FF3333] hover:bg-[#dc2626] border border-white/85 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-all shadow-[0_0_12px_rgba(255,51,51,0.5)] inline-flex items-center gap-1 select-none touch-none"
           >
             {sosHoldProgress > 0 && (
               <span
@@ -473,9 +474,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               title="Settings, PK Live Class, Language & More"
               aria-label="Open Quick Menu"
               aria-expanded={quickMenuOpen}
-              className="flex min-h-[36px] min-w-[30px] items-center justify-center rounded-xl hover:bg-white/15 text-sky-100 hover:text-white transition-colors"
+              className="flex w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-white/15 text-sky-100 hover:text-white transition-colors"
             >
-              <MoreVertical className="w-4 h-4" />
+              <MoreVertical className="w-[22px] h-[22px]" />
             </button>
             {quickMenuOpen && (
               <div
@@ -648,6 +649,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               </div>
             )}
           </div>
+        </div>
         </div>
       </header>
 
@@ -866,11 +868,12 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Exact WhatsApp 5-Tab Proportions + Safe-Area Bottom Inset) */}
+      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height + 24px Icons in 64x32 Active Pills + 12px Labels + Safe-Area Bottom) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 min-h-[62px] pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/88 dark:bg-[#0b141a]/94 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 grid grid-cols-5 items-center px-1 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
       >
+        <div className="h-[64px] min-h-[64px] grid grid-cols-5 items-center px-1">
         {[
           {
             key: 'chats',
@@ -955,7 +958,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               key={tab.key}
               type="button"
               onClick={tab.onSelect}
-              className={`relative min-h-[50px] flex flex-col items-center justify-center text-[11px] font-medium transition-colors ${
+              className={`relative h-[64px] flex flex-col items-center justify-center text-[12px] font-medium transition-colors ${
                 tab.isLiveClass
                   ? 'text-[#0284c7] dark:text-[#38bdf8] font-bold'
                   : tab.isActive
@@ -964,7 +967,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               }`}
             >
               <div
-                className={`px-3.5 py-1 rounded-full transition-all ${
+                className={`w-[64px] max-w-[92%] h-[32px] rounded-full flex items-center justify-center transition-all ${
                   tab.isLiveClass
                     ? tab.isActive
                       ? 'bg-gradient-to-r from-[#0284c7] to-[#00b4d8] text-white shadow-[0_2px_12px_rgba(2,132,199,0.45)]'
@@ -974,15 +977,16 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                       : ''
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className="w-[24px] h-[24px]" />
               </div>
               {tab.hasBadge && (
-                <span className="absolute top-1.5 right-4 w-2 h-2 rounded-full bg-[#0284c7] dark:bg-[#38bdf8]" />
+                <span className="absolute top-1.5 right-3.5 w-2 h-2 rounded-full bg-[#0284c7] dark:bg-[#38bdf8]" />
               )}
-              <span className="mt-0.5 truncate max-w-full px-0.5 leading-tight">{tab.label}</span>
+              <span className="mt-0.5 text-[12px] truncate max-w-full px-0.5 leading-tight">{tab.label}</span>
             </button>
           );
         })}
+        </div>
       </nav>
 
       {/* Complete Screen Directory Modal */}

@@ -212,7 +212,7 @@ export function IncomingCallOverlay() {
       return undefined;
     }
     setMutedRing(false);
-    // Play incoming call ringtone ONLY on the receiver's device until answered, declined, canceled, missed, or ended
+    // Play incoming call ringtone (pk_full_ringtone.mp3 + Web Audio fallback) ONLY on the receiver's device until answered, declined, canceled, missed, or ended
     startRingingLoop(undefined, activeCallIsGroup ? 'group_call' : 'direct_call');
 
     // Background / other-app OS notification so receiver sees incoming calls even when PK Chat is hidden
@@ -425,16 +425,20 @@ export function IncomingCallOverlay() {
       role="alertdialog"
       aria-modal="true"
       aria-label="Incoming PK Chat Call"
-      className="fixed inset-0 w-screen h-[100dvh] z-[95] bg-gradient-to-b from-[#071f3a]/96 via-[#0a2d52]/97 to-[#06182d]/98 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white"
+      className="fixed inset-0 w-screen h-[100dvh] z-[95] bg-[#0B141A]/95 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white"
+      style={{
+        backgroundImage:
+          'radial-gradient(circle at 50% 25%, rgba(0, 168, 132, 0.24), rgba(11, 20, 26, 0.96) 65%)',
+      }}
     >
       {/* Top Encryption & Call Type Header */}
       <div className="w-full max-w-md pt-4 text-center space-y-1.5">
-        <p className="text-[11px] font-semibold uppercase tracking-widest text-sky-200/90">
-          End-to-End Encrypted · {activeIncoming.isGroup ? 'Incoming Group Call' : 'Incoming PK Chat Call'}
+        <p className="text-[11px] font-medium tracking-wide text-[#8696A0]">
+          End-to-end encrypted · {activeIncoming.isGroup ? 'Group call' : 'PK Chat'}
         </p>
-        <p className="text-xs font-bold text-[#7dd3fc]">
+        <p className="text-xs font-semibold text-[#25D366]">
           {activeIncoming.callType === 'video' ? 'PK Chat Video Call' : 'PK Chat Voice Call'} ·{' '}
-          {mutedRing ? 'Muted' : ringingNow ? 'Ringing...' : 'Active'}
+          {mutedRing ? 'Muted' : ringingNow ? 'Ringing...' : 'Calling...'}
         </p>
       </div>
 
@@ -443,53 +447,56 @@ export function IncomingCallOverlay() {
         <div className="relative flex items-center justify-center">
           <span
             aria-hidden="true"
-            className="absolute w-36 h-36 rounded-full bg-sky-400/20 animate-ping"
+            className="absolute w-36 h-36 rounded-full bg-[#25D366]/20 animate-ping"
           />
-          <div className="relative w-28 h-28 rounded-full bg-gradient-to-br from-[#38bdf8] via-[#0284c7] to-[#0369a1] border-2 border-white/45 flex items-center justify-center text-3xl font-extrabold shadow-[0_12px_40px_rgba(56,189,248,0.45)]">
-            {activeIncoming.callType === 'video' ? (
-              <Video className="w-11 h-11 text-white" />
-            ) : (
-              <Phone className="w-11 h-11 text-white" />
-            )}
+          <div className="relative w-28 h-28 rounded-full bg-[#1F2C34] border-2 border-[#25D366]/60 flex items-center justify-center text-3xl font-bold text-white shadow-[0_12px_40px_rgba(0,0,0,0.55)]">
+            {activeIncoming.callerName
+              ? activeIncoming.callerName
+                  .split(/\s+/)
+                  .slice(0, 2)
+                  .map((p) => p[0]?.toUpperCase() || '')
+                  .join('') || 'PK'
+              : activeIncoming.callType === 'video' ? (
+                  <Video className="w-11 h-11 text-white" />
+                ) : (
+                  <Phone className="w-11 h-11 text-white" />
+                )}
           </div>
         </div>
 
         <div className="space-y-1">
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+          <h2 className="text-2xl sm:text-3xl font-bold text-white tracking-tight">
             {activeIncoming.callerName}
           </h2>
           {activeIncoming.callerPhone && (
-            <p className="text-sm font-mono text-sky-200">
+            <p className="text-sm font-mono text-[#AEBAC1]">
               {activeIncoming.callerPhone}
             </p>
           )}
+          <p className="text-sm text-[#8696A0]">
+            {mutedRing ? 'Ringtone muted' : 'Ringing...'}
+          </p>
         </div>
 
         <button
           type="button"
           onClick={handleToggleMuteRing}
           aria-label={mutedRing ? 'Unmute Ringtone' : 'Mute Ringtone'}
-          className="px-4 py-2 rounded-full bg-white/15 hover:bg-white/25 border border-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 backdrop-blur-md"
+          className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 backdrop-blur-md"
         >
           {mutedRing ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           <span>{mutedRing ? 'Unmute Ring' : 'Mute Ring'}</span>
         </button>
-
-        <p className="text-[11px] text-sky-100/75 max-w-xs">
-          {activeIncoming.isSimulated
-            ? 'PK Chat Sole Default Music (pk_full_ringtone.mp3) playing continuously in full until you Answer, Mute, or Decline.'
-            : 'PK Chat Default Music (pk_full_ringtone.mp3) playing continuously · Tap Answer on the right or Decline on the left.'}
-        </p>
       </div>
 
-      {/* Bottom Decline (Left) & Answer (Right) */}
+      {/* Bottom Red Decline (Left) & Animated Green Accept (Right) */}
       <div className="w-full max-w-xs pb-6 flex items-center justify-between gap-8">
         <div className="flex flex-col items-center gap-2">
           <button
             type="button"
             onClick={() => void handleDecline()}
             aria-label="Decline"
-            className="w-16 h-16 rounded-full bg-[#ea0038] hover:bg-rose-700 text-white flex items-center justify-center shadow-[0_10px_28px_rgba(234,0,56,0.45)] active:scale-95 transition-all"
+            className="w-16 h-16 rounded-full bg-[#EA0038] hover:bg-rose-700 text-white flex items-center justify-center shadow-[0_10px_28px_rgba(234,0,56,0.5)] active:scale-95 transition-all"
           >
             <PhoneOff className="w-7 h-7" />
           </button>
@@ -500,8 +507,8 @@ export function IncomingCallOverlay() {
           <button
             type="button"
             onClick={() => void handleAnswer()}
-            aria-label="Answer"
-            className="w-16 h-16 rounded-full bg-gradient-to-br from-[#38bdf8] to-[#0284c7] hover:brightness-110 text-white flex items-center justify-center shadow-[0_10px_30px_rgba(56,189,248,0.55)] ring-4 ring-sky-400/25 active:scale-95 transition-all animate-pulse"
+            aria-label="Accept"
+            className="w-16 h-16 rounded-full bg-[#25D366] hover:bg-[#1EBE5D] text-white flex items-center justify-center shadow-[0_10px_30px_rgba(37,211,102,0.55)] ring-4 ring-[#25D366]/30 active:scale-95 transition-all animate-pulse"
           >
             {activeIncoming.callType === 'video' ? (
               <Video className="w-7 h-7" />
@@ -509,7 +516,7 @@ export function IncomingCallOverlay() {
               <Phone className="w-7 h-7" />
             )}
           </button>
-          <span className="text-xs font-semibold text-white/90">Answer</span>
+          <span className="text-xs font-semibold text-white/90">Accept</span>
         </div>
       </div>
     </div>

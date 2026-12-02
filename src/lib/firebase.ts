@@ -5,6 +5,7 @@ import {
   getAuth,
   setPersistence,
 } from 'firebase/auth';
+import { Database, getDatabase } from 'firebase/database';
 import {
   Firestore,
   doc,
@@ -14,7 +15,16 @@ import {
   memoryLocalCache,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../../firebase-applet-config.json';
+import rawFirebaseConfig from '../../firebase-applet-config.json';
+
+export const FIREBASE_RTDB_URL =
+  ((import.meta.env?.VITE_FIREBASE_DATABASE_URL as string | undefined) || '').trim() ||
+  'https://pkchat-41ef3-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+const firebaseConfig = {
+  ...rawFirebaseConfig,
+  databaseURL: FIREBASE_RTDB_URL,
+};
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const firebaseProjectId = firebaseConfig.projectId;
@@ -35,6 +45,7 @@ function createResilientFirestore(): Firestore {
 }
 
 export const db = createResilientFirestore();
+export const rtdb: Database = getDatabase(app, FIREBASE_RTDB_URL);
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 

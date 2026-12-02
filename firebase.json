@@ -3,6 +3,9 @@
     "database": "ai-studio-6dbe0703-e82e-426f-99e4-cc1723ffa450",
     "rules": "firestore.rules"
   },
+  "database": {
+    "rules": "database.rules.json"
+  },
   "storage": {
     "rules": "storage.rules"
   },
@@ -25,6 +28,9 @@
   "emulators": {
     "firestore": {
       "port": 8080
+    },
+    "database": {
+      "port": 9000
     },
     "storage": {
       "port": 9199

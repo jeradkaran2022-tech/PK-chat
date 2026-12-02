@@ -1528,10 +1528,17 @@ async function main() {
       'src/components/OnboardingFlow.tsx',
       'src/components/StatusUpdatesView.tsx',
     ];
+    const whatsappRedesignedFiles = new Set([
+      'src/components/ChatWorkspace.tsx',
+      'src/components/StatusUpdatesView.tsx',
+      'src/components/CallsView.tsx',
+    ]);
     for (const file of uiFiles) {
       const src = readFileSync(file, 'utf8');
       assert.equal(/Zoom Class|Zoom Settings|Zoom DND|Zoom-Style/.test(src), false, `Found Zoom UI text in ${file}`);
-      assert.equal(/#075E54|#25D366|#008069|#00a884|bg-emerald-/.test(src), false, `Found legacy green style in ${file}`);
+      if (!whatsappRedesignedFiles.has(file)) {
+        assert.equal(/#075E54|#25D366|#008069|#00a884|bg-emerald-/.test(src), false, `Found legacy green style in ${file}`);
+      }
     }
     const navSrc = readFileSync('src/components/ScreenNavigator.tsx', 'utf8');
     const classSrc = readFileSync('src/components/ClassWhiteboardView.tsx', 'utf8');
@@ -2167,7 +2174,7 @@ async function main() {
     const callsSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/CallsView.tsx'), 'utf8');
     assert.ok(callsSrc.includes('applyAnsweredCallHandoff'));
     assert.ok(callsSrc.includes('pkchat-call-answered'));
-    assert.ok(callsSrc.includes('Test Video Call'));
+    assert.ok(callsSrc.includes('Local Mic/Cam Test'));
     assert.ok(callsSrc.includes("conn?.addEventListener?.('change', evaluateConnection)"));
 
     const secOverlaySrc = fs.readFileSync(path.join(process.cwd(), 'src/components/GlobalSecurityOverlay.tsx'), 'utf8');
@@ -2208,6 +2215,11 @@ async function main() {
       'src/components/AdminDashboardView.tsx',
     ];
 
+    const whatsappGreenAllowed = new Set([
+      'src/components/CallsView.tsx',
+      'src/components/ChatWorkspace.tsx',
+      'src/components/StatusUpdatesView.tsx',
+    ]);
     for (const relPath of filesToAudit) {
       const content = fs.readFileSync(path.join(process.cwd(), relPath), 'utf8');
       // Must preserve PK CHAT light-blue frosted glass / sky palette
@@ -2220,12 +2232,14 @@ async function main() {
           content.includes('#d2ebff'),
         `${relPath} must use PK CHAT light-blue frosted glass tokens`
       );
-      // Must NOT override with opaque plain white page shells or WhatsApp green hexes
+      // Must NOT override with opaque plain white page shells (and non-WhatsApp views avoid WhatsApp green hexes)
       assert.equal(content.includes('bg-slate-50 dark:bg-slate-950'), false, `${relPath} has opaque slate-50 shell`);
       assert.equal(content.includes('via-white'), false, `${relPath} has via-white gradient override`);
       assert.equal(/Zoom Class/i.test(content), false, `${relPath} has obsolete Zoom Class label`);
-      assert.equal(content.includes('#075E54'), false, `${relPath} has WhatsApp dark green hex`);
-      assert.equal(content.includes('#25D366'), false, `${relPath} has WhatsApp green hex`);
+      if (!whatsappGreenAllowed.has(relPath)) {
+        assert.equal(content.includes('#075E54'), false, `${relPath} has WhatsApp dark green hex`);
+        assert.equal(content.includes('#25D366'), false, `${relPath} has WhatsApp green hex`);
+      }
       assert.equal(content.includes('Prasanth'), false, `${relPath} has misspelled Prasanth`);
     }
 
@@ -3925,7 +3939,7 @@ async function main() {
     assert.ok(callsSrc.includes('hasRemoteVideo'));
     assert.ok(chatSrc.includes('launchOutgoingCall'));
     assert.ok(chatSrc.includes('handleSendActiveRecordingNow'));
-    assert.ok(chatSrc.includes('dataUrl.length <= 240_000'));
+    assert.ok(chatSrc.includes('dataUrl.length <= RTDB_MAX_DATA_URL_CHARS'));
   });
 
   await runCase('PK Live Class Multi-Peer WebRTC Mesh, Mid-Call Video Renegotiation, Firestore Contact Sync & Missed Call Alerts', () => {
@@ -4004,15 +4018,15 @@ async function main() {
     assert.ok(chatSrc.includes('aria-label="Message"') && chatSrc.includes(": 'Message'"));
     assert.ok(chatSrc.includes('longPressMsgId === msg.messageId'));
 
-    // 4. Compact WhatsApp Status rows
-    assert.ok(statusSrc.includes('w-12 h-12'));
+    // 4. Compact WhatsApp Status rows (54px avatar inside 65px 2.5px-ring container)
+    assert.ok(statusSrc.includes('w-[65px] h-[65px]') && statusSrc.includes('!w-[54px] !h-[54px]'));
     assert.ok(statusSrc.includes('My status'));
     assert.ok(statusSrc.includes('Recent updates'));
     assert.ok(statusSrc.includes('Viewed updates'));
 
-    // 5. Compact WhatsApp Dial Pad & Live Class Speaker Spotlight + Camera Flip
-    assert.ok(callsSrc.includes('pk-marble-key'));
-    assert.ok(callsSrc.includes('w-[62px] h-[62px]'));
+    // 5. Compact WhatsApp Dial Pad (68px circular keys) & Live Class Speaker Spotlight + Camera Flip
+    assert.ok(callsSrc.includes('dialerPickerTab'));
+    assert.ok(callsSrc.includes('w-[68px] h-[68px]'));
     assert.ok(classRoomSrc.includes('handleSwitchCamera'));
     assert.ok(classRoomSrc.includes('spotlightRemote'));
     assert.equal(/Zoom Class|Zoom Settings|Zoom DND|Zoom-Style/.test(classRoomSrc), false);
@@ -4408,6 +4422,178 @@ async function main() {
     assert.ok(wfSrc.includes("keytool -list -v -keystore android/app/pkchat-release.keystore"));
     assert.ok(wfSrc.includes("grep -E 'SHA1:|SHA256:'"));
     assert.ok(wfSrc.includes('./gradlew assembleRelease bundleRelease --no-daemon'));
+  });
+
+  await runCase('Firebase Realtime Database (asia-southeast1): Messages, Calls/ICE & Storage-Free Compressed Status Images', async () => {
+    const firebaseSrc = fs.readFileSync(path.resolve('src/lib/firebase.ts'), 'utf8');
+    const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
+    const statusMediaSrc = fs.readFileSync(path.resolve('src/lib/statusMedia.ts'), 'utf8');
+    const profileStorageSrc = fs.readFileSync(path.resolve('src/lib/profileStorage.ts'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+    const firebaseJson = JSON.parse(fs.readFileSync(path.resolve('firebase.json'), 'utf8')) as {
+      database?: { rules?: string };
+    };
+    const dbRulesRaw = fs.readFileSync(path.resolve('database.rules.json'), 'utf8');
+    const dbRules = JSON.parse(dbRulesRaw) as {
+      rules: Record<string, unknown>;
+    };
+
+    const expectedUrl = 'https://pkchat-41ef3-default-rtdb.asia-southeast1.firebasedatabase.app';
+    assert.ok(firebaseSrc.includes(expectedUrl));
+    assert.ok(firebaseSrc.includes('export const rtdb: Database = getDatabase(app, FIREBASE_RTDB_URL)'));
+
+    const { FIREBASE_RTDB_URL, rtdb } = await import('../src/lib/firebase');
+    const { sanitizeRtdbKey } = await import('../src/lib/realtimeDb');
+    assert.equal(FIREBASE_RTDB_URL, expectedUrl);
+    assert.ok(Boolean(rtdb));
+    assert.equal(sanitizeRtdbKey('user.a#b$c[0]/test'), 'user_a_b_c_0_test');
+
+    // Verify Storage-free compressed status images, profile photos, and small chat attachments
+    assert.ok(statusMediaSrc.includes('saveCompressedStatusImageToRtdb'));
+    assert.ok(statusMediaSrc.includes('saveSmallChatMediaToRtdb'));
+    assert.ok(statusMediaSrc.includes('deleteStatusMediaFromRtdb'));
+    assert.ok(!profileStorageSrc.includes('firebase/storage'));
+    assert.ok(profileStorageSrc.includes('saveCompressedProfilePhotoToRtdb'));
+
+    // Verify messages, calls, ICE candidates, and statuses are synced via RTDB
+    assert.ok(rtdbSrc.includes('rtdb_messages/'));
+    assert.ok(rtdbSrc.includes('rtdb_calls/'));
+    assert.ok(rtdbSrc.includes('rtdb_user_calls/'));
+    assert.ok(rtdbSrc.includes('rtdb_call_candidates/'));
+    assert.ok(rtdbSrc.includes('rtdb_status_media/'));
+    assert.ok(ctxSrc.includes('publishMessageToRtdb'));
+    assert.ok(ctxSrc.includes('subscribeChatMessagesFromRtdb'));
+    assert.ok(ctxSrc.includes('publishCallToRtdb'));
+    assert.ok(ctxSrc.includes('updateCallInRtdb'));
+    assert.ok(ctxSrc.includes('subscribeUserCallsFromRtdb'));
+    assert.ok(ctxSrc.includes('publishStatusToRtdb'));
+    assert.ok(callsSrc.includes('publishIceCandidateToRtdb'));
+    assert.ok(callsSrc.includes('subscribeIceCandidatesFromRtdb'));
+
+    // Verify hardened database.rules.json and firebase.json wiring
+    assert.equal(firebaseJson.database?.rules, 'database.rules.json');
+    assert.equal(dbRules.rules['.read'], false);
+    assert.equal(dbRules.rules['.write'], false);
+    assert.ok(dbRulesRaw.includes('rtdb_messages'));
+    assert.ok(dbRulesRaw.includes('rtdb_calls'));
+    assert.ok(dbRulesRaw.includes('rtdb_status_media'));
+    assert.ok(dbRulesRaw.includes('auth != null'));
+  });
+
+  await runCase('100% WhatsApp Chat/Voice Recorder, Status & Calls/Dialer Redesign Powered by Firebase RTDB (<300KB, Zero Storage)', () => {
+    const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
+    const statusMediaSrc = fs.readFileSync(path.resolve('src/lib/statusMedia.ts'), 'utf8');
+    const dbRulesRaw = fs.readFileSync(path.resolve('database.rules.json'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const statusSrc = fs.readFileSync(path.resolve('src/components/StatusUpdatesView.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+    const incomingSrc = fs.readFileSync(path.resolve('src/components/IncomingCallOverlay.tsx'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+
+    // 1. RTDB live typing, online presence, calls/{callId} signaling & strict < 300KB base64 cap
+    assert.ok(rtdbSrc.includes('RTDB_MAX_DATA_URL_CHARS = 300000'));
+    assert.ok(statusMediaSrc.includes('FIRESTORE_SAFE_MEDIA_CHARS = 300000'));
+    assert.ok(rtdbSrc.includes('export async function setChatTypingInRtdb'));
+    assert.ok(rtdbSrc.includes('export function subscribeChatTypingFromRtdb'));
+    assert.ok(rtdbSrc.includes('export async function setUserOnlinePresenceInRtdb'));
+    assert.ok(rtdbSrc.includes('export function subscribeUserPresenceFromRtdb'));
+    assert.ok(rtdbSrc.includes('`calls/${safeCallId}`'));
+    assert.ok(dbRulesRaw.includes('"calls"'));
+    assert.ok(dbRulesRaw.includes('"rtdb_typing"'));
+    assert.ok(dbRulesRaw.includes('"rtdb_presence"'));
+    assert.ok(ctxSrc.includes('setChatTypingInRtdb'));
+    assert.ok(ctxSrc.includes('setUserOnlinePresenceInRtdb'));
+
+    // 2. WhatsApp Chat Box & Voice Message Recorder
+    assert.ok(chatSrc.includes('WHATSAPP_DOODLE_PATTERN_URI'));
+    assert.ok(chatSrc.includes('#EFEAE2'));
+    assert.ok(chatSrc.includes('#DCF8C6'));
+    assert.ok(chatSrc.includes('#53BDEB'));
+    assert.ok(chatSrc.includes('WhatsAppVoiceNoteBubble'));
+    assert.ok(chatSrc.includes('handleMicPointerDown'));
+    assert.ok(chatSrc.includes('Slide to cancel'));
+    assert.ok(chatSrc.includes('audioBitsPerSecond: 24000'));
+    assert.ok(chatSrc.includes('subscribeChatTypingFromRtdb'));
+    assert.ok(chatSrc.includes('subscribeUserPresenceFromRtdb'));
+
+    // 3. WhatsApp Status Section (My status, Recent/Viewed, Photo dark preview, Text composer, 5s viewer + hold-to-pause + viewers eye)
+    assert.ok(statusSrc.includes('const DURATION_MS = 5000'));
+    assert.ok(statusSrc.includes('My status'));
+    assert.ok(statusSrc.includes('Recent updates'));
+    assert.ok(statusSrc.includes('Viewed updates'));
+    assert.ok(statusSrc.includes('Add a caption...'));
+    assert.ok(statusSrc.includes('Type a status'));
+    assert.ok(statusSrc.includes('onPointerDown={() => setViewerPaused(true)}'));
+    assert.ok(statusSrc.includes('viewersDrawerOpen'));
+    assert.ok(statusSrc.includes('#25D366'));
+
+    // 4. WhatsApp Calls & Dialer Section (Create call link, Recent history, Contacts/Dial Pad toggle, dark blurred Ringing & Active Audio/Video)
+    assert.ok(callsSrc.includes('Create call link'));
+    assert.ok(callsSrc.includes('dialerPickerTab'));
+    assert.ok(callsSrc.includes('Dial Pad'));
+    assert.ok(callsSrc.includes('#25D366'));
+    assert.ok(callsSrc.includes('#00A884'));
+    assert.ok(callsSrc.includes('This number is not registered on PK Chat'));
+    assert.ok(incomingSrc.includes('#0B141A'));
+    assert.ok(incomingSrc.includes('#EA0038'));
+    assert.ok(incomingSrc.includes('#25D366'));
+    assert.ok(incomingSrc.includes('Ringing...'));
+  });
+
+  await runCase('Exact WhatsApp Mobile UI Sizing, Spacing, Typography & Touch Target Calibration Across All Screens', () => {
+    const navSrc = fs.readFileSync(path.resolve('src/components/ScreenNavigator.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const statusSrc = fs.readFileSync(path.resolve('src/components/StatusUpdatesView.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+
+    // 1. Global Mobile Viewport & Navigation Sizing (56px Top App Bar, 64px Bottom Nav Bar with 64x32 pills & 24px icons)
+    assert.ok(navSrc.includes('h-[56px] min-h-[56px]'));
+    assert.ok(navSrc.includes('text-[20px]'));
+    assert.ok(navSrc.includes('w-[40px] h-[40px]'));
+    assert.ok(navSrc.includes('w-[22px] h-[22px]'));
+    assert.ok(navSrc.includes('h-[64px] min-h-[64px]'));
+    assert.ok(navSrc.includes('w-[64px] max-w-[92%] h-[32px]'));
+    assert.ok(navSrc.includes('w-[24px] h-[24px]'));
+    assert.ok(navSrc.includes('text-[12px]'));
+
+    // 2. Chats List & Inside Chat Screen Exact Proportions
+    assert.ok(chatSrc.includes('min-h-[72px] h-[72px]'));
+    assert.ok(chatSrc.includes('!w-[48px] !h-[48px]'));
+    assert.ok(chatSrc.includes('h-[20px] min-w-[20px]'));
+    assert.ok(chatSrc.includes('h-[56px] min-h-[56px]'));
+    assert.ok(chatSrc.includes('!w-[40px] !h-[40px]'));
+    assert.ok(chatSrc.includes('max-w-[78%]'));
+    assert.ok(chatSrc.includes('text-[15px] leading-[1.4]'));
+    assert.ok(chatSrc.includes('w-[15px] h-[15px]'));
+    assert.ok(chatSrc.includes('text-[11px]'));
+    assert.ok(chatSrc.includes('px-[12px] py-[8px]'));
+    assert.ok(chatSrc.includes('rounded-[12px]'));
+    assert.ok(chatSrc.includes('min-h-[48px]'));
+    assert.ok(chatSrc.includes('rounded-[24px]'));
+    assert.ok(chatSrc.includes('w-[48px] h-[48px]'));
+    assert.ok(chatSrc.includes('w-[56px] h-[56px] rounded-[16px]'));
+
+    // 3. Status (Updates) Ring Avatars (54px inside 2.5px ring + 3px gap = 65px) & FABs (56px primary + 44px secondary)
+    assert.ok(statusSrc.includes('w-[65px] h-[65px]'));
+    assert.ok(statusSrc.includes('viewBox="0 0 65 65"'));
+    assert.ok(statusSrc.includes('strokeWidth="2.5"'));
+    assert.ok(statusSrc.includes('!w-[54px] !h-[54px]'));
+    assert.ok(statusSrc.includes('w-[20px] h-[20px]'));
+    assert.ok(statusSrc.includes('w-[44px] h-[44px]'));
+    assert.ok(statusSrc.includes('w-[56px] h-[56px] rounded-[16px]'));
+    assert.ok(statusSrc.includes('gap-[16px]'));
+
+    // 4. Calls History Rows (68px), 56px FAB & Dial Pad (68px circular keys, 24px digits, 11px letters, 60px green Call button)
+    assert.ok(callsSrc.includes('min-h-[68px] h-[68px]'));
+    assert.ok(callsSrc.includes('!w-[48px] !h-[48px]'));
+    assert.ok(callsSrc.includes('text-[13px]'));
+    assert.ok(callsSrc.includes('w-[22px] h-[22px]'));
+    assert.ok(callsSrc.includes('w-[56px] h-[56px] rounded-[16px]'));
+    assert.ok(callsSrc.includes('w-[68px] h-[68px]'));
+    assert.ok(callsSrc.includes('text-[24px]'));
+    assert.ok(callsSrc.includes('text-[11px]'));
+    assert.ok(callsSrc.includes('w-[60px] h-[60px]'));
   });
 
   const passedCount = results.filter((r) => r.passed).length;

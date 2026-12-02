@@ -186,6 +186,17 @@ import {
   toEpochMs,
   uploadStatusMedia,
 } from '../lib/statusMedia';
+import {
+  deleteStatusFromRtdb,
+  publishCallToRtdb,
+  publishMessageToRtdb,
+  publishStatusToRtdb,
+  setChatTypingInRtdb,
+  setUserOnlinePresenceInRtdb,
+  subscribeChatMessagesFromRtdb,
+  subscribeUserCallsFromRtdb,
+  updateCallInRtdb,
+} from '../lib/realtimeDb';
 import { reverseGeocodeConsentedCoords } from '../lib/emergencyService';
 import {
   autoDeleteCountryEmergencyData,
@@ -1804,11 +1815,53 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         query(collection(db, 'call_records'), where('participantIds', 'array-contains', uid), limit(30)),
         (snap) => {
           const docs = snap.docs.map((d) => d.data() as CallRecord);
-          docs.sort((a, b) => toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt));
-          setCallRecords(docs);
+          setCallRecords((prev) => {
+            const byId = new Map<string, CallRecord>();
+            prev.forEach((c) => {
+              if (c.callId) byId.set(c.callId, c);
+            });
+            docs.forEach((c) => {
+              if (!c.callId) return;
+              const existing = byId.get(c.callId);
+              if (
+                !existing ||
+                toEpochMs(c.updatedAt || c.createdAt) >= toEpochMs(existing.updatedAt || existing.createdAt)
+              ) {
+                byId.set(c.callId, c);
+              }
+            });
+            const merged = Array.from(byId.values());
+            merged.sort((a, b) => toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt));
+            return merged.slice(0, 40);
+          });
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'call_records')
       )
+    );
+
+    unsubs.push(
+      subscribeUserCallsFromRtdb(uid, (rtdbCalls) => {
+        if (rtdbCalls.length === 0) return;
+        setCallRecords((prev) => {
+          const byId = new Map<string, CallRecord>();
+          prev.forEach((c) => {
+            if (c.callId) byId.set(c.callId, c);
+          });
+          rtdbCalls.forEach((c) => {
+            if (!c.callId) return;
+            const existing = byId.get(c.callId);
+            if (
+              !existing ||
+              toEpochMs(c.updatedAt || c.createdAt) > toEpochMs(existing.updatedAt || existing.createdAt)
+            ) {
+              byId.set(c.callId, { ...existing, ...c });
+            }
+          });
+          const merged = Array.from(byId.values());
+          merged.sort((a, b) => toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt));
+          return merged.slice(0, 40);
+        });
+      })
     );
 
     unsubs.push(
@@ -1967,6 +2020,27 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       unsubs.forEach((u) => u());
     };
   }, [authReady, currentDeviceId, firebaseUser]);
+
+  // Real-time Firebase Realtime Database message sync for the active chat thread
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !activeChatId) return;
+    const unsub = subscribeChatMessagesFromRtdb(activeChatId, (rtdbMsgs) => {
+      if (rtdbMsgs.length === 0) return;
+      setMessages((prev) => {
+        const byId = new Map<string, ChatMessage>();
+        prev.forEach((m) => byId.set(m.messageId, m));
+        let changed = false;
+        rtdbMsgs.forEach((m) => {
+          if (!byId.has(m.messageId)) {
+            byId.set(m.messageId, m);
+            changed = true;
+          }
+        });
+        return changed ? Array.from(byId.values()) : prev;
+      });
+    });
+    return () => unsub();
+  }, [activeChatId, authReady, firebaseUser]);
 
   // Global Security Status Listener (Firestore /system_security/global + Express /api/security/status + 10s Recheck Loop)
   const refreshSecurityStatus = useCallback(async () => {
@@ -4346,15 +4420,44 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      const rtdbMsgPromise = publishMessageToRtdb({
+        messageId,
+        chatId: params.chatId,
+        chatType: params.chatType,
+        participantIds: params.participantIds,
+        senderId,
+        senderName,
+        senderLanguage,
+        messageType: params.messageType || 'text',
+        originalText: params.text.slice(0, 10000),
+        e2eeEnabled: useE2ee,
+        encryptedPayload,
+        mediaName: params.mediaName?.slice(0, 255),
+        mediaMimeType: params.mediaMimeType?.slice(0, 100),
+        mediaPreviewData:
+          params.mediaPreviewData && params.mediaPreviewData.length <= 340000
+            ? params.mediaPreviewData
+            : undefined,
+        replyToId: params.replyToId,
+        replyToText: params.replyToText?.slice(0, 300),
+        forwardedFrom: params.forwardedFrom?.slice(0, 100),
+        burnAfterSeconds,
+        expiresAtMs,
+      });
+
       try {
         await setDoc(doc(db, 'messages', messageId), msgDoc);
       } catch (err) {
-        if (isTransientFirestoreError(err)) {
-          queueForOfflineRetry();
-          return;
+        const syncedViaRtdb = await rtdbMsgPromise;
+        if (!syncedViaRtdb) {
+          if (isTransientFirestoreError(err)) {
+            queueForOfflineRetry();
+            return;
+          }
+          handleFirestoreError(err, OperationType.CREATE, `messages/${messageId}`);
         }
-        handleFirestoreError(err, OperationType.CREATE, `messages/${messageId}`);
       }
+      void rtdbMsgPromise;
 
       // Update parent chat summary
       try {
@@ -4579,6 +4682,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   const setTypingStatus = useCallback(async (chatId: string, isTyping: boolean) => {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
+    void setChatTypingInRtdb(chatId, uid, isTyping);
     try {
       await updateDoc(doc(db, 'chats', chatId), {
         typingUserId: isTyping ? uid : '',
@@ -4641,11 +4745,31 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         updatedAt: serverTimestamp(),
       };
       if (params.offerSdp) record.offerSdp = params.offerSdp.slice(0, 32000);
+      const callParticipants = Array.from(new Set([uid, ...params.participantIds.filter(Boolean)])).slice(0, 20);
+      const rtdbCallPromise = publishCallToRtdb({
+        callId,
+        callerId: uid,
+        callerName: safeOwnName,
+        callerPhone: ownPhone || undefined,
+        targetName: safeTargetName,
+        targetPhone: safeTargetPhone,
+        participantIds: callParticipants,
+        callType: params.callType,
+        status: 'ringing',
+        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
+        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
+        durationSeconds: 0,
+        offerSdp: params.offerSdp?.slice(0, 32000),
+      });
       try {
         await setDoc(doc(db, 'call_records', callId), record);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `call_records/${callId}`);
+        const rtdbOk = await rtdbCallPromise;
+        if (!rtdbOk) {
+          handleFirestoreError(err, OperationType.CREATE, `call_records/${callId}`);
+        }
       }
+      void rtdbCallPromise;
       setActiveCallId(callId);
       setActiveScreenState(params.callType === 'audio' ? 'audio_call' : 'video_call');
       return {
@@ -4683,13 +4807,33 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0) {
         payload.offerSdp = renegotiation.offerSdp.slice(0, 32000);
       }
+      const existingCall = callRecords.find((c) => c.callId === callId);
+      const participantIds = existingCall?.participantIds?.length
+        ? existingCall.participantIds
+        : [auth.currentUser.uid];
+      const rtdbUpdatePromise = updateCallInRtdb({
+        callId,
+        participantIds,
+        status,
+        durationSeconds: safeDuration,
+        answerSdp: typeof answerSdp === 'string' && answerSdp.trim().length > 0 ? answerSdp : undefined,
+        offerSdp:
+          typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0
+            ? renegotiation.offerSdp
+            : undefined,
+        callType: renegotiation?.callType,
+      });
       try {
         await updateDoc(doc(db, 'call_records', callId), payload);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `call_records/${callId}`);
+        const rtdbOk = await rtdbUpdatePromise;
+        if (!rtdbOk) {
+          handleFirestoreError(err, OperationType.UPDATE, `call_records/${callId}`);
+        }
       }
+      void rtdbUpdatePromise;
     },
-    []
+    [callRecords]
   );
 
   const uploadCustomWallpaper = useCallback(async (title: string, dataUrl: string) => {
@@ -5090,6 +5234,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     const uid = auth.currentUser?.uid;
     if (!uid) return;
     setUserProfile((prev) => (prev ? { ...prev, onlineStatus: next ? 'offline' : 'online' } : prev));
+    void setUserOnlinePresenceInRtdb(uid, !next);
     try {
       await updateDoc(doc(db, 'user_profiles', uid), {
         onlineStatus: next ? 'offline' : 'online',
@@ -5100,6 +5245,21 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       // Ignore if offline or profile doc pending
     }
   }, []);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    void setUserOnlinePresenceInRtdb(uid, !intentionalDataOff);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void setUserOnlinePresenceInRtdb(uid, !intentionalDataOff);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [firebaseUser?.uid, intentionalDataOff]);
 
   // Listen for cross-tab / local emergency SOS urgent siren alerts (bypasses both DND modes)
   useEffect(() => {
@@ -5951,14 +6111,19 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         expiresAt: expiresAtTs,
       };
 
+      const rtdbStatusPromise = publishStatusToRtdb(docPayload);
       try {
         await setDoc(doc(db, 'statuses', statusId), docPayload);
       } catch (err) {
-        if (storagePath) {
-          await deleteStatusMediaFromStorage(storagePath).catch(() => {});
+        const rtdbOk = await rtdbStatusPromise;
+        if (!rtdbOk) {
+          if (storagePath) {
+            await deleteStatusMediaFromStorage(storagePath).catch(() => {});
+          }
+          handleFirestoreError(err, OperationType.CREATE, `statuses/${statusId}`);
         }
-        handleFirestoreError(err, OperationType.CREATE, `statuses/${statusId}`);
       }
+      void rtdbStatusPromise;
 
       return {
         ...docPayload,
@@ -6108,6 +6273,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (status.storagePath) {
         await deleteStatusMediaFromStorage(status.storagePath);
       }
+      await deleteStatusFromRtdb(status.statusId, status.storagePath).catch(() => {});
       await deleteDoc(doc(db, 'statuses', status.statusId));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `statuses/${status.statusId}`);

@@ -1,0 +1,97 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "rtdb_messages": {
+      "$chatId": {
+        ".read": "auth != null",
+        "$messageId": {
+          ".write": "auth != null && (!data.exists() ? newData.child('senderId').val() == auth.uid : data.child('senderId').val() == auth.uid)",
+          ".validate": "newData.hasChildren(['messageId', 'chatId', 'senderId', 'originalText', 'createdAtMs']) && newData.child('originalText').isString() && newData.child('originalText').val().length <= 10000 && (!newData.child('mediaPreviewData').exists() || (newData.child('mediaPreviewData').isString() && newData.child('mediaPreviewData').val().length <= 350000))"
+        }
+      }
+    },
+    "rtdb_calls": {
+      "$callId": {
+        ".read": "auth != null && (data.child('callerId').val() == auth.uid || data.child('participantsMap').child(auth.uid).val() == true)",
+        ".write": "auth != null && (!data.exists() ? newData.child('callerId').val() == auth.uid : (data.child('callerId').val() == auth.uid || data.child('participantsMap').child(auth.uid).val() == true))",
+        ".validate": "newData.hasChildren(['callId', 'callerId', 'callType', 'status', 'updatedAtMs']) && (!newData.child('offerSdp').exists() || newData.child('offerSdp').val().length <= 32000) && (!newData.child('answerSdp').exists() || newData.child('answerSdp').val().length <= 32000)"
+      }
+    },
+    "rtdb_user_calls": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "$callId": {
+          ".write": "auth != null && (auth.uid == $uid || newData.child('callerId').val() == auth.uid || data.child('participantsMap').child(auth.uid).val() == true)",
+          ".validate": "newData.hasChildren(['callId', 'callerId', 'callType', 'status', 'updatedAtMs'])"
+        }
+      }
+    },
+    "rtdb_call_candidates": {
+      "$callId": {
+        ".read": "auth != null && root.child('rtdb_calls').child($callId).child('participantsMap').child(auth.uid).val() == true",
+        "$candidateKey": {
+          ".write": "auth != null && newData.child('senderId').val() == auth.uid && root.child('rtdb_calls').child($callId).child('participantsMap').child(auth.uid).val() == true",
+          ".validate": "newData.hasChildren(['senderId', 'candidate', 'createdAtMs']) && newData.child('candidate').isString() && newData.child('candidate').val().length <= 4096"
+        }
+      }
+    },
+    "rtdb_status_media": {
+      "$uid": {
+        ".read": "auth != null",
+        "$mediaKey": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'mimeType', 'dataUrl', 'createdAtMs']) && newData.child('uid').val() == auth.uid && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length <= 350000)"
+        }
+      }
+    },
+    "rtdb_statuses": {
+      "$statusId": {
+        ".read": "auth != null && (data.child('userId').val() == auth.uid || data.child('authorizedViewers').child(auth.uid).val() == true)",
+        ".write": "auth != null && (!data.exists() ? newData.child('userId').val() == auth.uid : data.child('userId').val() == auth.uid)",
+        ".validate": "!newData.exists() || (newData.hasChildren(['statusId', 'userId', 'mediaType', 'createdAtMs', 'expiresAtMs']) && (!newData.child('mediaUrl').exists() || (newData.child('mediaUrl').isString() && newData.child('mediaUrl').val().length <= 350000)))"
+      }
+    },
+    "rtdb_profile_media": {
+      "$uid": {
+        ".read": "auth != null",
+        "$kind": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'kind', 'dataUrl', 'updatedAtMs']) && newData.child('uid').val() == auth.uid && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length <= 350000)"
+        }
+      }
+    },
+    "calls": {
+      "$callId": {
+        ".read": "auth != null && (data.child('callerId').val() == auth.uid || data.child('participantsMap').child(auth.uid).val() == true)",
+        ".write": "auth != null && (!data.exists() ? newData.child('callerId').val() == auth.uid : (data.child('callerId').val() == auth.uid || data.child('participantsMap').child(auth.uid).val() == true))",
+        ".validate": "newData.hasChildren(['callId', 'callerId', 'callType', 'status', 'updatedAtMs']) && (!newData.child('offerSdp').exists() || newData.child('offerSdp').val().length <= 32000) && (!newData.child('answerSdp').exists() || newData.child('answerSdp').val().length <= 32000)"
+      }
+    },
+    "rtdb_typing": {
+      "$chatId": {
+        ".read": "auth != null",
+        "$uid": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.child('uid').val() == auth.uid && newData.child('typing').isBoolean())"
+        }
+      }
+    },
+    "rtdb_presence": {
+      "$uid": {
+        ".read": "auth != null",
+        ".write": "auth != null && auth.uid == $uid",
+        ".validate": "newData.hasChildren(['online', 'lastSeenMs']) && newData.child('online').isBoolean() && newData.child('lastSeenMs').isNumber()"
+      }
+    },
+    "rtdb_chat_media": {
+      "$uid": {
+        ".read": "auth != null",
+        "$mediaKey": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'mimeType', 'dataUrl', 'createdAtMs']) && newData.child('uid').val() == auth.uid && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length <= 300000)"
+        }
+      }
+    }
+  }
+}
