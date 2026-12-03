@@ -14,7 +14,7 @@ import {
 import { auth, rtdb } from './firebase';
 import { CallRecord, ChatMessage, StatusUpdate } from '../types/pkchat';
 
-export const RTDB_MAX_DATA_URL_CHARS = 300000;
+export const RTDB_MAX_DATA_URL_CHARS = 250000;
 const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -671,4 +671,360 @@ export function subscribeUserPresenceFromRtdb(
       // Non-fatal fallback
     }
   );
+}
+
+/**
+ * Shared Chat Theme synced in real time to BOTH users via Firebase Realtime Database (`rtdb_chat_themes/{chatId}`).
+ */
+export interface RtdbSharedChatTheme {
+  id: string;
+  label: string;
+  kind: 'preset' | 'photo';
+  backgroundCss: string;
+  photoDataUrl?: string;
+  setByUid: string;
+  setByName: string;
+  updatedAtMs: number;
+}
+
+export async function setSharedChatThemeInRtdb(
+  chatId: string,
+  theme: Omit<RtdbSharedChatTheme, 'updatedAtMs'>
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId) return false;
+  if (theme.photoDataUrl && theme.photoDataUrl.length > RTDB_MAX_DATA_URL_CHARS) {
+    return false;
+  }
+  const payload: Record<string, unknown> = {
+    id: theme.id.slice(0, 64),
+    label: theme.label.slice(0, 80),
+    kind: theme.kind === 'photo' ? 'photo' : 'preset',
+    backgroundCss: theme.backgroundCss.slice(0, 300),
+    setByUid: theme.setByUid,
+    setByName: theme.setByName.slice(0, 80),
+    updatedAtMs: Date.now(),
+  };
+  if (theme.photoDataUrl) {
+    payload.photoDataUrl = theme.photoDataUrl;
+  }
+  try {
+    await set(ref(rtdb, `rtdb_chat_themes/${safeChatId}`), payload);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeSharedChatThemeFromRtdb(
+  chatId: string,
+  onTheme: (theme: RtdbSharedChatTheme | null) => void
+): () => void {
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId || !auth.currentUser) return () => {};
+  return onValue(
+    ref(rtdb, `rtdb_chat_themes/${safeChatId}`),
+    (snap: DataSnapshot) => {
+      const val = snap.val() as Partial<RtdbSharedChatTheme> | null;
+      if (!val || typeof val !== 'object' || !val.id) {
+        onTheme(null);
+        return;
+      }
+      onTheme({
+        id: String(val.id),
+        label: String(val.label || 'Shared Theme'),
+        kind: val.kind === 'photo' ? 'photo' : 'preset',
+        backgroundCss: String(val.backgroundCss || ''),
+        photoDataUrl: typeof val.photoDataUrl === 'string' ? val.photoDataUrl : undefined,
+        setByUid: String(val.setByUid || ''),
+        setByName: String(val.setByName || 'Member'),
+        updatedAtMs: typeof val.updatedAtMs === 'number' ? val.updatedAtMs : Date.now(),
+      });
+    },
+    () => {
+      // Non-fatal fallback
+    }
+  );
+}
+
+/**
+ * Per-message real-time metadata: Emoji Reactions, Edited Text, Delete for Everyone, Poll Votes (`rtdb_message_meta/{chatId}/{messageId}`).
+ */
+export interface RtdbMessageMeta {
+  reactions?: Record<string, string>; // sanitizedUid -> emoji
+  editedText?: string;
+  editedAtMs?: number;
+  deletedForEveryone?: boolean;
+  pollVotes?: Record<string, number>; // sanitizedUid -> optionIndex
+}
+
+export function subscribeChatMessageMetaFromRtdb(
+  chatId: string,
+  onMetaMap: (map: Record<string, RtdbMessageMeta>) => void
+): () => void {
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId || !auth.currentUser) return () => {};
+  return onValue(
+    ref(rtdb, `rtdb_message_meta/${safeChatId}`),
+    (snap: DataSnapshot) => {
+      const val = snap.val() as Record<string, RtdbMessageMeta> | null;
+      onMetaMap(val && typeof val === 'object' ? val : {});
+    },
+    () => {
+      // Non-fatal fallback
+    }
+  );
+}
+
+export async function toggleMessageReactionInRtdb(
+  chatId: string,
+  messageId: string,
+  uid: string,
+  emoji: string | null
+): Promise<boolean> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  const safeMsgId = sanitizeRtdbKey(messageId);
+  const safeUid = sanitizeRtdbKey(uid);
+  if (!safeChatId || !safeMsgId || !safeUid) return false;
+  const reactRef = ref(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}/reactions/${safeUid}`);
+  try {
+    if (!emoji) {
+      await remove(reactRef);
+    } else {
+      await set(reactRef, emoji.slice(0, 16));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function editMessageInRtdb(
+  chatId: string,
+  messageId: string,
+  editedText: string
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  const safeMsgId = sanitizeRtdbKey(messageId);
+  if (!safeChatId || !safeMsgId || !editedText.trim()) return false;
+  try {
+    await update(ref(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}`), {
+      editedText: editedText.trim().slice(0, 4000),
+      editedAtMs: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteMessageForEveryoneInRtdb(
+  chatId: string,
+  messageId: string
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  const safeMsgId = sanitizeRtdbKey(messageId);
+  if (!safeChatId || !safeMsgId) return false;
+  try {
+    await update(ref(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}`), {
+      deletedForEveryone: true,
+      editedAtMs: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function votePollInRtdb(
+  chatId: string,
+  messageId: string,
+  uid: string,
+  optionIndex: number
+): Promise<boolean> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  const safeMsgId = sanitizeRtdbKey(messageId);
+  const safeUid = sanitizeRtdbKey(uid);
+  if (!safeChatId || !safeMsgId || !safeUid) return false;
+  try {
+    await set(
+      ref(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}/pollVotes/${safeUid}`),
+      Math.max(0, Math.floor(optionIndex))
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Per-chat shared settings: Pinned Message & Disappearing Messages Timer (`rtdb_chat_settings/{chatId}`).
+ */
+export type DisappearingTimerOption = 'off' | '24h' | '7d' | '90d';
+
+export interface RtdbChatSettings {
+  pinnedMessageId?: string;
+  pinnedMessageText?: string;
+  pinnedByName?: string;
+  disappearingTimer?: DisappearingTimerOption;
+  updatedAtMs?: number;
+}
+
+export function subscribeChatSettingsFromRtdb(
+  chatId: string,
+  onSettings: (settings: RtdbChatSettings) => void
+): () => void {
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId || !auth.currentUser) return () => {};
+  return onValue(
+    ref(rtdb, `rtdb_chat_settings/${safeChatId}`),
+    (snap: DataSnapshot) => {
+      const val = snap.val() as RtdbChatSettings | null;
+      onSettings(val && typeof val === 'object' ? val : {});
+    },
+    () => {
+      // Non-fatal fallback
+    }
+  );
+}
+
+export async function setChatPinnedMessageInRtdb(
+  chatId: string,
+  pin: { messageId: string; text: string; byName: string } | null
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId) return false;
+  try {
+    await update(ref(rtdb, `rtdb_chat_settings/${safeChatId}`), {
+      pinnedMessageId: pin ? pin.messageId : null,
+      pinnedMessageText: pin ? pin.text.slice(0, 240) : null,
+      pinnedByName: pin ? pin.byName.slice(0, 80) : null,
+      updatedAtMs: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function setChatDisappearingTimerInRtdb(
+  chatId: string,
+  timer: DisappearingTimerOption
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId) return false;
+  try {
+    await update(ref(rtdb, `rtdb_chat_settings/${safeChatId}`), {
+      disappearingTimer: timer,
+      updatedAtMs: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Full-Screen Emoji Effect & Soundmoji live broadcast to BOTH users (`rtdb_chat_effects/{chatId}`).
+ */
+export interface RtdbChatEffectEvent {
+  effectId: string;
+  effectType: 'hearts' | 'confetti' | 'sparks' | 'weather';
+  emoji: string;
+  soundmojiId?: string;
+  senderUid: string;
+  createdAtMs: number;
+}
+
+export async function triggerChatEffectInRtdb(
+  chatId: string,
+  payload: Omit<RtdbChatEffectEvent, 'effectId' | 'createdAtMs'>
+): Promise<boolean> {
+  if (!auth.currentUser) return false;
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId) return false;
+  try {
+    const effectId = `ef_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    await set(ref(rtdb, `rtdb_chat_effects/${safeChatId}`), {
+      effectId,
+      effectType: payload.effectType,
+      emoji: payload.emoji.slice(0, 16),
+      soundmojiId: payload.soundmojiId || null,
+      senderUid: payload.senderUid,
+      createdAtMs: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeChatEffectsFromRtdb(
+  chatId: string,
+  onEffect: (ev: RtdbChatEffectEvent) => void
+): () => void {
+  const safeChatId = sanitizeRtdbKey(chatId);
+  if (!safeChatId || !auth.currentUser) return () => {};
+  const mountedAt = Date.now();
+  return onValue(
+    ref(rtdb, `rtdb_chat_effects/${safeChatId}`),
+    (snap: DataSnapshot) => {
+      const val = snap.val() as Partial<RtdbChatEffectEvent> | null;
+      if (!val || !val.effectId || !val.effectType || typeof val.createdAtMs !== 'number') return;
+      if (val.createdAtMs < mountedAt - 4000) return;
+      onEffect({
+        effectId: val.effectId,
+        effectType: val.effectType,
+        emoji: String(val.emoji || '✨'),
+        soundmojiId: typeof val.soundmojiId === 'string' ? val.soundmojiId : undefined,
+        senderUid: String(val.senderUid || ''),
+        createdAtMs: val.createdAtMs,
+      });
+    },
+    () => {
+      // Non-fatal fallback
+    }
+  );
+}
+
+/**
+ * Mirrors scheduled birthday wishes & scheduled statuses into RTDB (`rtdb_scheduled_items/{uid}/{itemId}`)
+ * alongside Firestore `scheduled_posts` so offline auto-delivery works seamlessly.
+ */
+export async function saveScheduledItemToRtdb(params: {
+  uid: string;
+  itemId: string;
+  postType: 'chat_wish' | 'status';
+  chatId?: string;
+  message: string;
+  emojiKey: string;
+  scheduledAtMs: number;
+}): Promise<boolean> {
+  if (!auth.currentUser || auth.currentUser.uid !== params.uid) return false;
+  const safeUid = sanitizeRtdbKey(params.uid);
+  const safeId = sanitizeRtdbKey(params.itemId);
+  if (!safeUid || !safeId) return false;
+  try {
+    await set(ref(rtdb, `rtdb_scheduled_items/${safeUid}/${safeId}`), {
+      itemId: params.itemId,
+      uid: params.uid,
+      postType: params.postType,
+      chatId: params.chatId || '',
+      message: params.message.slice(0, 1000),
+      emojiKey: params.emojiKey.slice(0, 16),
+      scheduledAtMs: params.scheduledAtMs,
+      status: 'pending',
+      createdAtMs: Date.now(),
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

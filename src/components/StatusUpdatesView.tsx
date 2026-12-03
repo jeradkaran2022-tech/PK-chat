@@ -49,6 +49,9 @@ import {
 } from '../lib/securityShield';
 import { hasFreeVipStatusAndAdAccess } from '../lib/subscriptionBilling';
 import { useAppI18n } from '../lib/i18n';
+import { getTonightMidnightDate, toLocalDateTimeInputValue } from '../lib/soundmojis';
+import { saveScheduledItemToRtdb } from '../lib/realtimeDb';
+import { compressChatThemePhoto } from '../lib/chatThemes';
 import { UserAvatar } from './UserAvatar';
 import { SponsoredMarketplaceSection } from './SponsoredMarketplaceSection';
 
@@ -86,7 +89,7 @@ function StatusRingAvatar({
                 cy="32.5"
                 r={radius}
                 fill="none"
-                stroke={isUnseen ? '#25D366' : '#94A3B8'}
+                stroke={isUnseen ? '#0EA5E9' : '#94A3B8'}
                 strokeWidth="2.5"
                 strokeLinecap="round"
                 strokeDasharray={`${segLen} ${circumference}`}
@@ -127,6 +130,7 @@ export function StatusUpdatesView() {
     replyToStatus,
     deleteStatusUpdate,
     updateStatusPrivacy,
+    schedulePKPost,
   } = usePkChat();
 
   const { t } = useAppI18n();
@@ -151,6 +155,10 @@ export function StatusUpdatesView() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusScheduleOpen, setStatusScheduleOpen] = useState(false);
+  const [statusScheduleAt, setStatusScheduleAt] = useState<string>(() =>
+    toLocalDateTimeInputValue(getTonightMidnightDate())
+  );
 
   // Camera capture (Photo Snapshot & Video Recording)
   const [cameraMode, setCameraMode] = useState<'idle' | 'photo' | 'video'>('idle');
@@ -276,6 +284,8 @@ export function StatusUpdatesView() {
     setTextContent('');
     setUploadProgress(0);
     setStatusError(null);
+    setStatusScheduleOpen(false);
+    setStatusScheduleAt(toLocalDateTimeInputValue(getTonightMidnightDate()));
   };
 
   const openComposer = (mode: 'image' | 'video' | 'text') => {
@@ -493,6 +503,83 @@ export function StatusUpdatesView() {
       resetComposer();
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Unable to post Status update.');
+    } finally {
+      setPostingBusy(false);
+    }
+  };
+
+  const handleScheduleStatus = async () => {
+    setStatusError(null);
+    const bodyText = (composerMode === 'text' ? textContent : caption).trim();
+    const textCheck = detectExplicitSexualContent(bodyText);
+    if (!textCheck.safe) {
+      setStatusError(
+        textCheck.blockedReason ||
+          'Blocked by PK CHAT Explicit Content Shield: sexual or adult content is strictly prohibited.'
+      );
+      return;
+    }
+    if (composerMode === 'text' && !bodyText) {
+      setStatusError('Type a status message first to schedule it.');
+      return;
+    }
+    if (composerMode !== 'text' && !selectedFile) {
+      setStatusError('Choose a photo first before scheduling.');
+      return;
+    }
+    const targetDate = new Date(statusScheduleAt);
+    if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now() + 10_000) {
+      setStatusError('Please pick a future date & time (or tap "Tonight 12:00 AM").');
+      return;
+    }
+
+    setPostingBusy(true);
+    try {
+      let mediaDataUrl = '';
+      if (composerMode === 'image' && selectedFile) {
+        const fileObj =
+          selectedFile instanceof File
+            ? selectedFile
+            : new File([selectedFile], 'scheduled_status.jpg', {
+                type: selectedMime || 'image/jpeg',
+              });
+        mediaDataUrl = await compressChatThemePhoto(fileObj);
+      }
+
+      const finalMsg = bodyText || '🎉 Scheduled PK Chat Status';
+      await schedulePKPost({
+        postType: 'status',
+        receiverId: uid,
+        chatId: '',
+        message: finalMsg,
+        emojiKey: '🎉',
+        mediaUrl: mediaDataUrl,
+        wishTime: targetDate,
+      });
+
+      if (uid) {
+        await saveScheduledItemToRtdb({
+          uid,
+          itemId: `st_sched_${Date.now()}`,
+          postType: 'status',
+          message: finalMsg,
+          emojiKey: '🎉',
+          scheduledAtMs: targetDate.getTime(),
+        });
+      }
+
+      setStatusBanner(
+        `⏰ Status scheduled for ${targetDate.toLocaleString([], {
+          month: 'short',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })} — auto-publishes automatically!`
+      );
+      setComposerOpen(false);
+      resetComposer();
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Unable to schedule status.');
     } finally {
       setPostingBusy(false);
     }
@@ -760,7 +847,7 @@ export function StatusUpdatesView() {
             Status
           </h1>
           {hasFreeVipStatusAndAdAccess(userAccount?.phoneNumber || firebaseUser?.phoneNumber) && (
-            <p className="text-[11px] font-semibold text-[#00A884] flex items-center gap-1 mt-0.5">
+            <p className="text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1 mt-0.5">
               <Shield className="w-3 h-3 shrink-0" />
               <span className="truncate">VIP Free Status &amp; Ads Active</span>
             </p>
@@ -772,7 +859,7 @@ export function StatusUpdatesView() {
             type="button"
             onClick={() => openPrivacyModal()}
             title={`Status privacy: ${formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}`}
-            className="h-9 px-3 rounded-full bg-white dark:bg-[#202C33] hover:bg-slate-100 dark:hover:bg-[#2A3942] border border-slate-200 dark:border-[#2A3942] text-[#008069] dark:text-[#00A884] text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
+            className="h-9 px-3 rounded-full bg-white/90 dark:bg-[#202C33] hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200 dark:border-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
           >
             <Lock className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
@@ -781,7 +868,7 @@ export function StatusUpdatesView() {
       </div>
 
       {statusBanner && (
-        <div className="px-3.5 py-2 rounded-xl bg-[#DCF8C6] dark:bg-[#005C4B]/70 border border-[#25D366]/40 flex items-center justify-between text-xs text-[#111B21] dark:text-[#E9EDEF] font-medium">
+        <div className="px-3.5 py-2 rounded-xl bg-sky-100/85 dark:bg-sky-950/70 border border-[#38BDF8]/50 flex items-center justify-between text-xs text-[#0C4A6E] dark:text-[#E0F2FE] font-medium backdrop-blur-md">
           <span>{statusBanner}</span>
           <button type="button" onClick={() => setStatusBanner(null)} aria-label="Dismiss notification">
             <X className="w-4 h-4" />
@@ -798,10 +885,10 @@ export function StatusUpdatesView() {
         </div>
       )}
 
-      {/* WhatsApp Status List: My status + Recent updates (green ring) + Viewed updates (grey ring) */}
-      <section className="rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] overflow-hidden shadow-xs">
+      {/* WhatsApp Status List: My status + Recent updates (sky-blue ring) + Viewed updates (grey ring) */}
+      <section className="rounded-2xl bg-white dark:bg-[#111B21] border border-sky-200/70 dark:border-[#222E35] overflow-hidden shadow-xs">
         {/* My status Row */}
-        <div className="px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50 dark:hover:bg-[#202C33]/70 transition-colors">
+        <div className="px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-sky-50/50 dark:hover:bg-[#202C33]/70 transition-colors">
           <button
             type="button"
             onClick={() => (myStatuses.length > 0 ? openStoryGroup(uid, false) : openComposer('image'))}
@@ -815,7 +902,7 @@ export function StatusUpdatesView() {
                 unseenSegments={myStatuses.length}
                 isMine
               />
-              <span className="absolute bottom-0.5 right-0.5 w-[20px] h-[20px] rounded-full bg-[#25D366] text-white border-2 border-white dark:border-[#111B21] flex items-center justify-center shadow-xs">
+              <span className="absolute bottom-0.5 right-0.5 w-[20px] h-[20px] rounded-full pk-sky-glass-btn border-2 border-white dark:border-[#111B21] flex items-center justify-center shadow-xs">
                 <Plus className="w-3 h-3 stroke-[3]" />
               </span>
             </div>
@@ -837,7 +924,7 @@ export function StatusUpdatesView() {
               onClick={() => openComposer('image')}
               title="Add Photo Status"
               aria-label="Add Photo Status"
-              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#008069] dark:text-[#00A884] flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
             >
               <Camera className="w-4 h-4" />
             </button>
@@ -846,7 +933,7 @@ export function StatusUpdatesView() {
               onClick={() => openComposer('text')}
               title="Add Text Status"
               aria-label="Add Text Status"
-              className="w-9 h-9 rounded-full bg-slate-100 dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#008069] dark:text-[#00A884] flex items-center justify-center transition-colors"
+              className="w-9 h-9 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
             >
               <Pencil className="w-4 h-4" />
             </button>
@@ -873,15 +960,15 @@ export function StatusUpdatesView() {
                   className="flex items-center gap-2.5 min-w-0 flex-1 text-left"
                 >
                   {st.mediaType === 'image' && st.mediaUrl ? (
-                    <img src={st.mediaUrl} alt="Status" className="w-9 h-9 rounded-full object-cover shrink-0 border-2 border-[#25D366]" />
+                    <img src={st.mediaUrl} alt="Status" className="w-9 h-9 rounded-full object-cover shrink-0 border-2 border-[#0EA5E9]" />
                   ) : st.mediaType === 'video' ? (
-                    <div className="w-9 h-9 rounded-full bg-[#00A884] text-white flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0">
                       <Film className="w-4 h-4" />
                     </div>
                   ) : (
                     <div
                       className="w-9 h-9 rounded-full text-white flex items-center justify-center text-[11px] font-bold shrink-0"
-                      style={{ backgroundColor: st.backgroundColor || '#008069' }}
+                      style={{ backgroundColor: st.backgroundColor || '#0284C7' }}
                     >
                       Aa
                     </div>
@@ -891,7 +978,7 @@ export function StatusUpdatesView() {
                       {st.mediaType === 'text' ? st.textContent : st.caption || `${st.mediaType} status`}
                     </p>
                     <p className="text-[11px] text-[#667781] dark:text-[#8696A0] flex items-center gap-2">
-                      <span className="inline-flex items-center gap-1 font-medium text-[#00A884]">
+                      <span className="inline-flex items-center gap-1 font-medium text-[#0284C7] dark:text-[#38BDF8]">
                         <Eye className="w-3 h-3" /> {st.viewers?.length || 0} views
                       </span>
                       <span>{getStatusRemainingLabel(st.expiresAt)}</span>
@@ -903,7 +990,7 @@ export function StatusUpdatesView() {
                     <button
                       type="button"
                       onClick={() => void handleSaveStatusToGallery(st)}
-                      className="p-2 rounded-full hover:bg-slate-100 dark:hover:bg-[#202C33] text-[#008069] dark:text-[#00A884]"
+                      className="p-2 rounded-full hover:bg-sky-50 dark:hover:bg-[#202C33] text-[#0284C7] dark:text-[#38BDF8]"
                       title="Save to Gallery"
                       aria-label="Save Status media to gallery"
                     >
@@ -1026,7 +1113,7 @@ export function StatusUpdatesView() {
         onLaunchLiveClass={() => setActiveScreen('class_room')}
       />
 
-      {/* WhatsApp Floating Action Buttons (Bottom-Right 16px: 44x44 Pencil + 16px Gap + 56x56 Primary Green Camera) */}
+      {/* WhatsApp Floating Action Buttons (Bottom-Right 16px: 44x44 Frosted Sky Pencil + 16px Gap + 56x56 Sky-Blue Glass Camera) */}
       {!composerOpen && !activeStory && (
         <div
           className="fixed right-4 z-40 flex flex-col items-center gap-[16px]"
@@ -1037,7 +1124,7 @@ export function StatusUpdatesView() {
             onClick={() => openComposer('text')}
             aria-label="New Text Status"
             title="Type a text status"
-            className="w-[44px] h-[44px] rounded-[12px] bg-[#E9EDEF] dark:bg-[#233138] hover:bg-slate-200 dark:hover:bg-[#2A3942] text-[#54656F] dark:text-[#E9EDEF] shadow-lg flex items-center justify-center transition-transform active:scale-95"
+            className="w-[44px] h-[44px] rounded-[12px] bg-[#E0F2FE]/90 dark:bg-[#1E293B]/90 backdrop-blur-md border border-white/70 dark:border-sky-400/30 hover:bg-[#BAE6FD] text-[#0284C7] dark:text-[#38BDF8] shadow-lg flex items-center justify-center transition-transform active:scale-95"
           >
             <Pencil className="w-5 h-5" />
           </button>
@@ -1046,7 +1133,7 @@ export function StatusUpdatesView() {
             onClick={() => openComposer('image')}
             aria-label="New Photo Status"
             title="Add photo status"
-            className="w-[56px] h-[56px] rounded-[16px] bg-[#00A884] hover:bg-[#008F72] text-white shadow-[0_6px_20px_rgba(0,168,132,0.4)] flex items-center justify-center transition-transform active:scale-95"
+            className="w-[56px] h-[56px] rounded-[16px] pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95"
           >
             <Camera className="w-6 h-6" />
           </button>
@@ -1128,23 +1215,75 @@ export function StatusUpdatesView() {
               )}
             </div>
 
-            {/* Bottom Audience Chip + Circular Green Send Button */}
+            {/* Optional Scheduled Status Bar (Tonight 12:00 AM preset) */}
+            {statusScheduleOpen && (
+              <div className="mx-4 mb-2 p-3 rounded-2xl bg-black/45 backdrop-blur-xl border border-white/25 space-y-2 max-w-xl self-center w-[calc(100%-2rem)]">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-bold flex items-center gap-1.5 text-sky-200">
+                    <Clock className="w-4 h-4" />
+                    <span>Schedule Status Auto-Post</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setStatusScheduleAt(toLocalDateTimeInputValue(getTonightMidnightDate()))}
+                    className="px-2.5 py-1 rounded-full bg-sky-500/40 hover:bg-sky-500/60 border border-white/30 text-[11px] font-bold"
+                  >
+                    🎂 Tonight 12:00 AM
+                  </button>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="datetime-local"
+                    value={statusScheduleAt}
+                    onChange={(e) => setStatusScheduleAt(e.target.value)}
+                    aria-label="Schedule status date and time"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/40 border border-white/25 text-xs text-white focus:outline-none focus:border-[#38BDF8]"
+                  />
+                  <button
+                    type="button"
+                    disabled={postingBusy || !textContent.trim()}
+                    onClick={() => void handleScheduleStatus()}
+                    className="px-4 py-2 rounded-xl pk-sky-glass-btn text-xs font-bold whitespace-nowrap disabled:opacity-45"
+                  >
+                    Schedule
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Bottom Audience Chip + Clock Schedule Toggle + Sky-Blue Glass Send Button */}
             <div className="px-4 py-3 flex items-center justify-between gap-3">
-              <button
-                type="button"
-                onClick={() => openPrivacyModal()}
-                className="px-3.5 py-2 rounded-full bg-black/25 hover:bg-black/40 text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Lock className="w-3.5 h-3.5" />
-                <span>{formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => openPrivacyModal()}
+                  className="px-3.5 py-2 rounded-full bg-black/25 hover:bg-black/40 text-xs font-semibold flex items-center gap-1.5"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>{formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setStatusScheduleOpen((v) => !v)}
+                  aria-label="Schedule Status Timer"
+                  title="Schedule Status (Tonight 12:00 AM)"
+                  className={`px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
+                    statusScheduleOpen
+                      ? 'pk-sky-glass-btn'
+                      : 'bg-black/25 hover:bg-black/40 border-white/25 text-white'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>Schedule</span>
+                </button>
+              </div>
 
               <button
                 type="button"
                 disabled={postingBusy || !textContent.trim()}
                 onClick={handlePublishStatus}
                 aria-label="Send Text Status"
-                className="w-14 h-14 rounded-full bg-[#00A884] hover:bg-[#008F72] disabled:opacity-45 text-white shadow-xl flex items-center justify-center transition-transform active:scale-95"
+                className="w-14 h-14 rounded-full pk-sky-glass-btn disabled:opacity-45 flex items-center justify-center transition-transform active:scale-95"
               >
                 <Send className="w-6 h-6" />
               </button>
@@ -1183,7 +1322,7 @@ export function StatusUpdatesView() {
                   }}
                   className="px-3.5 py-2 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5"
                 >
-                  <ImageIcon className="w-4 h-4 text-[#25D366]" />
+                  <ImageIcon className="w-4 h-4 text-[#38BDF8]" />
                   <span>Gallery</span>
                 </button>
                 <button
@@ -1198,7 +1337,7 @@ export function StatusUpdatesView() {
                   }}
                   className="px-3.5 py-2 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5"
                 >
-                  <Camera className="w-4 h-4 text-[#25D366]" />
+                  <Camera className="w-4 h-4 text-[#38BDF8]" />
                   <span>{cameraMode === 'photo' ? 'Snap' : 'Camera'}</span>
                 </button>
                 <button
@@ -1227,7 +1366,7 @@ export function StatusUpdatesView() {
                       onClick={() =>
                         cameraMode === 'photo' ? handleSnapCameraPhoto() : handleToggleVideoRecord()
                       }
-                      className="w-16 h-16 rounded-full border-4 border-white bg-[#25D366]/90 hover:bg-[#25D366] flex items-center justify-center shadow-xl"
+                      className="w-16 h-16 rounded-full border-4 border-white pk-sky-glass-btn flex items-center justify-center shadow-xl"
                       aria-label="Capture photo"
                     >
                       <Camera className="w-6 h-6 text-white" />
@@ -1252,17 +1391,17 @@ export function StatusUpdatesView() {
                 )
               ) : (
                 <div className="text-center space-y-4 max-w-xs">
-                  <div className="w-20 h-20 rounded-full bg-white/10 flex items-center justify-center mx-auto">
-                    <ImageIcon className="w-10 h-10 text-[#25D366]" />
+                  <div className="w-20 h-20 rounded-full bg-sky-500/15 border border-sky-400/30 flex items-center justify-center mx-auto">
+                    <ImageIcon className="w-10 h-10 text-[#38BDF8]" />
                   </div>
                   <p className="text-sm text-white/85 font-medium">
-                    Choose a photo from Gallery or take a live photo. Automatically compressed under 300 KB for Realtime Database.
+                    Choose a photo from Gallery or take a live photo. Automatically compressed under 250 KB for Realtime Database.
                   </p>
                   <div className="flex items-center justify-center gap-2.5">
                     <button
                       type="button"
                       onClick={() => galleryPhotoInputRef.current?.click()}
-                      className="px-4 py-2.5 rounded-full bg-[#00A884] hover:bg-[#008F72] text-white text-xs font-bold flex items-center gap-1.5"
+                      className="px-4 py-2.5 rounded-full pk-sky-glass-btn text-xs font-bold flex items-center gap-1.5"
                     >
                       <ImageIcon className="w-4 h-4" />
                       <span>Choose Photo</span>
@@ -1280,14 +1419,14 @@ export function StatusUpdatesView() {
               )}
 
               {postingBusy && (
-                <div className="mt-4 w-full max-w-md p-3 rounded-2xl bg-black/75 border border-white/15 space-y-1.5">
-                  <div className="flex justify-between text-xs font-semibold text-[#25D366]">
-                    <span>Compressing (&lt;300KB) &amp; saving to Realtime Database...</span>
+                <div className="mt-4 w-full max-w-md p-3 rounded-2xl bg-black/75 border border-sky-400/30 space-y-1.5">
+                  <div className="flex justify-between text-xs font-semibold text-[#38BDF8]">
+                    <span>Compressing (&lt;250KB) &amp; saving to Realtime Database...</span>
                     <span className="font-mono tabular-nums">{uploadProgress}%</span>
                   </div>
                   <div className="h-2 w-full rounded-full bg-white/20 overflow-hidden">
                     <div
-                      className="h-full bg-[#25D366] transition-all duration-200"
+                      className="h-full bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] transition-all duration-200"
                       style={{ width: `${uploadProgress}%` }}
                     />
                   </div>
@@ -1301,8 +1440,43 @@ export function StatusUpdatesView() {
               )}
             </div>
 
-            {/* Bottom WhatsApp Caption Pill ("Add a caption...") + Green Send Button */}
+            {/* Bottom WhatsApp Caption Pill + Clock Schedule + Sky-Blue Glass Send Button */}
             <div className="px-3.5 pt-2 pb-1 max-w-2xl w-full mx-auto space-y-2">
+              {statusScheduleOpen && (
+                <div className="p-3 rounded-2xl bg-[#111B21]/95 border border-sky-400/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-[#38BDF8] flex items-center gap-1.5">
+                      <Clock className="w-4 h-4" />
+                      <span>Schedule Photo Status</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setStatusScheduleAt(toLocalDateTimeInputValue(getTonightMidnightDate()))}
+                      className="px-2.5 py-1 rounded-full bg-sky-500/30 hover:bg-sky-500/50 border border-sky-300/40 text-[11px] font-bold text-white"
+                    >
+                      🎂 Tonight 12:00 AM
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="datetime-local"
+                      value={statusScheduleAt}
+                      onChange={(e) => setStatusScheduleAt(e.target.value)}
+                      aria-label="Schedule photo status date and time"
+                      className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/50 border border-white/20 text-xs text-white focus:outline-none focus:border-[#38BDF8]"
+                    />
+                    <button
+                      type="button"
+                      disabled={postingBusy || recordingVideo || !selectedFile}
+                      onClick={() => void handleScheduleStatus()}
+                      className="px-4 py-2 rounded-xl pk-sky-glass-btn text-xs font-bold whitespace-nowrap disabled:opacity-40"
+                    >
+                      Schedule
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="flex items-center gap-2">
                 <input
                   type="text"
@@ -1311,14 +1485,27 @@ export function StatusUpdatesView() {
                   onChange={(e) => setCaption(e.target.value)}
                   placeholder="Add a caption..."
                   aria-label="Add a caption"
-                  className="flex-1 min-w-0 px-4 py-3 rounded-full bg-[#1F2C34] border border-white/15 text-sm text-white placeholder:text-white/60 focus:outline-none focus:border-[#25D366]"
+                  className="flex-1 min-w-0 px-4 py-3 rounded-full bg-[#1F2C34] border border-white/15 text-sm text-white placeholder:text-white/60 focus:outline-none focus:border-[#38BDF8]"
                 />
+                <button
+                  type="button"
+                  onClick={() => setStatusScheduleOpen((v) => !v)}
+                  aria-label="Schedule Photo Status"
+                  title="Schedule Status (Tonight 12:00 AM)"
+                  className={`w-11 h-11 rounded-full flex items-center justify-center shrink-0 border transition-colors ${
+                    statusScheduleOpen
+                      ? 'pk-sky-glass-btn'
+                      : 'bg-white/12 hover:bg-white/20 border-white/20 text-[#38BDF8]'
+                  }`}
+                >
+                  <Clock className="w-5 h-5" />
+                </button>
                 <button
                   type="button"
                   disabled={postingBusy || recordingVideo || !selectedFile}
                   onClick={handlePublishStatus}
                   aria-label="Send Photo Status"
-                  className="w-12 h-12 rounded-full bg-[#00A884] hover:bg-[#008F72] disabled:opacity-40 text-white flex items-center justify-center shadow-lg shrink-0 transition-transform active:scale-95"
+                  className="w-12 h-12 rounded-full pk-sky-glass-btn disabled:opacity-40 flex items-center justify-center shrink-0 transition-transform active:scale-95"
                 >
                   <Send className="w-5 h-5" />
                 </button>
@@ -1329,7 +1516,7 @@ export function StatusUpdatesView() {
                   onClick={() => openPrivacyModal()}
                   className="inline-flex items-center gap-1 hover:text-white"
                 >
-                  <Lock className="w-3 h-3 text-[#25D366]" />
+                  <Lock className="w-3 h-3 text-[#38BDF8]" />
                   <span>Status ({formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)})</span>
                 </button>
                 <span>Auto-deletes after 24h</span>
@@ -1686,7 +1873,7 @@ export function StatusUpdatesView() {
                 <button
                   type="button"
                   onClick={() => setViewersDrawerOpen((o) => !o)}
-                  className="mx-auto px-5 py-2.5 rounded-full bg-[#00A884]/90 hover:bg-[#00A884] text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition-colors"
+                  className="mx-auto px-5 py-2.5 rounded-full pk-sky-glass-btn text-xs font-semibold flex items-center gap-2 transition-colors"
                 >
                   <Eye className="w-4 h-4" />
                   <span>{activeStory.viewers?.length || 0}</span>
@@ -1704,7 +1891,7 @@ export function StatusUpdatesView() {
                       className="fixed inset-0 z-[55] bg-black/50 backdrop-blur-[2px]"
                     />
                     <div className="fixed inset-x-0 bottom-0 z-[60] bg-white dark:bg-[#1F2C34] rounded-t-3xl border-t border-slate-200 dark:border-[#2A3942] shadow-2xl max-h-[60vh] flex flex-col max-w-xl mx-auto overflow-hidden">
-                      <div className="flex items-center justify-between px-5 py-3.5 bg-[#008069] text-white">
+                      <div className="flex items-center justify-between px-5 py-3.5 pk-sky-glass-header">
                         <div className="flex items-center gap-2 text-sm font-bold">
                           <Eye className="w-4 h-4" />
                           <span>Viewed by {activeStory.viewers?.length || 0}</span>

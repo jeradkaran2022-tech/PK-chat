@@ -372,7 +372,7 @@ export function ProfileImageEditorModal({
                 step={0.05}
                 value={zoom}
                 onChange={(e) => setZoom(parseFloat(e.target.value))}
-                className="w-full accent-emerald-600"
+                className="w-full accent-[#0EA5E9]"
               />
 
               <div className="grid grid-cols-2 gap-3 pt-1">
@@ -390,7 +390,7 @@ export function ProfileImageEditorModal({
                     step={2}
                     value={offsetX}
                     onChange={(e) => setOffsetX(parseInt(e.target.value, 10))}
-                    className="w-full accent-emerald-600"
+                    className="w-full accent-[#0EA5E9]"
                   />
                 </div>
                 <div>
@@ -407,7 +407,7 @@ export function ProfileImageEditorModal({
                     step={2}
                     value={offsetY}
                     onChange={(e) => setOffsetY(parseInt(e.target.value, 10))}
-                    className="w-full accent-emerald-600"
+                    className="w-full accent-[#0EA5E9]"
                   />
                 </div>
               </div>

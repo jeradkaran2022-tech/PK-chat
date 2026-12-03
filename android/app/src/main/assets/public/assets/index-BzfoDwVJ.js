@@ -67718,7 +67718,7 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor-firebase/authentication/dist/esm/index.js
-var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-CEkieL_c.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
+var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-DfDBRWYE.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
 // src/lib/nativeGoogleAuth.ts
 /**
 * Returns true when running inside a native Android/iOS Capacitor shell
@@ -69621,7 +69621,7 @@ var AUDIO_SETTINGS_CHANGED_EVENT = "pkchat-audio-settings-changed";
 var RINGTONE_STATE_EVENT = "pkchat-ringtone-state";
 var DEFAULT_RING_TIMEOUT_MS = 45e3;
 var FULL_TRACK_RING_TIMEOUT_MS = 125e3;
-var sharedAudioCtx = null;
+var sharedAudioCtx$1 = null;
 var sharedCompressor = null;
 var sharedMasterGain = null;
 var gestureUnlockInstalled = false;
@@ -69802,7 +69802,7 @@ function installAudioGestureUnlock() {
 	gestureUnlockInstalled = true;
 	const unlock = () => {
 		preloadPrimaryDefaultRingtone();
-		if (sharedAudioCtx && sharedAudioCtx.state === "suspended") sharedAudioCtx.resume().catch(() => {});
+		if (sharedAudioCtx$1 && sharedAudioCtx$1.state === "suspended") sharedAudioCtx$1.resume().catch(() => {});
 		if (pendingRingtoneAutoplayRetry) {
 			const retry = pendingRingtoneAutoplayRetry;
 			pendingRingtoneAutoplayRetry = null;
@@ -69823,25 +69823,25 @@ function getAudioGraph() {
 	installAudioGestureUnlock();
 	const Ctor = window.AudioContext || window.webkitAudioContext;
 	if (!Ctor) return null;
-	if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
-		sharedAudioCtx = new Ctor();
+	if (!sharedAudioCtx$1 || sharedAudioCtx$1.state === "closed") {
+		sharedAudioCtx$1 = new Ctor();
 		sharedCompressor = null;
 		sharedMasterGain = null;
 	}
 	if (!sharedCompressor || !sharedMasterGain) {
-		sharedMasterGain = sharedAudioCtx.createGain();
-		sharedMasterGain.gain.setValueAtTime(PK_APP_EXPERIENCE.audio.ringtoneVolume, sharedAudioCtx.currentTime);
-		sharedCompressor = sharedAudioCtx.createDynamicsCompressor();
-		sharedCompressor.threshold.setValueAtTime(-14, sharedAudioCtx.currentTime);
-		sharedCompressor.knee.setValueAtTime(16, sharedAudioCtx.currentTime);
-		sharedCompressor.ratio.setValueAtTime(3.5, sharedAudioCtx.currentTime);
-		sharedCompressor.attack.setValueAtTime(.004, sharedAudioCtx.currentTime);
-		sharedCompressor.release.setValueAtTime(.18, sharedAudioCtx.currentTime);
+		sharedMasterGain = sharedAudioCtx$1.createGain();
+		sharedMasterGain.gain.setValueAtTime(PK_APP_EXPERIENCE.audio.ringtoneVolume, sharedAudioCtx$1.currentTime);
+		sharedCompressor = sharedAudioCtx$1.createDynamicsCompressor();
+		sharedCompressor.threshold.setValueAtTime(-14, sharedAudioCtx$1.currentTime);
+		sharedCompressor.knee.setValueAtTime(16, sharedAudioCtx$1.currentTime);
+		sharedCompressor.ratio.setValueAtTime(3.5, sharedAudioCtx$1.currentTime);
+		sharedCompressor.attack.setValueAtTime(.004, sharedAudioCtx$1.currentTime);
+		sharedCompressor.release.setValueAtTime(.18, sharedAudioCtx$1.currentTime);
 		sharedMasterGain.connect(sharedCompressor);
-		sharedCompressor.connect(sharedAudioCtx.destination);
+		sharedCompressor.connect(sharedAudioCtx$1.destination);
 	}
 	return {
-		ctx: sharedAudioCtx,
+		ctx: sharedAudioCtx$1,
 		destination: sharedMasterGain
 	};
 }
@@ -70312,8 +70312,8 @@ function setRingbackSpeakerMode(speakerOn) {
 	if (activeRingbackAudioEl) try {
 		activeRingbackAudioEl.volume = speakerOn ? .78 : .42;
 	} catch {}
-	if (sharedAudioCtx && ringbackMasterGain) try {
-		ringbackMasterGain.gain.setTargetAtTime(speakerOn ? .56 : .18, sharedAudioCtx.currentTime, .04);
+	if (sharedAudioCtx$1 && ringbackMasterGain) try {
+		ringbackMasterGain.gain.setTargetAtTime(speakerOn ? .56 : .18, sharedAudioCtx$1.currentTime, .04);
 	} catch {}
 	return speakerOn;
 }
@@ -71666,7 +71666,7 @@ function buildBooleanMap(uids) {
 	return map;
 }
 function isSafeSmallDataUrl(dataUrl) {
-	return typeof dataUrl === "string" && dataUrl.length > 0 && dataUrl.length <= 3e5 && /^data:(image\/(jpeg|jpg|png|webp|gif)|audio\/[a-z0-9.+-]+|video\/(mp4|webm|quicktime)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl);
+	return typeof dataUrl === "string" && dataUrl.length > 0 && dataUrl.length <= 25e4 && /^data:(image\/(jpeg|jpg|png|webp|gif)|audio\/[a-z0-9.+-]+|video\/(mp4|webm|quicktime)|application\/pdf);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl);
 }
 /**
 * Writes a chat message directly to Firebase Realtime Database under
@@ -71699,7 +71699,7 @@ async function publishMessageToRtdb(msg) {
 	if (msg.encryptedPayload) payload.encryptedPayload = msg.encryptedPayload.slice(0, 16e3);
 	if (msg.mediaName) payload.mediaName = msg.mediaName.slice(0, 255);
 	if (msg.mediaMimeType) payload.mediaMimeType = msg.mediaMimeType.slice(0, 100);
-	if (msg.mediaPreviewData && msg.mediaPreviewData.length <= 3e5) payload.mediaPreviewData = msg.mediaPreviewData;
+	if (msg.mediaPreviewData && msg.mediaPreviewData.length <= 25e4) payload.mediaPreviewData = msg.mediaPreviewData;
 	if (msg.replyToId) payload.replyToId = msg.replyToId.slice(0, 128);
 	if (msg.replyToText) payload.replyToText = msg.replyToText.slice(0, 300);
 	if (msg.forwardedFrom) payload.forwardedFrom = msg.forwardedFrom.slice(0, 100);
@@ -71951,7 +71951,7 @@ async function publishStatusToRtdb(status) {
 	if (status.caption) payload.caption = status.caption.slice(0, 500);
 	if (status.mediaMimeType) payload.mediaMimeType = status.mediaMimeType.slice(0, 64);
 	if (status.storagePath) payload.storagePath = status.storagePath.slice(0, 256);
-	if (status.mediaUrl && status.mediaUrl.length <= 3e5) payload.mediaUrl = status.mediaUrl;
+	if (status.mediaUrl && status.mediaUrl.length <= 25e4) payload.mediaUrl = status.mediaUrl;
 	try {
 		await set(ref$2(rtdb, `rtdb_statuses/${safeStatusId}`), payload);
 		return true;
@@ -72114,6 +72114,216 @@ function subscribeUserPresenceFromRtdb(uid, onPresence) {
 		});
 	}, () => {});
 }
+async function setSharedChatThemeInRtdb(chatId, theme) {
+	if (!auth.currentUser) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId) return false;
+	if (theme.photoDataUrl && theme.photoDataUrl.length > 25e4) return false;
+	const payload = {
+		id: theme.id.slice(0, 64),
+		label: theme.label.slice(0, 80),
+		kind: theme.kind === "photo" ? "photo" : "preset",
+		backgroundCss: theme.backgroundCss.slice(0, 300),
+		setByUid: theme.setByUid,
+		setByName: theme.setByName.slice(0, 80),
+		updatedAtMs: Date.now()
+	};
+	if (theme.photoDataUrl) payload.photoDataUrl = theme.photoDataUrl;
+	try {
+		await set(ref$2(rtdb, `rtdb_chat_themes/${safeChatId}`), payload);
+		return true;
+	} catch {
+		return false;
+	}
+}
+function subscribeSharedChatThemeFromRtdb(chatId, onTheme) {
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId || !auth.currentUser) return () => {};
+	return onValue(ref$2(rtdb, `rtdb_chat_themes/${safeChatId}`), (snap) => {
+		const val = snap.val();
+		if (!val || typeof val !== "object" || !val.id) {
+			onTheme(null);
+			return;
+		}
+		onTheme({
+			id: String(val.id),
+			label: String(val.label || "Shared Theme"),
+			kind: val.kind === "photo" ? "photo" : "preset",
+			backgroundCss: String(val.backgroundCss || ""),
+			photoDataUrl: typeof val.photoDataUrl === "string" ? val.photoDataUrl : void 0,
+			setByUid: String(val.setByUid || ""),
+			setByName: String(val.setByName || "Member"),
+			updatedAtMs: typeof val.updatedAtMs === "number" ? val.updatedAtMs : Date.now()
+		});
+	}, () => {});
+}
+function subscribeChatMessageMetaFromRtdb(chatId, onMetaMap) {
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId || !auth.currentUser) return () => {};
+	return onValue(ref$2(rtdb, `rtdb_message_meta/${safeChatId}`), (snap) => {
+		const val = snap.val();
+		onMetaMap(val && typeof val === "object" ? val : {});
+	}, () => {});
+}
+async function toggleMessageReactionInRtdb(chatId, messageId, uid, emoji) {
+	if (!auth.currentUser || auth.currentUser.uid !== uid) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	const safeMsgId = sanitizeRtdbKey(messageId);
+	const safeUid = sanitizeRtdbKey(uid);
+	if (!safeChatId || !safeMsgId || !safeUid) return false;
+	const reactRef = ref$2(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}/reactions/${safeUid}`);
+	try {
+		if (!emoji) await remove(reactRef);
+		else await set(reactRef, emoji.slice(0, 16));
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function editMessageInRtdb(chatId, messageId, editedText) {
+	if (!auth.currentUser) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	const safeMsgId = sanitizeRtdbKey(messageId);
+	if (!safeChatId || !safeMsgId || !editedText.trim()) return false;
+	try {
+		await update(ref$2(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}`), {
+			editedText: editedText.trim().slice(0, 4e3),
+			editedAtMs: Date.now()
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function deleteMessageForEveryoneInRtdb(chatId, messageId) {
+	if (!auth.currentUser) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	const safeMsgId = sanitizeRtdbKey(messageId);
+	if (!safeChatId || !safeMsgId) return false;
+	try {
+		await update(ref$2(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}`), {
+			deletedForEveryone: true,
+			editedAtMs: Date.now()
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function votePollInRtdb(chatId, messageId, uid, optionIndex) {
+	if (!auth.currentUser || auth.currentUser.uid !== uid) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	const safeMsgId = sanitizeRtdbKey(messageId);
+	const safeUid = sanitizeRtdbKey(uid);
+	if (!safeChatId || !safeMsgId || !safeUid) return false;
+	try {
+		await set(ref$2(rtdb, `rtdb_message_meta/${safeChatId}/${safeMsgId}/pollVotes/${safeUid}`), Math.max(0, Math.floor(optionIndex)));
+		return true;
+	} catch {
+		return false;
+	}
+}
+function subscribeChatSettingsFromRtdb(chatId, onSettings) {
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId || !auth.currentUser) return () => {};
+	return onValue(ref$2(rtdb, `rtdb_chat_settings/${safeChatId}`), (snap) => {
+		const val = snap.val();
+		onSettings(val && typeof val === "object" ? val : {});
+	}, () => {});
+}
+async function setChatPinnedMessageInRtdb(chatId, pin) {
+	if (!auth.currentUser) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId) return false;
+	try {
+		await update(ref$2(rtdb, `rtdb_chat_settings/${safeChatId}`), {
+			pinnedMessageId: pin ? pin.messageId : null,
+			pinnedMessageText: pin ? pin.text.slice(0, 240) : null,
+			pinnedByName: pin ? pin.byName.slice(0, 80) : null,
+			updatedAtMs: Date.now()
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function setChatDisappearingTimerInRtdb(chatId, timer) {
+	if (!auth.currentUser) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId) return false;
+	try {
+		await update(ref$2(rtdb, `rtdb_chat_settings/${safeChatId}`), {
+			disappearingTimer: timer,
+			updatedAtMs: Date.now()
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+async function triggerChatEffectInRtdb(chatId, payload) {
+	if (!auth.currentUser) return false;
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId) return false;
+	try {
+		const effectId = `ef_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+		await set(ref$2(rtdb, `rtdb_chat_effects/${safeChatId}`), {
+			effectId,
+			effectType: payload.effectType,
+			emoji: payload.emoji.slice(0, 16),
+			soundmojiId: payload.soundmojiId || null,
+			senderUid: payload.senderUid,
+			createdAtMs: Date.now()
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
+function subscribeChatEffectsFromRtdb(chatId, onEffect) {
+	const safeChatId = sanitizeRtdbKey(chatId);
+	if (!safeChatId || !auth.currentUser) return () => {};
+	const mountedAt = Date.now();
+	return onValue(ref$2(rtdb, `rtdb_chat_effects/${safeChatId}`), (snap) => {
+		const val = snap.val();
+		if (!val || !val.effectId || !val.effectType || typeof val.createdAtMs !== "number") return;
+		if (val.createdAtMs < mountedAt - 4e3) return;
+		onEffect({
+			effectId: val.effectId,
+			effectType: val.effectType,
+			emoji: String(val.emoji || "✨"),
+			soundmojiId: typeof val.soundmojiId === "string" ? val.soundmojiId : void 0,
+			senderUid: String(val.senderUid || ""),
+			createdAtMs: val.createdAtMs
+		});
+	}, () => {});
+}
+/**
+* Mirrors scheduled birthday wishes & scheduled statuses into RTDB (`rtdb_scheduled_items/{uid}/{itemId}`)
+* alongside Firestore `scheduled_posts` so offline auto-delivery works seamlessly.
+*/
+async function saveScheduledItemToRtdb(params) {
+	if (!auth.currentUser || auth.currentUser.uid !== params.uid) return false;
+	const safeUid = sanitizeRtdbKey(params.uid);
+	const safeId = sanitizeRtdbKey(params.itemId);
+	if (!safeUid || !safeId) return false;
+	try {
+		await set(ref$2(rtdb, `rtdb_scheduled_items/${safeUid}/${safeId}`), {
+			itemId: params.itemId,
+			uid: params.uid,
+			postType: params.postType,
+			chatId: params.chatId || "",
+			message: params.message.slice(0, 1e3),
+			emojiKey: params.emojiKey.slice(0, 16),
+			scheduledAtMs: params.scheduledAtMs,
+			status: "pending",
+			createdAtMs: Date.now()
+		});
+		return true;
+	} catch {
+		return false;
+	}
+}
 // src/lib/profileStorage.ts
 var IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
 async function deleteProfilePhotosFromStorage(uid, kind) {
@@ -72152,7 +72362,7 @@ async function uploadProfilePhotoToStorage(params) {
 }
 // src/lib/statusMedia.ts
 var STATUS_TTL_MS = 864e5;
-var FIRESTORE_SAFE_MEDIA_CHARS = 3e5;
+var FIRESTORE_SAFE_MEDIA_CHARS = 25e4;
 var STATUS_TEXT_BACKGROUNDS = [
 	{
 		id: "sky_frost",
@@ -72374,7 +72584,7 @@ async function compressStatusImageFile(file) {
 			};
 		}
 	}
-	throw new Error("Could not compress image under 300 KB.");
+	throw new Error("Could not compress image under 250 KB.");
 }
 function formatFirebaseStorageError(err, mediaLabel) {
 	const code = err?.code || "";
@@ -72617,7 +72827,7 @@ async function uploadStatusMedia(params) {
 	const rawMime = (mimeTypeOverride || fileOrBlob.type || "").toLowerCase();
 	const safeMime = rawMime.includes("webm") || fileNameHint.endsWith(".webm") ? "video/webm" : rawMime.includes("quicktime") || fileNameHint.endsWith(".mov") ? "video/quicktime" : "video/mp4";
 	const ext = safeMime === "video/webm" ? "webm" : safeMime === "video/quicktime" ? "mov" : "mp4";
-	if (fileOrBlob.size <= 245760) {
+	if (fileOrBlob.size <= 189440) {
 		onProgress?.(35);
 		const dataUrl = await readAsDataUrl(fileOrBlob);
 		if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
@@ -72688,7 +72898,7 @@ async function uploadChatMediaFile(params) {
 	const ext = (fileName.split(".").pop() || "").toLowerCase().replace(/[^a-z0-9]/g, "") || (kind === "vid" ? "mp4" : kind === "aud" ? "webm" : "pdf");
 	const cleanMime = mimeType.split(";")[0].trim() || (kind === "vid" ? "video/mp4" : kind === "aud" ? "audio/webm" : "application/octet-stream");
 	const storagePath = `chat_media/${uid}/${kind}_${Date.now()}.${ext}`;
-	if (blobOrFile.size <= 245760) {
+	if (blobOrFile.size <= 189440) {
 		onProgress?.(30);
 		const dataUrl = await readAsDataUrl(blobOrFile);
 		if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
@@ -78401,6 +78611,30 @@ var Captions = createLucideIcon("captions", [["rect", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var ChartColumn = createLucideIcon("chart-column", [
+	["path", {
+		d: "M3 3v16a2 2 0 0 0 2 2h16",
+		key: "c24i48"
+	}],
+	["path", {
+		d: "M18 17V9",
+		key: "2bz60n"
+	}],
+	["path", {
+		d: "M13 17V5",
+		key: "1frdt8"
+	}],
+	["path", {
+		d: "M8 17v-3",
+		key: "17ska0"
+	}]
+]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var CheckCheck = createLucideIcon("check-check", [["path", {
 	d: "M18 6 7 17l-5-5",
 	key: "116fxf"
@@ -79664,6 +79898,19 @@ var Pause = createLucideIcon("pause", [["rect", {
 * This source code is licensed under the ISC license.
 * See the LICENSE file in the root directory of this source tree.
 */
+var PenLine = createLucideIcon("pen-line", [["path", {
+	d: "M13 21h8",
+	key: "1jsn5i"
+}], ["path", {
+	d: "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
+	key: "1a8usu"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
 var PenTool = createLucideIcon("pen-tool", [
 	["path", {
 		d: "M15.707 21.293a1 1 0 0 1-1.414 0l-1.586-1.586a1 1 0 0 1 0-1.414l5.586-5.586a1 1 0 0 1 1.414 0l1.586 1.586a1 1 0 0 1 0 1.414z",
@@ -79766,6 +80013,19 @@ var PhoneOff = createLucideIcon("phone-off", [
 var Phone = createLucideIcon("phone", [["path", {
 	d: "M13.832 16.568a1 1 0 0 0 1.213-.303l.355-.465A2 2 0 0 1 17 15h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2A18 18 0 0 1 2 4a2 2 0 0 1 2-2h3a2 2 0 0 1 2 2v3a2 2 0 0 1-.8 1.6l-.468.351a1 1 0 0 0-.292 1.233 14 14 0 0 0 6.392 6.384",
 	key: "9njp5v"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var Pin = createLucideIcon("pin", [["path", {
+	d: "M12 17v5",
+	key: "bb1du9"
+}], ["path", {
+	d: "M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z",
+	key: "1nkz8b"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -81790,7 +82050,7 @@ function ProfileImageEditorModal({ open, mode, initialImageUrl, initialAction = 
 									step: .05,
 									value: zoom,
 									onChange: (e) => setZoom(parseFloat(e.target.value)),
-									className: "w-full accent-emerald-600"
+									className: "w-full accent-[#0EA5E9]"
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "grid grid-cols-2 gap-3 pt-1",
@@ -81810,7 +82070,7 @@ function ProfileImageEditorModal({ open, mode, initialImageUrl, initialAction = 
 										step: 2,
 										value: offsetX,
 										onChange: (e) => setOffsetX(parseInt(e.target.value, 10)),
-										className: "w-full accent-emerald-600"
+										className: "w-full accent-[#0EA5E9]"
 									})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
 										className: "flex items-center justify-between text-[11px] text-slate-500 mb-1",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
@@ -81827,7 +82087,7 @@ function ProfileImageEditorModal({ open, mode, initialImageUrl, initialAction = 
 										step: 2,
 										value: offsetY,
 										onChange: (e) => setOffsetY(parseInt(e.target.value, 10)),
-										className: "w-full accent-emerald-600"
+										className: "w-full accent-[#0EA5E9]"
 									})] })]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -82216,7 +82476,7 @@ function UserAvatar({ src, name, size = "md", isGroup = false, blocked = false, 
 		referrerPolicy: "no-referrer"
 	});
 	if (isGroup) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-		className: `${sizeCls} rounded-full bg-teal-700 text-white flex items-center justify-center font-bold shrink-0 border border-white/20 ${className}`,
+		className: `${sizeCls} rounded-full bg-[#0284c7] text-white flex items-center justify-center font-bold shrink-0 border border-white/20 ${className}`,
 		"aria-label": name || "Group chat",
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: size === "sm" ? "w-4 h-4" : "w-5 h-5" })
 	});
@@ -84734,7 +84994,7 @@ function IncomingCallOverlay() {
 		"aria-modal": "true",
 		"aria-label": "Incoming PK Chat Call",
 		className: "fixed inset-0 w-screen h-[100dvh] z-[95] bg-[#0B141A]/95 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white",
-		style: { backgroundImage: "radial-gradient(circle at 50% 25%, rgba(0, 168, 132, 0.24), rgba(11, 20, 26, 0.96) 65%)" },
+		style: { backgroundImage: "radial-gradient(circle at 50% 25%, rgba(56, 189, 248, 0.28), rgba(11, 20, 26, 0.96) 65%)" },
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "w-full max-w-md pt-4 text-center space-y-1.5",
@@ -84742,7 +85002,7 @@ function IncomingCallOverlay() {
 					className: "text-[11px] font-medium tracking-wide text-[#8696A0]",
 					children: ["End-to-end encrypted · ", activeIncoming.isGroup ? "Group call" : "PK Chat"]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-					className: "text-xs font-semibold text-[#25D366]",
+					className: "text-xs font-semibold text-[#38BDF8]",
 					children: [
 						activeIncoming.callType === "video" ? "PK Chat Video Call" : "PK Chat Voice Call",
 						" ·",
@@ -84758,9 +85018,9 @@ function IncomingCallOverlay() {
 						className: "relative flex items-center justify-center",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							"aria-hidden": "true",
-							className: "absolute w-36 h-36 rounded-full bg-[#25D366]/20 animate-ping"
+							className: "absolute w-36 h-36 rounded-full bg-[#38BDF8]/25 animate-ping"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "relative w-28 h-28 rounded-full bg-[#1F2C34] border-2 border-[#25D366]/60 flex items-center justify-center text-3xl font-bold text-white shadow-[0_12px_40px_rgba(0,0,0,0.55)]",
+							className: "relative w-28 h-28 rounded-full bg-[#0C2D48]/85 border-2 border-[#38BDF8]/70 flex items-center justify-center text-3xl font-bold text-white shadow-[0_12px_40px_rgba(14,165,233,0.4)]",
 							children: activeIncoming.callerName ? activeIncoming.callerName.split(/\s+/).slice(0, 2).map((p) => p[0]?.toUpperCase() || "").join("") || "PK" : activeIncoming.callType === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-11 h-11 text-white" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-11 h-11 text-white" })
 						})]
 					}),
@@ -84810,7 +85070,7 @@ function IncomingCallOverlay() {
 						type: "button",
 						onClick: () => void handleAnswer(),
 						"aria-label": "Accept",
-						className: "w-16 h-16 rounded-full bg-[#25D366] hover:bg-[#1EBE5D] text-white flex items-center justify-center shadow-[0_10px_30px_rgba(37,211,102,0.55)] ring-4 ring-[#25D366]/30 active:scale-95 transition-all animate-pulse",
+						className: "w-16 h-16 rounded-full pk-sky-glass-btn text-white flex items-center justify-center ring-4 ring-[#38BDF8]/35 active:scale-95 transition-all animate-pulse",
 						children: activeIncoming.callType === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-7 h-7" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-7 h-7" })
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						className: "text-xs font-semibold text-white/90",
@@ -97975,7 +98235,7 @@ function PkUnityEmblemSvg({ size = 56, className = "" }) {
 					stopColor: "#38BDF8"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
 					offset: "100%",
-					stopColor: "#128C7E"
+					stopColor: "#0284C7"
 				})]
 			})] }),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
@@ -98039,7 +98299,7 @@ function PkUnityEmblemSvg({ size = 56, className = "" }) {
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
 				d: "M87 44 C91 41, 95 40, 98 41 C95 44, 91 46, 87 44 Z",
-				fill: "#86EFAC"
+				fill: "#BAE6FD"
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
 				cx: "40",
@@ -100299,6 +100559,7 @@ function ScreenNavigator({ children }) {
 	const [rememberDraft, setRememberDraft] = (0, import_react.useState)(null);
 	const [pendingRemindersCount, setPendingRemindersCount] = (0, import_react.useState)(() => getActivePendingRemindersCount(userProfile?.uid));
 	const [dialPadModeActive, setDialPadModeActive] = (0, import_react.useState)(false);
+	const [groupsTabActive, setGroupsTabActive] = (0, import_react.useState)(false);
 	const [sosHoldProgress, setSosHoldProgress] = (0, import_react.useState)(0);
 	const [sosFeedbackToast, setSosFeedbackToast] = (0, import_react.useState)(null);
 	const sosPressTimerRef = (0, import_react.useRef)(null);
@@ -100957,69 +101218,59 @@ function ScreenNavigator({ children }) {
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", {
 				"aria-label": "Mobile Bottom Navigation",
-				className: "lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]",
+				className: "lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-sky-400/15 shadow-[0_-4px_18px_rgba(14,165,233,0.14)]",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "h-[64px] min-h-[64px] grid grid-cols-5 items-center px-1",
+					className: "h-[64px] min-h-[64px] grid grid-cols-4 items-center px-1.5",
 					children: [
 						{
 							key: "chats",
 							label: t("nav.chats", "Chats"),
 							icon: MessageSquare,
-							isLiveClass: false,
 							hasBadge: false,
-							isActive: activeScreen === "chat_list" || activeScreen === "individual_chat" || activeScreen === "group_chat" || activeScreen === "home",
+							isActive: !groupsTabActive && (activeScreen === "chat_list" || activeScreen === "individual_chat" || activeScreen === "home"),
 							onSelect: () => {
 								setDialPadModeActive(false);
+								setGroupsTabActive(false);
 								setActiveScreen("chat_list");
+								window.setTimeout(() => window.dispatchEvent(new CustomEvent("pkchat-set-chat-filter", { detail: "all" })), 40);
 							}
 						},
 						{
 							key: "updates",
 							label: t("nav.updates", "Updates"),
 							icon: CircleDot,
-							isLiveClass: false,
 							hasBadge: unseenStatusCount > 0,
 							isActive: activeScreen === "status_updates",
 							onSelect: () => {
 								setDialPadModeActive(false);
+								setGroupsTabActive(false);
 								setActiveScreen("status_updates");
+							}
+						},
+						{
+							key: "groups",
+							label: "Groups",
+							icon: Users,
+							hasBadge: false,
+							isActive: activeScreen === "group_chat" || groupsTabActive && activeScreen === "chat_list",
+							onSelect: () => {
+								setDialPadModeActive(false);
+								setGroupsTabActive(true);
+								setActiveScreen("chat_list");
+								window.setTimeout(() => window.dispatchEvent(new CustomEvent("pkchat-set-chat-filter", { detail: "groups" })), 40);
 							}
 						},
 						{
 							key: "calls",
 							label: t("nav.calls", "Calls"),
 							icon: Phone,
-							isLiveClass: false,
 							hasBadge: false,
 							isActive: activeScreen === "audio_call" || activeScreen === "video_call",
 							onSelect: () => {
 								setDialPadModeActive(false);
+								setGroupsTabActive(false);
 								setActiveScreen("audio_call");
 								window.setTimeout(() => window.dispatchEvent(new CustomEvent("pkchat-calls-mode", { detail: "calls" })), 50);
-							}
-						},
-						{
-							key: "pk_live_class",
-							label: "Live Class",
-							icon: PkLiveClassIcon,
-							isLiveClass: true,
-							hasBadge: false,
-							isActive: activeScreen === "class_room",
-							onSelect: () => {
-								setDialPadModeActive(false);
-								setActiveScreen("class_room");
-							}
-						},
-						{
-							key: "settings",
-							label: "Settings",
-							icon: User,
-							isLiveClass: false,
-							hasBadge: false,
-							isActive: activeScreen === "profile" || activeScreen === "wallpaper_gallery" || activeScreen === "translation_settings" || activeScreen === "privacy_security" || activeScreen === "app_lock" || activeScreen === "subscription" || activeScreen === "payment_status" || activeScreen === "help_support",
-							onSelect: () => {
-								setDialPadModeActive(false);
-								setActiveScreen("profile");
 							}
 						}
 					].map((tab) => {
@@ -101027,13 +101278,13 @@ function ScreenNavigator({ children }) {
 						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: tab.onSelect,
-							className: `relative h-[64px] flex flex-col items-center justify-center text-[12px] font-medium transition-colors ${tab.isLiveClass ? "text-[#0284c7] dark:text-[#38bdf8] font-bold" : tab.isActive ? "text-[#0284c7] dark:text-[#38bdf8] font-bold" : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"}`,
+							className: `relative h-[64px] flex flex-col items-center justify-center text-[12px] font-medium transition-colors ${tab.isActive ? "text-[#0284C7] dark:text-[#38BDF8] font-bold" : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"}`,
 							children: [
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: `w-[64px] max-w-[92%] h-[32px] rounded-full flex items-center justify-center transition-all ${tab.isLiveClass ? tab.isActive ? "bg-gradient-to-r from-[#0284c7] to-[#00b4d8] text-white shadow-[0_2px_12px_rgba(2,132,199,0.45)]" : "bg-sky-100/80 dark:bg-sky-900/40 ring-1 ring-[#38bdf8]/60 text-[#0284c7] dark:text-[#38bdf8]" : tab.isActive ? "bg-sky-100/90 dark:bg-[#0284c7]/25" : ""}`,
+									className: `w-[64px] max-w-[92%] h-[32px] rounded-full flex items-center justify-center transition-all ${tab.isActive ? "pk-sky-glass-pill text-[#0284C7] dark:text-[#38BDF8]" : ""}`,
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-[24px] h-[24px]" })
 								}),
-								tab.hasBadge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute top-1.5 right-3.5 w-2 h-2 rounded-full bg-[#0284c7] dark:bg-[#38bdf8]" }),
+								tab.hasBadge && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute top-1.5 right-6 w-2 h-2 rounded-full bg-[#0EA5E9] dark:bg-[#38BDF8]" }),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "mt-0.5 text-[12px] truncate max-w-full px-0.5 leading-tight",
 									children: tab.label
@@ -101179,7 +101430,7 @@ var FESTIVAL_3D_CARDS = [
 		effectTa: "நட்பு நல்வாழ்த்து",
 		animation: "friend",
 		text: "🤝💛✨ என் இனிய நண்பருக்கு இனிய நண்பர்கள் தின நல்வாழ்த்துகள்! Happy Friendship Day!",
-		gradient: "from-teal-600 via-emerald-600 to-cyan-700"
+		gradient: "from-sky-500 via-blue-600 to-cyan-600"
 	},
 	{
 		id: "fest_valentines",
@@ -101287,7 +101538,7 @@ var CHAT_ANIMATION_META = {
 		emoji: "🤝",
 		title: "Friendship Day 🤝💛 · இனிய நண்பர்கள் தின நல்வாழ்த்துகள்!",
 		subtitle: "நல்ல நட்பு என்றென்றும் · Celebrating loyal friendship worldwide",
-		gradient: "from-teal-600 via-emerald-600 to-cyan-700 text-white",
+		gradient: "from-sky-500 via-blue-600 to-cyan-600 text-white",
 		floaters: [
 			"🤝",
 			"💛",
@@ -102735,7 +102986,7 @@ function getDocExtensionBadge(fileName, mimeType) {
 		colorClass: "bg-slate-700 text-white"
 	};
 }
-function readFileAsDataUrl(file) {
+function readFileAsDataUrl$1(file) {
 	return new Promise((resolve, reject) => {
 		const reader = new FileReader();
 		reader.onload = () => {
@@ -102761,7 +103012,7 @@ function loadHtmlImage(src) {
 async function compressChatPhoto(file) {
 	if (!file.type.startsWith("image/")) throw new Error("Please choose a valid image file (JPEG, PNG, or WebP).");
 	if (file.size > 15728640) throw new Error("Photo is larger than 15 MB. Please choose a smaller photo.");
-	const img = await loadHtmlImage(await readFileAsDataUrl(file));
+	const img = await loadHtmlImage(await readFileAsDataUrl$1(file));
 	const dimensionSteps = [
 		1280,
 		960,
@@ -102804,7 +103055,7 @@ async function compressChatPhoto(file) {
 */
 async function prepareDocumentAttachment(file) {
 	if (file.size > 245760) throw new Error(`"${file.name}" is ${formatFileSize(file.size)}. Direct cloud document attachments support files up to 240 KB so recipients can download them safely.`);
-	const dataUrl = await readFileAsDataUrl(file);
+	const dataUrl = await readFileAsDataUrl$1(file);
 	if (dataUrl.length > FIRESTORE_MEDIA_SAFE_CHAR_LIMIT) throw new Error(`"${file.name}" exceeds the 330 KB encrypted document packet limit. Choose a smaller file.`);
 	return {
 		dataUrl,
@@ -102878,6 +103129,516 @@ function triggerMediaDownload(dataUrl, fileName) {
 		document.body.removeChild(a);
 	} catch {}
 }
+// src/lib/soundmojis.ts
+var SOUNDMOJIS = [
+	{
+		id: "clap",
+		emoji: "👏",
+		label: "Applause"
+	},
+	{
+		id: "laugh",
+		emoji: "😂",
+		label: "Laugh"
+	},
+	{
+		id: "drum",
+		emoji: "🥁",
+		label: "Drumroll"
+	},
+	{
+		id: "party",
+		emoji: "🎉",
+		label: "Party Pop",
+		effect: "confetti"
+	},
+	{
+		id: "heart",
+		emoji: "❤️",
+		label: "Heartbeat",
+		effect: "hearts"
+	}
+];
+var THREE_D_LIVE_EMOJIS = [
+	{
+		emoji: "❤️",
+		label: "3D Heart",
+		effect: "hearts"
+	},
+	{
+		emoji: "😘",
+		label: "Kiss Blow",
+		effect: "hearts"
+	},
+	{
+		emoji: "🎂",
+		label: "Birthday Cake",
+		effect: "confetti"
+	},
+	{
+		emoji: "🎉",
+		label: "Confetti Party",
+		effect: "confetti"
+	},
+	{
+		emoji: "🥳",
+		label: "Celebration",
+		effect: "confetti"
+	},
+	{
+		emoji: "🔥",
+		label: "Fire Sparks",
+		effect: "sparks"
+	},
+	{
+		emoji: "🚀",
+		label: "Rocket Launch",
+		effect: "sparks"
+	},
+	{
+		emoji: "❄️",
+		label: "Snowfall",
+		effect: "weather"
+	},
+	{
+		emoji: "🌧️",
+		label: "Rain Shower",
+		effect: "weather"
+	},
+	{
+		emoji: "😍",
+		label: "Heart Eyes",
+		effect: "hearts"
+	},
+	{
+		emoji: "😂",
+		label: "Joy Laugh"
+	},
+	{
+		emoji: "🙏",
+		label: "Vanakkam"
+	},
+	{
+		emoji: "👏",
+		label: "Bravo Clap"
+	},
+	{
+		emoji: "🌟",
+		label: "Sparkle Star",
+		effect: "sparks"
+	},
+	{
+		emoji: "💎",
+		label: "Sky Diamond"
+	}
+];
+var FULL_SCREEN_EFFECT_CONFIG = {
+	hearts: {
+		title: "Hearts Burst",
+		particles: [
+			"❤️",
+			"💖",
+			"😘",
+			"💕",
+			"🩵"
+		],
+		animationClass: "animate-pk-heart-rise",
+		accentGradient: "from-rose-500/20 via-sky-400/15 to-pink-500/20"
+	},
+	confetti: {
+		title: "Celebration Confetti",
+		particles: [
+			"🎉",
+			"🥳",
+			"🎂",
+			"✨",
+			"🎊",
+			"🎈"
+		],
+		animationClass: "animate-pk-confetti-fall",
+		accentGradient: "from-sky-400/20 via-amber-400/15 to-cyan-400/20"
+	},
+	sparks: {
+		title: "Fire & Rocket Sparks",
+		particles: [
+			"🔥",
+			"🚀",
+			"✨",
+			"⚡",
+			"💫"
+		],
+		animationClass: "animate-pk-heart-rise",
+		accentGradient: "from-amber-500/20 via-orange-500/15 to-sky-400/20"
+	},
+	weather: {
+		title: "Sky Weather Magic",
+		particles: [
+			"❄️",
+			"🌧️",
+			"💧",
+			"✨",
+			"🌨️"
+		],
+		animationClass: "animate-pk-confetti-fall",
+		accentGradient: "from-sky-400/25 via-cyan-300/20 to-blue-500/20"
+	}
+};
+var QUICK_REACTION_EMOJIS = [
+	"❤️",
+	"😂",
+	"😮",
+	"😢",
+	"🙏",
+	"👍"
+];
+var sharedAudioCtx = null;
+function getAudioContext() {
+	if (typeof window === "undefined") return null;
+	try {
+		const AudioCtx = window.AudioContext || window.webkitAudioContext;
+		if (!AudioCtx) return null;
+		if (!sharedAudioCtx) sharedAudioCtx = new AudioCtx();
+		if (sharedAudioCtx.state === "suspended") sharedAudioCtx.resume().catch(() => {});
+		return sharedAudioCtx;
+	} catch {
+		return null;
+	}
+}
+/**
+* Synthesizes expressive Web Audio Soundmoji effects for 👏 😂 🥁 🎉 ❤️ without external files.
+*/
+function playSoundmojiAudio(idOrEmoji) {
+	const ctx = getAudioContext();
+	if (!ctx) return;
+	const normalized = idOrEmoji.includes("👏") || idOrEmoji === "clap" ? "clap" : idOrEmoji.includes("😂") || idOrEmoji === "laugh" ? "laugh" : idOrEmoji.includes("🥁") || idOrEmoji === "drum" ? "drum" : idOrEmoji.includes("🎉") || idOrEmoji === "party" ? "party" : idOrEmoji.includes("❤️") || idOrEmoji === "heart" ? "heart" : null;
+	if (!normalized) return;
+	try {
+		const now = ctx.currentTime;
+		if (normalized === "clap") {
+			[
+				0,
+				.09,
+				.19,
+				.3,
+				.42
+			].forEach((offset, i) => {
+				const bufferSize = Math.floor(ctx.sampleRate * .06);
+				const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+				const data = buffer.getChannelData(0);
+				for (let j = 0; j < bufferSize; j++) data[j] = (Math.random() * 2 - 1) * Math.exp(-j / (bufferSize * .3));
+				const noise = ctx.createBufferSource();
+				noise.buffer = buffer;
+				const filter = ctx.createBiquadFilter();
+				filter.type = "bandpass";
+				filter.frequency.value = 1250 + i * 160;
+				const gain = ctx.createGain();
+				gain.gain.setValueAtTime(.22, now + offset);
+				gain.gain.exponentialRampToValueAtTime(.001, now + offset + .06);
+				noise.connect(filter).connect(gain).connect(ctx.destination);
+				noise.start(now + offset);
+			});
+			return;
+		}
+		if (normalized === "laugh") {
+			[
+				587,
+				523,
+				493,
+				440,
+				523
+			].forEach((freq, i) => {
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.type = "triangle";
+				const t = now + i * .1;
+				osc.frequency.setValueAtTime(freq, t);
+				osc.frequency.exponentialRampToValueAtTime(freq * 1.18, t + .045);
+				osc.frequency.exponentialRampToValueAtTime(freq * .85, t + .09);
+				gain.gain.setValueAtTime(.16, t);
+				gain.gain.exponentialRampToValueAtTime(.001, t + .095);
+				osc.connect(gain).connect(ctx.destination);
+				osc.start(t);
+				osc.stop(t + .1);
+			});
+			return;
+		}
+		if (normalized === "drum") {
+			[
+				0,
+				.08,
+				.16,
+				.24,
+				.32,
+				.42
+			].forEach((offset, i) => {
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.type = "sine";
+				const t = now + offset;
+				osc.frequency.setValueAtTime(i === 5 ? 190 : 145, t);
+				osc.frequency.exponentialRampToValueAtTime(52, t + .09);
+				gain.gain.setValueAtTime(i === 5 ? .34 : .2, t);
+				gain.gain.exponentialRampToValueAtTime(.001, t + .1);
+				osc.connect(gain).connect(ctx.destination);
+				osc.start(t);
+				osc.stop(t + .11);
+			});
+			return;
+		}
+		if (normalized === "party") {
+			[
+				523.25,
+				659.25,
+				783.99,
+				1046.5
+			].forEach((freq, i) => {
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.type = "sine";
+				const t = now + i * .075;
+				osc.frequency.setValueAtTime(freq, t);
+				gain.gain.setValueAtTime(.16, t);
+				gain.gain.exponentialRampToValueAtTime(.001, t + .24);
+				osc.connect(gain).connect(ctx.destination);
+				osc.start(t);
+				osc.stop(t + .25);
+			});
+			return;
+		}
+		if (normalized === "heart") {
+			[0, .18].forEach((offset, i) => {
+				const osc = ctx.createOscillator();
+				const gain = ctx.createGain();
+				osc.type = "sine";
+				const t = now + offset;
+				osc.frequency.setValueAtTime(i === 0 ? 118 : 102, t);
+				osc.frequency.exponentialRampToValueAtTime(48, t + .14);
+				gain.gain.setValueAtTime(.32, t);
+				gain.gain.exponentialRampToValueAtTime(.001, t + .15);
+				osc.connect(gain).connect(ctx.destination);
+				osc.start(t);
+				osc.stop(t + .16);
+			});
+			const chime = ctx.createOscillator();
+			const chimeGain = ctx.createGain();
+			chime.type = "sine";
+			chime.frequency.setValueAtTime(880, now + .24);
+			chimeGain.gain.setValueAtTime(.1, now + .24);
+			chimeGain.gain.exponentialRampToValueAtTime(.001, now + .56);
+			chime.connect(chimeGain).connect(ctx.destination);
+			chime.start(now + .24);
+			chime.stop(now + .58);
+		}
+	} catch {}
+}
+/**
+* Splits a string into grapheme clusters (falling back to codepoint regex when Intl.Segmenter is unavailable).
+*/
+function splitEmojiGraphemes(text) {
+	const trimmed = text.trim();
+	if (!trimmed) return [];
+	const noSpaces = trimmed.replace(/\s+/g, "");
+	if (typeof Intl !== "undefined" && "Segmenter" in Intl) try {
+		const seg = new Intl.Segmenter(void 0, { granularity: "grapheme" });
+		return Array.from(seg.segment(noSpaces), (s) => s.segment);
+	} catch {}
+	return Array.from(noSpaces);
+}
+/**
+* Returns true if the message consists exclusively of 1 to 3 emojis (renders as Large Animated 3D Emojis).
+*/
+function isLarge3DEmojiMessage(text) {
+	const trimmed = (text || "").trim();
+	if (!trimmed || trimmed.length > 28) return false;
+	if (/[A-Za-z0-9]/.test(trimmed)) return false;
+	const graphemes = splitEmojiGraphemes(trimmed);
+	if (graphemes.length < 1 || graphemes.length > 3) return false;
+	const emojiPattern = /\p{Extended_Pictographic}/u;
+	return graphemes.every((g) => emojiPattern.test(g));
+}
+/**
+* Detects full-screen emoji effects for special emojis:
+* - ❤️ / 😘 -> hearts
+* - 🎂 / 🎉 / 🥳 -> confetti
+* - 🔥 / 🚀 -> sparks
+* - ❄️ / 🌧️ -> weather
+*/
+function detectFullScreenEmojiEffect(text) {
+	const t = text || "";
+	if (t.includes("❤️") || t.includes("❤") || t.includes("😘")) return "hearts";
+	if (t.includes("🎂") || t.includes("🎉") || t.includes("🥳")) return "confetti";
+	if (t.includes("🔥") || t.includes("🚀")) return "sparks";
+	if (t.includes("❄️") || t.includes("❄") || t.includes("🌧️") || t.includes("🌧")) return "weather";
+	return null;
+}
+/**
+* Formats a `datetime-local` input value for "Tonight 12:00 AM" (the upcoming midnight).
+*/
+function getTonightMidnightDate() {
+	const now = /* @__PURE__ */ new Date();
+	return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+}
+function toLocalDateTimeInputValue(date) {
+	const pad = (n) => String(n).padStart(2, "0");
+	return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+// src/lib/chatThemes.ts
+var CHAT_THEME_PRESETS = [
+	{
+		id: "sky_doodle",
+		label: "Sky Doodle (Default)",
+		backgroundCss: "linear-gradient(160deg, #EAF6FF 0%, #DFF1FF 52%, #EEF8FF 100%)",
+		previewSwatch: "linear-gradient(135deg, #E0F2FE, #BAE6FD)"
+	},
+	{
+		id: "crystal_ice",
+		label: "Crystal Ice Glass",
+		backgroundCss: "linear-gradient(145deg, #F0F9FF 0%, #BAE6FD 50%, #E0F2FE 100%)",
+		previewSwatch: "linear-gradient(135deg, #F0F9FF, #7DD3FC)"
+	},
+	{
+		id: "azure_horizon",
+		label: "Azure Horizon",
+		backgroundCss: "linear-gradient(155deg, #E0F2FE 0%, #93C5FD 55%, #DBEAFE 100%)",
+		previewSwatch: "linear-gradient(135deg, #38BDF8, #60A5FA)"
+	},
+	{
+		id: "frost_lavender",
+		label: "Frost Sky Mist",
+		backgroundCss: "linear-gradient(150deg, #EEF2FF 0%, #E0F2FE 55%, #F0F9FF 100%)",
+		previewSwatch: "linear-gradient(135deg, #C7D2FE, #BAE6FD)"
+	},
+	{
+		id: "deep_ocean_night",
+		label: "Deep Ocean Night",
+		backgroundCss: "linear-gradient(160deg, #071A2F 0%, #0C2D48 55%, #0B192C 100%)",
+		previewSwatch: "linear-gradient(135deg, #0C4A6E, #082F49)"
+	},
+	{
+		id: "arctic_aurora",
+		label: "Arctic Cyan Glow",
+		backgroundCss: "linear-gradient(145deg, #ECFEFF 0%, #CFFAFE 48%, #E0F2FE 100%)",
+		previewSwatch: "linear-gradient(135deg, #67E8F9, #38BDF8)"
+	}
+];
+function readFileAsDataUrl(file) {
+	return new Promise((resolve, reject) => {
+		const reader = new FileReader();
+		reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(/* @__PURE__ */ new Error("Could not read wallpaper image."));
+		reader.onerror = () => reject(/* @__PURE__ */ new Error("Failed to read wallpaper image."));
+		reader.readAsDataURL(file);
+	});
+}
+function loadImg(src) {
+	return new Promise((resolve, reject) => {
+		const img = new Image();
+		img.onload = () => resolve(img);
+		img.onerror = () => reject(/* @__PURE__ */ new Error("Could not decode wallpaper image."));
+		img.src = src;
+	});
+}
+/**
+* Compresses a gallery wallpaper image to strictly < 250KB base64 JPEG for Firebase Realtime Database sync.
+*/
+async function compressChatThemePhoto(file) {
+	if (!file.type.startsWith("image/")) throw new Error("Please choose a JPEG, PNG, or WebP image.");
+	const img = await loadImg(await readFileAsDataUrl(file));
+	for (const maxDim of [
+		1080,
+		840,
+		640,
+		480,
+		360
+	]) {
+		const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+		const width = Math.max(1, Math.round((img.naturalWidth || maxDim) * scale));
+		const height = Math.max(1, Math.round((img.naturalHeight || maxDim) * scale));
+		const canvas = document.createElement("canvas");
+		canvas.width = width;
+		canvas.height = height;
+		const ctx = canvas.getContext("2d");
+		if (!ctx) throw new Error("Canvas unavailable.");
+		ctx.drawImage(img, 0, 0, width, height);
+		for (const q of [
+			.76,
+			.62,
+			.48,
+			.36,
+			.26
+		]) {
+			const encoded = canvas.toDataURL("image/jpeg", q);
+			if (encoded.length <= 248e3) return encoded;
+		}
+	}
+	throw new Error("Could not compress wallpaper under 250 KB.");
+}
+var LOCAL_THEMES_KEY = "pkchat_local_chat_themes_v1";
+var MUTED_CHATS_KEY = "pkchat_muted_chats_v1";
+var LOCKED_CHATS_KEY = "pkchat_locked_chats_v1";
+var STARRED_MSGS_KEY = "pkchat_starred_messages_v1";
+function safeJsonParse(raw, fallback) {
+	if (!raw) return fallback;
+	try {
+		return JSON.parse(raw);
+	} catch {
+		return fallback;
+	}
+}
+function loadLocalChatThemes() {
+	if (typeof window === "undefined") return {};
+	return safeJsonParse(window.localStorage.getItem(LOCAL_THEMES_KEY), {});
+}
+function saveLocalChatTheme(chatId, theme) {
+	const current = loadLocalChatThemes();
+	if (!theme) delete current[chatId];
+	else current[chatId] = theme;
+	try {
+		window.localStorage.setItem(LOCAL_THEMES_KEY, JSON.stringify(current));
+	} catch {}
+	return current;
+}
+function loadMutedChatIds() {
+	if (typeof window === "undefined") return [];
+	return safeJsonParse(window.localStorage.getItem(MUTED_CHATS_KEY), []);
+}
+function toggleMutedChatId(chatId) {
+	const current = new Set(loadMutedChatIds());
+	if (current.has(chatId)) current.delete(chatId);
+	else current.add(chatId);
+	const next = Array.from(current);
+	try {
+		window.localStorage.setItem(MUTED_CHATS_KEY, JSON.stringify(next));
+	} catch {}
+	return next;
+}
+function loadLockedChatIds() {
+	if (typeof window === "undefined") return [];
+	return safeJsonParse(window.localStorage.getItem(LOCKED_CHATS_KEY), []);
+}
+function toggleLockedChatId(chatId) {
+	const current = new Set(loadLockedChatIds());
+	if (current.has(chatId)) current.delete(chatId);
+	else current.add(chatId);
+	const next = Array.from(current);
+	try {
+		window.localStorage.setItem(LOCKED_CHATS_KEY, JSON.stringify(next));
+	} catch {}
+	return next;
+}
+function loadStarredMessageIds() {
+	if (typeof window === "undefined") return [];
+	return safeJsonParse(window.localStorage.getItem(STARRED_MSGS_KEY), []);
+}
+function toggleStarredMessageId(messageId) {
+	const current = new Set(loadStarredMessageIds());
+	if (current.has(messageId)) current.delete(messageId);
+	else current.add(messageId);
+	const next = Array.from(current);
+	try {
+		window.localStorage.setItem(STARRED_MSGS_KEY, JSON.stringify(next));
+	} catch {}
+	return next;
+}
 // src/components/ChatWorkspace.tsx
 var TANGLISH_GREETING_CARDS = [
 	{
@@ -102935,96 +103696,6 @@ var TANGLISH_GREETING_CARDS = [
 		tanglish: "Iniya Thirumana Vaazhthukkal! Happy Wedding Day!",
 		meaning: "Warm Wedding wishes for a lifetime of joy!",
 		gradient: "from-blue-600 to-indigo-700"
-	}
-];
-var WHATSAPP_ANIMATED_EMOJIS = [
-	{
-		emoji: "❤️",
-		label: "Heart"
-	},
-	{
-		emoji: "🫂",
-		label: "Take Care"
-	},
-	{
-		emoji: "😂",
-		label: "Laugh"
-	},
-	{
-		emoji: "😍",
-		label: "Love"
-	},
-	{
-		emoji: "🔥",
-		label: "Fire"
-	},
-	{
-		emoji: "🎉",
-		label: "Party"
-	},
-	{
-		emoji: "👏",
-		label: "Clap"
-	},
-	{
-		emoji: "🙏",
-		label: "Thanks"
-	},
-	{
-		emoji: "😘",
-		label: "Kiss"
-	},
-	{
-		emoji: "🥳",
-		label: "Celebrate"
-	},
-	{
-		emoji: "💐",
-		label: "Flowers"
-	},
-	{
-		emoji: "🎂",
-		label: "Birthday"
-	},
-	{
-		emoji: "💒",
-		label: "Wedding"
-	},
-	{
-		emoji: "🕊️",
-		label: "Peace"
-	},
-	{
-		emoji: "✨",
-		label: "Sparkle"
-	},
-	{
-		emoji: "💯",
-		label: "100"
-	},
-	{
-		emoji: "😭",
-		label: "Cry"
-	},
-	{
-		emoji: "🤣",
-		label: "ROFL"
-	},
-	{
-		emoji: "😎",
-		label: "Cool"
-	},
-	{
-		emoji: "🫶",
-		label: "Heart Hands"
-	},
-	{
-		emoji: "🌟",
-		label: "Star"
-	},
-	{
-		emoji: "🪔",
-		label: "Lamp"
 	}
 ];
 var WHATSAPP_STANDARD_EMOJIS = [
@@ -103180,7 +103851,30 @@ function parseConsentProtectedMedia(text) {
 		cleanText: text.slice(17).trim()
 	};
 }
-var WHATSAPP_DOODLE_PATTERN_URI = `url("data:image/svg+xml,%3Csvg width='180' height='180' viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%238c7e6a' stroke-width='1.3' stroke-opacity='0.16'%3E%3Ccircle cx='28' cy='28' r='10'/%3E%3Cpath d='M24 26h.01M32 26h.01M24 31c2.5 2.5 5.5 2.5 8 0'/%3E%3Crect x='82' y='16' width='22' height='16' rx='4'/%3E%3Cpath d='M86 32l-3 5 7-5'/%3E%3Cpath d='M145 24l4-4 4 4-4 10z'/%3E%3Ccircle cx='149' cy='68' r='8'/%3E%3Cpath d='M149 60v-4M149 80v-4M141 68h-4M161 68h-4'/%3E%3Cpath d='M22 86c0-6 10-6 10 0 0 4-5 8-5 8s-5-4-5-8z'/%3E%3Crect x='76' y='78' width='20' height='14' rx='3'/%3E%3Ccircle cx='86' cy='85' r='3.5'/%3E%3Cpath d='M36 138c6-10 18-10 24 0'/%3E%3Ccircle cx='48' cy='148' r='3'/%3E%3Cpath d='M110 132l8-6v16l-8-6h-6v-4z'/%3E%3Cpath d='M150 136a9 9 0 1 0-12 8l-2 5 6-2a9 9 0 0 0 8-11z'/%3E%3C/g%3E%3C/svg%3E")`;
+var THEME_NOTICE_PREFIX = "[PK_THEME_NOTICE]";
+var POLL_MESSAGE_PREFIX = "[PK_POLL]";
+function parseThemeNoticeMessage(text) {
+	if (!text.startsWith(THEME_NOTICE_PREFIX)) return null;
+	const [actorName, themeLabel] = text.slice(17).trim().split("|");
+	return {
+		actorName: (actorName || "Someone").trim(),
+		themeLabel: themeLabel?.trim()
+	};
+}
+function parsePkPollMessage(text) {
+	if (!text.startsWith(POLL_MESSAGE_PREFIX)) return null;
+	try {
+		const parsed = JSON.parse(text.slice(9));
+		if (!parsed.question || !Array.isArray(parsed.options) || parsed.options.length < 2) return null;
+		return {
+			question: String(parsed.question),
+			options: parsed.options.map((o) => String(o)).filter(Boolean).slice(0, 6)
+		};
+	} catch {
+		return null;
+	}
+}
+var WHATSAPP_DOODLE_PATTERN_URI = `url("data:image/svg+xml,%3Csvg width='180' height='180' viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%230284c7' stroke-width='1.3' stroke-opacity='0.11'%3E%3Ccircle cx='28' cy='28' r='10'/%3E%3Cpath d='M24 26h.01M32 26h.01M24 31c2.5 2.5 5.5 2.5 8 0'/%3E%3Crect x='82' y='16' width='22' height='16' rx='4'/%3E%3Cpath d='M86 32l-3 5 7-5'/%3E%3Cpath d='M145 24l4-4 4 4-4 10z'/%3E%3Ccircle cx='149' cy='68' r='8'/%3E%3Cpath d='M149 60v-4M149 80v-4M141 68h-4M161 68h-4'/%3E%3Cpath d='M22 86c0-6 10-6 10 0 0 4-5 8-5 8s-5-4-5-8z'/%3E%3Crect x='76' y='78' width='20' height='14' rx='3'/%3E%3Ccircle cx='86' cy='85' r='3.5'/%3E%3Cpath d='M36 138c6-10 18-10 24 0'/%3E%3Ccircle cx='48' cy='148' r='3'/%3E%3Cpath d='M110 132l8-6v16l-8-6h-6v-4z'/%3E%3Cpath d='M150 136a9 9 0 1 0-12 8l-2 5 6-2a9 9 0 0 0 8-11z'/%3E%3C/g%3E%3C/svg%3E")`;
 var VOICE_WAVEFORM_BARS = [
 	10,
 	18,
@@ -103215,13 +103909,16 @@ function formatVoiceSeconds(sec) {
 	const s = safe % 60;
 	return `${m}:${String(s).padStart(2, "0")}`;
 }
-function WhatsAppVoiceNoteBubble({ src, isMine, senderName, senderAvatar }) {
+function WhatsAppVoiceNoteBubble({ src, isMine, senderName, senderAvatar, targetLanguage = "ta", targetLanguageName = "Tamil / English", fallbackCaption }) {
 	const audioRef = (0, import_react.useRef)(null);
 	const [playing, setPlaying] = (0, import_react.useState)(false);
 	const [currentTime, setCurrentTime] = (0, import_react.useState)(0);
 	const [duration, setDuration] = (0, import_react.useState)(0);
 	const [rate, setRate] = (0, import_react.useState)(1);
 	const [playedOnce, setPlayedOnce] = (0, import_react.useState)(false);
+	const [transcribing, setTranscribing] = (0, import_react.useState)(false);
+	const [transcriptText, setTranscriptText] = (0, import_react.useState)(null);
+	const [transcriptErr, setTranscriptErr] = (0, import_react.useState)(null);
 	const togglePlay = () => {
 		const el = audioRef.current;
 		if (!el) return;
@@ -103237,88 +103934,162 @@ function WhatsAppVoiceNoteBubble({ src, isMine, senderName, senderAvatar }) {
 		setRate(next);
 		if (audioRef.current) audioRef.current.playbackRate = next;
 	};
+	const handleTranscribeVoiceNote = async () => {
+		if (transcribing) return;
+		setTranscribing(true);
+		setTranscriptErr(null);
+		try {
+			let audioBase64 = "";
+			let mimeType = "audio/webm";
+			if (src.startsWith("data:")) {
+				const commaIdx = src.indexOf(",");
+				mimeType = src.slice(5, commaIdx).split(";")[0] || "audio/webm";
+				audioBase64 = src.slice(commaIdx + 1);
+			} else {
+				const blob = await (await fetch(src)).blob();
+				mimeType = blob.type || "audio/webm";
+				audioBase64 = await new Promise((resolve, reject) => {
+					const reader = new FileReader();
+					reader.onload = () => {
+						const raw = typeof reader.result === "string" ? reader.result : "";
+						resolve(raw.includes(",") ? raw.split(",")[1] : raw);
+					};
+					reader.onerror = () => reject(/* @__PURE__ */ new Error("Audio read failed"));
+					reader.readAsDataURL(blob);
+				});
+			}
+			if (!audioBase64) throw new Error("Audio unavailable for transcription.");
+			const res = await transcribeAndTranslateAudio({
+				audioBase64,
+				mimeType,
+				targetLanguage,
+				targetLanguageName
+			});
+			const spoken = (res.transcript || "").trim();
+			const translated = (res.translatedText || "").trim();
+			if (spoken && translated && spoken.toLowerCase() !== translated.toLowerCase()) setTranscriptText(`${spoken}\n↳ ${translated}`);
+			else if (spoken || translated) setTranscriptText(spoken || translated);
+			else if (fallbackCaption && !fallbackCaption.startsWith("Voice note")) setTranscriptText(fallbackCaption);
+			else setTranscriptText("Voice message transcribed (no clear speech detected).");
+		} catch {
+			if (fallbackCaption && !fallbackCaption.startsWith("Voice note")) setTranscriptText(fallbackCaption);
+			else setTranscriptErr("Unable to transcribe right now. Check connection and retry.");
+		} finally {
+			setTranscribing(false);
+		}
+	};
 	const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "flex items-center gap-2.5 min-w-[235px] sm:min-w-[265px] py-0.5 select-none",
-		children: [
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
-				ref: audioRef,
-				src,
-				preload: "metadata",
-				onLoadedMetadata: (e) => {
-					const d = e.currentTarget.duration;
-					if (Number.isFinite(d) && d > 0) setDuration(d);
-				},
-				onTimeUpdate: (e) => setCurrentTime(e.currentTarget.currentTime),
-				onPlay: () => setPlaying(true),
-				onPause: () => setPlaying(false),
-				onEnded: () => {
-					setPlaying(false);
-					setCurrentTime(0);
-				},
-				className: "hidden"
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+		className: "min-w-[235px] sm:min-w-[265px] py-0.5 select-none space-y-1.5",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "flex items-center gap-2.5",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
+					ref: audioRef,
+					src,
+					preload: "metadata",
+					onLoadedMetadata: (e) => {
+						const d = e.currentTarget.duration;
+						if (Number.isFinite(d) && d > 0) setDuration(d);
+					},
+					onTimeUpdate: (e) => setCurrentTime(e.currentTarget.currentTime),
+					onPlay: () => setPlaying(true),
+					onPause: () => setPlaying(false),
+					onEnded: () => {
+						setPlaying(false);
+						setCurrentTime(0);
+					},
+					className: "hidden"
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: togglePlay,
+					"aria-label": playing ? "Pause voice note" : "Play voice note",
+					className: "w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[#0284C7] dark:text-[#38BDF8] hover:bg-sky-500/10 transition-colors",
+					children: playing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-5 h-5 fill-current" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-5 h-5 fill-current ml-0.5" })
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex-1 min-w-0 space-y-1",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "relative h-7 flex items-center gap-[2.5px]",
+						children: [VOICE_WAVEFORM_BARS.map((barH, idx) => {
+							const active = idx / VOICE_WAVEFORM_BARS.length <= progressRatio && progressRatio > 0;
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `flex-1 rounded-full transition-colors ${active ? "bg-[#0284C7] dark:bg-[#38BDF8]" : isMine ? "bg-[#0284C7]/40 dark:bg-sky-300/45" : "bg-slate-400/50 dark:bg-slate-500/60"}`,
+								style: { height: `${Math.max(4, Math.round(barH * .85))}px` }
+							}, idx);
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+							type: "range",
+							min: 0,
+							max: duration > 0 ? duration : 1,
+							step: .05,
+							value: Math.min(currentTime, duration > 0 ? duration : 1),
+							onChange: (e) => {
+								const t = Number(e.target.value);
+								setCurrentTime(t);
+								if (audioRef.current && duration > 0) audioRef.current.currentTime = t;
+							},
+							"aria-label": "Seek voice message",
+							className: "absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: playing || currentTime > 0 ? formatVoiceSeconds(currentTime) : formatVoiceSeconds(duration) }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: cycleRate,
+							className: "px-1.5 py-0.5 rounded-full bg-sky-500/15 dark:bg-white/10 text-[10px] font-bold text-[#0369A1] dark:text-[#38BDF8] hover:bg-sky-500/25",
+							title: "Playback speed",
+							children: [rate, "x"]
+						})]
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "relative shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+						src: senderAvatar,
+						name: senderName,
+						size: "sm"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: `absolute -bottom-0.5 -left-1 w-4 h-4 rounded-full flex items-center justify-center ring-2 ${isMine ? "ring-[#BAE6FD] dark:ring-sky-900" : "ring-white dark:ring-[#202C33]"} ${playedOnce ? "bg-[#0284C7] text-white" : "bg-[#0EA5E9] text-white"}`,
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-2.5 h-2.5" })
+					})]
+				})
+			]
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "pt-0.5",
+			children: [!transcriptText ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				type: "button",
-				onClick: togglePlay,
-				"aria-label": playing ? "Pause voice note" : "Play voice note",
-				className: "w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[#54656F] dark:text-[#AEBAC1] hover:bg-black/5 dark:hover:bg-white/10 transition-colors",
-				children: playing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-5 h-5 fill-current" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-5 h-5 fill-current ml-0.5" })
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex-1 min-w-0 space-y-1",
+				disabled: transcribing,
+				onClick: () => void handleTranscribeVoiceNote(),
+				className: "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/65 dark:bg-sky-950/60 hover:bg-white/90 dark:hover:bg-sky-900/70 border border-sky-300/70 dark:border-sky-700/60 text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] transition-colors disabled:opacity-60",
+				"aria-label": "Transcribe voice note",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileText, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: transcribing ? "Transcribing Tamil/English..." : "Transcribe" })]
+			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-2 rounded-xl bg-white/75 dark:bg-slate-900/75 border border-sky-200/80 dark:border-sky-800/60 text-[12px] leading-snug text-slate-800 dark:text-sky-100 whitespace-pre-wrap",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "relative h-7 flex items-center gap-[2.5px]",
-					children: [VOICE_WAVEFORM_BARS.map((barH, idx) => {
-						const active = idx / VOICE_WAVEFORM_BARS.length <= progressRatio && progressRatio > 0;
-						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: `flex-1 rounded-full transition-colors ${active ? "bg-[#53BDEB]" : isMine ? "bg-[#7A9A78]/55 dark:bg-[#8696A0]/55" : "bg-[#8696A0]/45 dark:bg-[#8696A0]/55"}`,
-							style: { height: `${Math.max(4, Math.round(barH * .85))}px` }
-						}, idx);
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-						type: "range",
-						min: 0,
-						max: duration > 0 ? duration : 1,
-						step: .05,
-						value: Math.min(currentTime, duration > 0 ? duration : 1),
-						onChange: (e) => {
-							const t = Number(e.target.value);
-							setCurrentTime(t);
-							if (audioRef.current && duration > 0) audioRef.current.currentTime = t;
-						},
-						"aria-label": "Seek voice message",
-						className: "absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-					})]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex items-center justify-between text-[11px] text-[#667781] dark:text-[#8696A0] tabular-nums",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: playing || currentTime > 0 ? formatVoiceSeconds(currentTime) : formatVoiceSeconds(duration) }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+					className: "flex items-center justify-between gap-2 mb-0.5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "text-[10px] font-bold uppercase tracking-wide text-[#0284C7] dark:text-[#38BDF8]",
+						children: "Transcript (Tamil/English)"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
-						onClick: cycleRate,
-						className: "px-1.5 py-0.5 rounded-full bg-black/10 dark:bg-white/10 text-[10px] font-bold hover:bg-black/15",
-						title: "Playback speed",
-						children: [rate, "x"]
+						onClick: () => setTranscriptText(null),
+						className: "text-[10px] text-slate-500 hover:text-slate-800 dark:hover:text-white",
+						children: "Hide"
 					})]
-				})]
-			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "relative shrink-0",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
-					src: senderAvatar,
-					name: senderName,
-					size: "sm"
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: `absolute -bottom-0.5 -left-1 w-4 h-4 rounded-full flex items-center justify-center ring-2 ${isMine ? "ring-[#DCF8C6] dark:ring-[#005C4B]" : "ring-white dark:ring-[#202C33]"} ${playedOnce ? "bg-[#53BDEB] text-white" : "bg-[#25D366] text-white"}`,
-					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-2.5 h-2.5" })
-				})]
-			})
-		]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: transcriptText })]
+			}), transcriptErr && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+				className: "mt-1 text-[11px] text-rose-600 dark:text-rose-300",
+				children: transcriptErr
+			})]
+		})]
 	});
 }
 function PkReadReceiptTick({ isSeen }) {
 	if (isSeen) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 		title: "Read",
 		"aria-label": "Read by recipient",
-		className: "inline-flex items-center shrink-0 text-[#53BDEB]",
+		className: "inline-flex items-center shrink-0 text-[#0284C7] dark:text-[#38BDF8]",
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-[15px] h-[15px] stroke-[2.3]" })
 	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -103367,7 +104138,34 @@ function ChatWorkspace() {
 	const [showOriginalMap, setShowOriginalMap] = (0, import_react.useState)({});
 	const [globalShowOriginal, setGlobalShowOriginal] = (0, import_react.useState)(languagePref?.defaultViewMode === "original");
 	const [showStickers, setShowStickers] = (0, import_react.useState)(false);
-	const [emojiPickerTab, setEmojiPickerTab] = (0, import_react.useState)("animated");
+	const [emojiPickerTab, setEmojiPickerTab] = (0, import_react.useState)("3d");
+	const [sharedChatTheme, setSharedChatTheme] = (0, import_react.useState)(null);
+	const [localChatThemes, setLocalChatThemes] = (0, import_react.useState)(() => loadLocalChatThemes());
+	const [messageMetaMap, setMessageMetaMap] = (0, import_react.useState)({});
+	const [chatSettings, setChatSettings] = (0, import_react.useState)({});
+	const [mutedChatIds, setMutedChatIds] = (0, import_react.useState)(() => loadMutedChatIds());
+	const [lockedChatIds, setLockedChatIds] = (0, import_react.useState)(() => loadLockedChatIds());
+	const [showLockedChatsFolder, setShowLockedChatsFolder] = (0, import_react.useState)(false);
+	const [starredMessageIds, setStarredMessageIds] = (0, import_react.useState)(() => loadStarredMessageIds());
+	const [activeEffectOverlay, setActiveEffectOverlay] = (0, import_react.useState)(null);
+	const effectOverlayTimerRef = (0, import_react.useRef)(null);
+	const [showChatThemeModal, setShowChatThemeModal] = (0, import_react.useState)(false);
+	const [chatThemeScope, setChatThemeScope] = (0, import_react.useState)("everyone");
+	const [chatThemeBusy, setChatThemeBusy] = (0, import_react.useState)(false);
+	const themePhotoInputRef = (0, import_react.useRef)(null);
+	const [showContactInfoModal, setShowContactInfoModal] = (0, import_react.useState)(false);
+	const [showMediaDocsModal, setShowMediaDocsModal] = (0, import_react.useState)(false);
+	const [mediaDocsTab, setMediaDocsTab] = (0, import_react.useState)("media");
+	const [showInChatSearch, setShowInChatSearch] = (0, import_react.useState)(false);
+	const [inChatSearchQuery, setInChatSearchQuery] = (0, import_react.useState)("");
+	const [showDisappearingModal, setShowDisappearingModal] = (0, import_react.useState)(false);
+	const [showPollModal, setShowPollModal] = (0, import_react.useState)(false);
+	const [pollQuestion, setPollQuestion] = (0, import_react.useState)("");
+	const [pollOptions, setPollOptions] = (0, import_react.useState)(["", ""]);
+	const [editingMsg, setEditingMsg] = (0, import_react.useState)(null);
+	const [editingMsgText, setEditingMsgText] = (0, import_react.useState)("");
+	const [swipeState, setSwipeState] = (0, import_react.useState)(null);
+	const swipeStartXRef = (0, import_react.useRef)(null);
 	const [deleteDialogMsg, setDeleteDialogMsg] = (0, import_react.useState)(null);
 	const [showTanglishCards, setShowTanglishCards] = (0, import_react.useState)(false);
 	const [showQuickCelebrations, setShowQuickCelebrations] = (0, import_react.useState)(false);
@@ -103685,6 +104483,7 @@ function ChatWorkspace() {
 		window.addEventListener("pkchat-dob-updated", onDobUpdated);
 		window.addEventListener("pkchat-autoreply-updated", onAutoReplyUpdated);
 		window.addEventListener("pkchat-chat-filter", onChatFilter);
+		window.addEventListener("pkchat-set-chat-filter", onChatFilter);
 		window.addEventListener("pkchat-quick-camera", onQuickCamera);
 		window.addEventListener(BRAND_THEME_EVENT, onBrandTheme);
 		window.addEventListener(WALLPAPER_FIT_EVENT, onWallpaperFit);
@@ -103695,6 +104494,7 @@ function ChatWorkspace() {
 			window.removeEventListener("pkchat-dob-updated", onDobUpdated);
 			window.removeEventListener("pkchat-autoreply-updated", onAutoReplyUpdated);
 			window.removeEventListener("pkchat-chat-filter", onChatFilter);
+			window.removeEventListener("pkchat-set-chat-filter", onChatFilter);
 			window.removeEventListener("pkchat-quick-camera", onQuickCamera);
 			window.removeEventListener(BRAND_THEME_EVENT, onBrandTheme);
 			window.removeEventListener(WALLPAPER_FIT_EVENT, onWallpaperFit);
@@ -103827,6 +104627,48 @@ function ChatWorkspace() {
 		activeDirectChat,
 		userProfile?.uid
 	]);
+	const launchFullScreenEffectOverlay = (0, import_react.useCallback)((type, emoji, soundmojiId) => {
+		if (soundmojiId) playSoundmojiAudio(soundmojiId);
+		setActiveEffectOverlay({
+			id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+			type,
+			emoji
+		});
+		if (effectOverlayTimerRef.current !== null) window.clearTimeout(effectOverlayTimerRef.current);
+		effectOverlayTimerRef.current = window.setTimeout(() => {
+			setActiveEffectOverlay(null);
+			effectOverlayTimerRef.current = null;
+		}, 3200);
+	}, []);
+	(0, import_react.useEffect)(() => {
+		if (!currentChatId) {
+			setSharedChatTheme(null);
+			setMessageMetaMap({});
+			setChatSettings({});
+			return;
+		}
+		const unsubTheme = subscribeSharedChatThemeFromRtdb(currentChatId, setSharedChatTheme);
+		const unsubMeta = subscribeChatMessageMetaFromRtdb(currentChatId, setMessageMetaMap);
+		const unsubSettings = subscribeChatSettingsFromRtdb(currentChatId, setChatSettings);
+		const unsubEffects = subscribeChatEffectsFromRtdb(currentChatId, (ev) => {
+			if (ev.senderUid && ev.senderUid === userProfile?.uid) return;
+			launchFullScreenEffectOverlay(ev.effectType, ev.emoji, ev.soundmojiId);
+		});
+		return () => {
+			unsubTheme();
+			unsubMeta();
+			unsubSettings();
+			unsubEffects();
+		};
+	}, [
+		currentChatId,
+		launchFullScreenEffectOverlay,
+		userProfile?.uid
+	]);
+	(0, import_react.useEffect)(() => {
+		setShowInChatSearch(false);
+		setInChatSearchQuery("");
+	}, [currentChatId]);
 	(0, import_react.useEffect)(() => {
 		if (activeScreen !== "individual_chat" && activeScreen !== "group_chat" || !userProfile?.uid) return;
 		const myUid = userProfile.uid;
@@ -103915,11 +104757,23 @@ function ChatWorkspace() {
 		setPendingAttachment(null);
 		setShowAttachMenu(false);
 		if (activeScreen === "individual_chat") setTypingStatus(currentChatId, false);
-		if (rawText) triggerAnimationEffect(rawText);
+		if (rawText) {
+			triggerAnimationEffect(rawText);
+			const detectedEffect = detectFullScreenEmojiEffect(rawText);
+			if (detectedEffect && userProfile?.uid) {
+				launchFullScreenEffectOverlay(detectedEffect, rawText.slice(0, 4));
+				triggerChatEffectInRtdb(currentChatId, {
+					effectType: detectedEffect,
+					emoji: rawText.slice(0, 4),
+					senderUid: userProfile.uid
+				});
+			}
+		}
 		try {
 			const msgType = attachmentToSend ? attachmentToSend.messageType : "text";
 			const baseAttachmentText = attachmentToSend?.messageType === "image" ? rawText || `Photo: ${attachmentToSend.mediaName}` : attachmentToSend?.messageType === "document" ? rawText || `${attachmentToSend.mediaName} (${attachmentToSend.sizeLabel})` : attachmentToSend?.messageType === "video" ? rawText || `Video: ${attachmentToSend.mediaName} (${attachmentToSend.sizeLabel})` : styledText;
 			const fallbackText = attachmentToSend && attachmentToSend.requireConsentBlur && (attachmentToSend.messageType === "image" || attachmentToSend.messageType === "video") ? `${CONSENT_BLUR_PREFIX} ${baseAttachmentText}` : baseAttachmentText;
+			const disappearingSeconds = burnAfterSeconds > 0 ? burnAfterSeconds : chatSettings.disappearingTimer === "24h" ? 86400 : chatSettings.disappearingTimer === "7d" ? 604800 : chatSettings.disappearingTimer === "90d" ? 7776e3 : void 0;
 			await sendMessage({
 				chatId: currentChatId,
 				chatType: activeScreen === "group_chat" ? "group" : "direct",
@@ -103932,7 +104786,7 @@ function ChatWorkspace() {
 				e2eeEnabled: !attachmentToSend && activeScreen === "individual_chat" ? Boolean(activeDirectChat?.e2eeEnabled) : false,
 				replyToId: replyTarget?.messageId,
 				replyToText: replyTarget?.originalText,
-				burnAfterSeconds: burnAfterSeconds > 0 ? burnAfterSeconds : void 0
+				burnAfterSeconds: disappearingSeconds
 			});
 			setReplyTarget(null);
 		} catch (err) {
@@ -103941,11 +104795,27 @@ function ChatWorkspace() {
 			setChatActionError(err instanceof Error ? err.message : "Unable to send message.");
 		}
 	};
-	const handleSendSticker = async (sticker) => {
+	const handleSendSticker = async (sticker, soundmojiId) => {
 		if (!currentChatId) return;
 		setChatActionError(null);
 		const participantIds = activeScreen === "group_chat" ? activeGroupChat?.memberIds || [userProfile?.uid || ""] : activeDirectChat?.participantIds || [userProfile?.uid || ""];
 		setShowStickers(false);
+		const detectedEffect = detectFullScreenEmojiEffect(sticker);
+		if (soundmojiId) playSoundmojiAudio(soundmojiId);
+		if (detectedEffect && userProfile?.uid) {
+			launchFullScreenEffectOverlay(detectedEffect, sticker, soundmojiId);
+			triggerChatEffectInRtdb(currentChatId, {
+				effectType: detectedEffect,
+				emoji: sticker,
+				soundmojiId,
+				senderUid: userProfile.uid
+			});
+		} else if (soundmojiId && userProfile?.uid) triggerChatEffectInRtdb(currentChatId, {
+			effectType: "sparks",
+			emoji: sticker,
+			soundmojiId,
+			senderUid: userProfile.uid
+		});
 		try {
 			await sendMessage({
 				chatId: currentChatId,
@@ -103958,6 +104828,111 @@ function ChatWorkspace() {
 		} catch (err) {
 			setChatActionError(err instanceof Error ? err.message : "Unable to send sticker.");
 		}
+	};
+	const handleApplyChatTheme = async (themeInput) => {
+		if (!currentChatId || !userProfile?.uid) return;
+		setChatThemeBusy(true);
+		setChatActionError(null);
+		try {
+			const actorName = userProfile.fullName || "You";
+			if (chatThemeScope === "everyone") {
+				await setSharedChatThemeInRtdb(currentChatId, {
+					...themeInput,
+					setByUid: userProfile.uid,
+					setByName: actorName
+				});
+				setLocalChatThemes(saveLocalChatTheme(currentChatId, null));
+				const participantIds = activeScreen === "group_chat" ? activeGroupChat?.memberIds || [userProfile.uid] : activeDirectChat?.participantIds || [userProfile.uid];
+				await sendMessage({
+					chatId: currentChatId,
+					chatType: activeScreen === "group_chat" ? "group" : "direct",
+					participantIds,
+					text: `${THEME_NOTICE_PREFIX}${actorName}|${themeInput.label}`,
+					messageType: "text",
+					e2eeEnabled: false
+				});
+				setChatSecurityToast(`✨ Chat theme "${themeInput.label}" applied for everyone.`);
+			} else {
+				const nextLocal = saveLocalChatTheme(currentChatId, {
+					...themeInput,
+					scope: "self",
+					setByUid: userProfile.uid,
+					setByName: actorName,
+					updatedAtMs: Date.now()
+				});
+				setLocalChatThemes(nextLocal);
+				setChatSecurityToast(`✨ Chat theme "${themeInput.label}" applied for you.`);
+			}
+			setShowChatThemeModal(false);
+		} catch (err) {
+			setChatActionError(err instanceof Error ? err.message : "Could not update chat theme.");
+		} finally {
+			setChatThemeBusy(false);
+		}
+	};
+	const handleChatThemePhotoUpload = async (e) => {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		setChatThemeBusy(true);
+		setChatActionError(null);
+		try {
+			const compressedDataUrl = await compressChatThemePhoto(file);
+			await handleApplyChatTheme({
+				id: `photo_${Date.now()}`,
+				label: "Custom Photo Theme",
+				kind: "photo",
+				backgroundCss: "",
+				photoDataUrl: compressedDataUrl
+			});
+		} catch (err) {
+			setChatActionError(err instanceof Error ? err.message : "Could not compress wallpaper under 250 KB.");
+			setChatThemeBusy(false);
+		}
+	};
+	const handleCreatePoll = async (e) => {
+		e.preventDefault();
+		if (!currentChatId) return;
+		const cleanQ = pollQuestion.trim();
+		const cleanOpts = pollOptions.map((o) => o.trim()).filter(Boolean);
+		if (!cleanQ || cleanOpts.length < 2) {
+			setChatActionError("Enter a poll question and at least 2 options.");
+			return;
+		}
+		const participantIds = activeScreen === "group_chat" ? activeGroupChat?.memberIds || [userProfile?.uid || ""] : activeDirectChat?.participantIds || [userProfile?.uid || ""];
+		try {
+			await sendMessage({
+				chatId: currentChatId,
+				chatType: activeScreen === "group_chat" ? "group" : "direct",
+				participantIds,
+				text: `${POLL_MESSAGE_PREFIX}${JSON.stringify({
+					question: cleanQ,
+					options: cleanOpts
+				})}`,
+				messageType: "text",
+				e2eeEnabled: false
+			});
+			setPollQuestion("");
+			setPollOptions(["", ""]);
+			setShowPollModal(false);
+		} catch (err) {
+			setChatActionError(err instanceof Error ? err.message : "Unable to send poll.");
+		}
+	};
+	const handleToggleReaction = async (messageId, emoji) => {
+		if (!currentChatId || !userProfile?.uid) return;
+		const safeUidKey = userProfile.uid.replace(/[.#$/[\]\s]/g, "_");
+		const nextEmoji = messageMetaMap[messageId]?.reactions?.[safeUidKey] === emoji ? null : emoji;
+		if (nextEmoji) spawnViberEmoji(nextEmoji);
+		await toggleMessageReactionInRtdb(currentChatId, messageId, userProfile.uid, nextEmoji);
+		setLongPressMsgId(null);
+	};
+	const handleSaveEditedMessage = async (e) => {
+		e.preventDefault();
+		if (!currentChatId || !editingMsg || !editingMsgText.trim()) return;
+		if (await editMessageInRtdb(currentChatId, editingMsg.messageId, editingMsgText.trim())) setChatSecurityToast("✏️ Message edited.");
+		setEditingMsg(null);
+		setEditingMsgText("");
 	};
 	const acquireCurrentGpsCoords = async () => {
 		const fix = await getFastAccurateGps(consentedLocation?.latitude !== void 0 && consentedLocation?.longitude !== void 0 ? {
@@ -104256,7 +105231,7 @@ function ChatWorkspace() {
 				reader.readAsDataURL(blob);
 			});
 			const base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-			if (dataUrl.length > 3e5) {
+			if (dataUrl.length > 25e4) {
 				setChatActionError("Voice note exceeded 300 KB Realtime Database limit. Please keep voice messages concise (under ~50 seconds).");
 				return;
 			}
@@ -104272,7 +105247,7 @@ function ChatWorkspace() {
 			} catch {
 				audioPreviewUrl = void 0;
 			}
-			if (!audioPreviewUrl && dataUrl.length <= 3e5) audioPreviewUrl = dataUrl;
+			if (!audioPreviewUrl && dataUrl.length <= 25e4) audioPreviewUrl = dataUrl;
 			let transcriptText = "[Voice message]";
 			try {
 				const transcribed = await transcribeAndTranslateAudio({
@@ -104535,22 +105510,34 @@ function ChatWorkspace() {
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "p-3.5 rounded-2xl bg-[#dff1ff]/82 dark:bg-slate-950 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 space-y-2.5",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center justify-between gap-2",
+						className: "flex flex-wrap items-center justify-between gap-2",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 							className: "text-xs font-bold text-[#0284c7] dark:text-[#38bdf8]",
-							children: "Celebration Broadcast Preset"
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-							type: "button",
-							onClick: () => {
-								const now = /* @__PURE__ */ new Date();
-								const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0);
-								setSchedWishDate((/* @__PURE__ */ new Date(nextMidnight.getTime() - nextMidnight.getTimezoneOffset() * 6e4)).toISOString().slice(0, 16));
-								setSchedSelectedFestival("fest_global_newyear");
-								setSchedEmoji("🎆");
-								setSchedMessage("🎆🥂✨ இனிய ஆங்கிலப் புத்தாண்டு நல்வாழ்த்துகள்! Happy Global New Year!");
-							},
-							className: "px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[11px] font-semibold",
-							children: "12:00 AM Midnight New Year"
+							children: "Celebration & Birthday Timer Presets"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-wrap items-center gap-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									const tonightMidnight = getTonightMidnightDate();
+									setSchedWishDate(toLocalDateTimeInputValue(tonightMidnight));
+									setSchedEmoji("🎂");
+									if (!schedMessage.trim()) setSchedMessage("🎂🎉🥳 Happy Birthday! இனிய பிறந்தநாள் நல்வாழ்த்துக்கள்! Wishing you endless joy & blessings at 12:00 AM!");
+								},
+								className: "px-2.5 py-1 rounded-lg pk-sky-glass-btn text-[11px] font-bold",
+								children: "⏰ Tonight 12:00 AM"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									const tonightMidnight = getTonightMidnightDate();
+									setSchedWishDate(toLocalDateTimeInputValue(tonightMidnight));
+									setSchedSelectedFestival("fest_global_newyear");
+									setSchedEmoji("🎆");
+									setSchedMessage("🎆🥂✨ இனிய ஆங்கிலப் புத்தாண்டு நல்வாழ்த்துகள்! Happy Global New Year!");
+								},
+								className: "px-2.5 py-1 rounded-lg bg-[#0284C7] hover:bg-[#0369A1] text-white text-[11px] font-semibold",
+								children: "🎆 Midnight New Year"
+							})]
 						})]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-col sm:flex-row gap-2",
@@ -104593,7 +105580,7 @@ function ChatWorkspace() {
 									setSchedAiBusy(false);
 								}
 							},
-							className: "px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap",
+							className: "px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarClock, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: schedAiBusy ? "Generating..." : "Compose Wish" })]
 						})]
 					})]
@@ -104616,7 +105603,7 @@ function ChatWorkspace() {
 					].map((em) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 						type: "button",
 						onClick: () => setSchedEmoji(em),
-						className: `px-2.5 py-1 rounded-xl border text-base ${schedEmoji === em ? "border-blue-600 bg-blue-50 dark:bg-blue-950/40" : "border-slate-200 dark:border-slate-800"}`,
+						className: `px-2.5 py-1 rounded-xl border text-base ${schedEmoji === em ? "border-[#0EA5E9] bg-sky-50 dark:bg-sky-950/40" : "border-slate-200 dark:border-slate-800"}`,
 						children: em
 					}, em))
 				}),
@@ -104624,12 +105611,12 @@ function ChatWorkspace() {
 					rows: 3,
 					value: schedMessage,
 					onChange: (e) => setSchedMessage(e.target.value),
-					placeholder: "Write your scheduled birthday, festival, or midnight New Year wish...",
+					placeholder: "Write your scheduled birthday, festival, or midnight 12:00 AM wish...",
 					className: "w-full px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/88 dark:bg-slate-950 border border-[#7dd3fc]/75 dark:border-slate-800 text-sm"
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
 					className: "block text-xs font-medium text-slate-500 mb-1",
-					children: "Future Delivery Date & Time"
+					children: "Future Delivery Date & Time (Hidden until scheduled time · Auto-delivers offline)"
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 					type: "datetime-local",
 					value: schedWishDate,
@@ -104648,6 +105635,7 @@ function ChatWorkspace() {
 							const targetDirect = activeDirectChat || directChats[0] || null;
 							const targetChatId = currentChatId || targetDirect?.chatId || groupChats[0]?.groupId || "";
 							const otherId = (activeScreen === "group_chat" ? activeGroupChat?.groupId : targetDirect?.participantIds.find((p) => p !== userProfile?.uid)) || userProfile?.uid || "";
+							const scheduledDateObj = new Date(schedWishDate);
 							await schedulePKPost({
 								postType: schedPostType,
 								receiverId: schedPostType === "chat_wish" ? otherId : "",
@@ -104655,16 +105643,26 @@ function ChatWorkspace() {
 								message: schedMessage,
 								emojiKey: schedEmoji,
 								mediaUrl: "",
-								wishTime: new Date(schedWishDate)
+								wishTime: scheduledDateObj
+							});
+							if (userProfile?.uid) saveScheduledItemToRtdb({
+								uid: userProfile.uid,
+								itemId: `sched_${Date.now()}`,
+								postType: schedPostType,
+								chatId: schedPostType === "chat_wish" ? targetChatId : "",
+								message: schedMessage,
+								emojiKey: schedEmoji,
+								scheduledAtMs: scheduledDateObj.getTime()
 							});
 							setSchedMessage("");
 							setShowScheduleModal(false);
+							setChatSecurityToast("⏰ Scheduled wish saved! Hidden until scheduled time and auto-delivers at 12:00 AM.");
 						} catch (err) {
 							setSchedError(err instanceof Error ? err.message : "Unable to schedule post");
 						}
 					},
-					className: "w-full py-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-semibold",
-					children: "Schedule in Cloud Firestore"
+					className: "w-full py-3 rounded-xl pk-sky-glass-btn text-sm font-bold",
+					children: "Schedule Wish (Auto-Deliver Offline)"
 				}),
 				scheduledPosts.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5 max-h-32 overflow-y-auto",
@@ -105897,20 +106895,47 @@ function ChatWorkspace() {
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "space-y-3",
 					children: [
+						lockedChatIds.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "rounded-2xl bg-sky-50/90 dark:bg-sky-950/35 border border-sky-200/80 dark:border-sky-800/60 overflow-hidden",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setShowLockedChatsFolder((v) => !v),
+								className: "w-full min-h-[56px] px-4 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-sky-100/70 dark:hover:bg-sky-900/40 transition-colors",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-3 min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "w-10 h-10 rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-4 h-4" })
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[15px] font-bold text-[#0F172A] dark:text-[#E9EDEF] leading-tight",
+											children: "Locked chats"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[12px] text-[#0284C7] dark:text-[#38BDF8]",
+											children: showLockedChatsFolder ? "Tap to hide locked conversations" : `${lockedChatIds.length} private chat${lockedChatIds.length > 1 ? "s" : ""} · Tap to unlock`
+										})]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "px-2.5 py-0.5 rounded-full bg-[#0EA5E9] text-white text-[11px] font-bold tabular-nums",
+									children: lockedChatIds.length
+								})]
+							})
+						}),
 						chatFilter !== "groups" && (chatFilter !== "unread" || unreadOfficialCount > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: openOfficialInboxAndMarkRead,
-							className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-[#F5F6F6] dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
+							className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-center gap-3.5 min-w-0 flex-1",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "relative shrink-0",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0284c7] to-[#0072ff] text-white flex items-center justify-center shadow-xs",
+										className: "w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0EA5E9] to-[#0284C7] text-white flex items-center justify-center shadow-xs",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShieldCheck, { className: "w-6 h-6" })
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										"aria-hidden": "true",
-										className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#25D366] border-2 border-white dark:border-[#111B21]"
+										className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]"
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0 flex-1",
@@ -105928,11 +106953,11 @@ function ChatWorkspace() {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex flex-col items-end justify-center gap-1 shrink-0",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[12px] font-medium text-[#00A884] tabular-nums",
+									className: "text-[12px] font-medium text-[#0284C7] dark:text-[#38BDF8] tabular-nums",
 									children: "Now"
 								}), unreadOfficialCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									"aria-label": `${unreadOfficialCount} unread official alerts`,
-									className: "bg-[#25D366] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums",
+									className: "bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]",
 									children: unreadOfficialCount
 								})]
 							})]
@@ -105946,11 +106971,14 @@ function ChatWorkspace() {
 								unreadCount: messages.filter((m) => m.chatId === chat.chatId && !m.deleted && m.senderId !== myUid && !(m.readBy || []).includes(myUid)).length
 							};
 						}).filter(({ chat, partner, unreadCount }) => {
+							if (lockedChatIds.includes(chat.chatId) && !showLockedChatsFolder) return false;
 							if (chatFilter === "unread" && unreadCount === 0) return false;
 							const q = chatSearchQuery.trim().toLowerCase();
 							if (!q) return true;
 							return partner.name.toLowerCase().includes(q) || (chat.lastMessage || "").toLowerCase().includes(q);
 						}).map(({ chat, partner, unreadCount }) => {
+							const isChatMuted = mutedChatIds.includes(chat.chatId);
+							const isChatLocked = lockedChatIds.includes(chat.chatId);
 							const latestOutgoing = chat.lastSenderId === userProfile?.uid ? messages.filter((m) => m.chatId === chat.chatId && m.senderId === userProfile?.uid).slice(-1)[0] : null;
 							const latestChatMessage = messages.filter((m) => m.chatId === chat.chatId && !m.deleted).slice(-1)[0];
 							const isSensitiveLastMessage = Boolean(chat.lastMessage?.includes(CONSENT_BLUR_PREFIX)) || Boolean(latestChatMessage?.originalText?.includes(CONSENT_BLUR_PREFIX));
@@ -105961,7 +106989,7 @@ function ChatWorkspace() {
 									setActiveChat(chat.chatId, "direct");
 									setActiveScreen("individual_chat");
 								},
-								className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-[#F5F6F6] dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
+								className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center gap-3.5 min-w-0 flex-1",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -105974,19 +107002,26 @@ function ChatWorkspace() {
 											className: "!w-[48px] !h-[48px]"
 										}), partner.isOnline && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 											"aria-label": "Online",
-											className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#25D366] border-2 border-white dark:border-[#111B21]"
+											className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]"
 										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "min-w-0 flex-1",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-											className: "text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug",
-											children: partner.name
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+											className: "text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "truncate",
+													children: partner.name
+												}),
+												isChatLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5 text-[#0284C7] shrink-0" }),
+												isChatMuted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-slate-400 shrink-0" })
+											]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 											className: "text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1",
 											children: [chat.lastSenderId === userProfile?.uid && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkReadReceiptTick, { isSeen: previewSeen }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "truncate",
 												children: chat.typingUserId ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "font-semibold text-[#00A884]",
+													className: "font-semibold text-[#0284C7] dark:text-[#38BDF8]",
 													children: "typing..."
 												}) : isSensitiveLastMessage ? "⬛ Sensitive Media (Tap with Age Verification)" : isSafeScannedMedia ? `📷 Photo${chat.lastMessage ? ` · ${chat.lastMessage}` : ""}` : chat.lastMessage || "Ready for encrypted messaging"
 											})]
@@ -105995,14 +107030,14 @@ function ChatWorkspace() {
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex flex-col items-end justify-center gap-1 shrink-0",
 									children: [Boolean(chat.updatedAt) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: `text-[12px] tabular-nums whitespace-nowrap ${unreadCount > 0 ? "text-[#25D366] font-semibold" : "text-[#667781] dark:text-[#8696A0]"}`,
+										className: `text-[12px] tabular-nums whitespace-nowrap ${unreadCount > 0 ? "text-[#0284C7] dark:text-[#38BDF8] font-semibold" : "text-[#667781] dark:text-[#8696A0]"}`,
 										children: formatMsgTime(chat.updatedAt)
 									}) : partner.presenceLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										className: "text-[12px] text-[#667781] dark:text-[#8696A0] tabular-nums whitespace-nowrap",
 										children: partner.presenceLabel
 									}) : null, unreadCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 										"aria-label": `${unreadCount} unread messages`,
-										className: "bg-[#25D366] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums",
+										className: "bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]",
 										children: unreadCount
 									})]
 								})]
@@ -106015,6 +107050,7 @@ function ChatWorkspace() {
 								groupUnreadCount: messages.filter((m) => m.chatId === grp.groupId && !m.deleted && m.senderId !== myUid && !(m.readBy || []).includes(myUid)).length
 							};
 						}).filter(({ grp, groupUnreadCount }) => {
+							if (lockedChatIds.includes(grp.groupId) && !showLockedChatsFolder) return false;
 							if (chatFilter === "unread" && groupUnreadCount === 0) return false;
 							const q = chatSearchQuery.trim().toLowerCase();
 							if (!q) return true;
@@ -106024,7 +107060,7 @@ function ChatWorkspace() {
 								setActiveChat(grp.groupId, "group");
 								setActiveScreen("group_chat");
 							},
-							className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-[#F5F6F6] dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
+							className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-center gap-3.5 min-w-0 flex-1",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
@@ -106034,9 +107070,16 @@ function ChatWorkspace() {
 									className: "!w-[48px] !h-[48px]"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0 flex-1",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug",
-										children: grp.name
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+										className: "text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "truncate",
+												children: grp.name
+											}),
+											lockedChatIds.includes(grp.groupId) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5 text-[#0284C7] shrink-0" }),
+											mutedChatIds.includes(grp.groupId) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-slate-400 shrink-0" })
+										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 										className: "text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug",
 										children: [
@@ -106049,18 +107092,18 @@ function ChatWorkspace() {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex flex-col items-end justify-center gap-1 shrink-0",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: `text-[12px] font-medium ${groupUnreadCount > 0 ? "text-[#25D366] font-semibold" : "text-[#667781] dark:text-[#8696A0]"}`,
+									className: `text-[12px] font-medium ${groupUnreadCount > 0 ? "text-[#0284C7] dark:text-[#38BDF8] font-semibold" : "text-[#667781] dark:text-[#8696A0]"}`,
 									children: "Group"
 								}), groupUnreadCount > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									"aria-label": `${groupUnreadCount} unread group messages`,
-									className: "bg-[#25D366] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums",
+									className: "bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]",
 									children: groupUnreadCount
 								})]
 							})]
 						}, grp.groupId)),
 						directChats.length === 0 && groupChats.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "p-8 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] text-center text-sm text-[#667781] dark:text-[#8696A0]",
-							children: "No chats found. Tap the green New Chat button below to start messaging."
+							children: "No chats found. Tap the sky-blue New Chat button below to start messaging."
 						})
 					]
 				}),
@@ -106070,7 +107113,7 @@ function ChatWorkspace() {
 					"aria-label": "New Chat",
 					title: "New Chat",
 					style: { bottom: "calc(64px + 16px + env(safe-area-inset-bottom, 0px))" },
-					className: "fixed right-4 z-40 w-[56px] h-[56px] rounded-[16px] bg-[#00A884] hover:bg-[#008F72] text-white shadow-[0_6px_20px_rgba(0,168,132,0.42)] flex items-center justify-center transition-transform active:scale-95",
+					className: "fixed right-4 z-40 w-[56px] h-[56px] rounded-[16px] pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageSquarePlus, { className: "w-6 h-6" })
 				}),
 				showNewGroup && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -106327,14 +107370,14 @@ function ChatWorkspace() {
 				className: "hidden lg:flex flex-col w-72 xl:w-80 shrink-0 border-r border-slate-200 dark:border-[#222E35] bg-white dark:bg-[#111B21]",
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "px-4 py-3 border-b border-slate-200 dark:border-[#222E35] bg-[#F0F2F5] dark:bg-[#202C33] flex items-center justify-between gap-2",
+						className: "px-4 py-3 border-b border-slate-200 dark:border-[#222E35] bg-sky-50/70 dark:bg-[#202C33] flex items-center justify-between gap-2",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 							className: "text-sm font-bold text-[#111B21] dark:text-[#E9EDEF]",
 							children: "Chats"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: () => setActiveScreen("chat_list"),
-							className: "text-xs font-semibold text-[#008069] dark:text-[#00A884] hover:underline",
+							className: "text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8] hover:underline",
 							children: "All Chats"
 						})]
 					}),
@@ -106362,7 +107405,7 @@ function ChatWorkspace() {
 									setActiveChat(chat.chatId, "direct");
 									setActiveScreen("individual_chat");
 								},
-								className: `w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors ${selected ? "bg-[#F0F2F5] dark:bg-[#2A3942]" : "hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]"}`,
+								className: `w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors ${selected ? "bg-sky-50/90 dark:bg-[#2A3942]" : "hover:bg-sky-50/40 dark:hover:bg-[#202C33]"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
 									src: p.avatar,
 									name: p.name,
@@ -106376,7 +107419,7 @@ function ChatWorkspace() {
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 										className: "text-[11px] text-[#667781] dark:text-[#8696A0] truncate",
 										children: chat.typingUserId ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "font-semibold text-[#00A884]",
+											className: "font-semibold text-[#0284C7] dark:text-[#38BDF8]",
 											children: "typing..."
 										}) : chat.lastMessage || "Ready to chat"
 									})]
@@ -106390,7 +107433,7 @@ function ChatWorkspace() {
 									setActiveChat(grp.groupId, "group");
 									setActiveScreen("group_chat");
 								},
-								className: `w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors ${selected ? "bg-[#F0F2F5] dark:bg-[#2A3942]" : "hover:bg-[#F5F6F6] dark:hover:bg-[#202C33]"}`,
+								className: `w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors ${selected ? "bg-sky-50/90 dark:bg-[#2A3942]" : "hover:bg-sky-50/40 dark:hover:bg-[#202C33]"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
 									isGroup: true,
 									name: grp.name,
@@ -106418,54 +107461,60 @@ function ChatWorkspace() {
 				className: "flex-1 min-w-0 flex flex-col",
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "h-[56px] min-h-[56px] px-2 lg:px-4 bg-[#075E54] dark:bg-[#1F2C34] text-white flex items-center justify-between gap-2 shadow-sm shrink-0",
+						className: "h-[56px] min-h-[56px] px-2 lg:px-4 pk-sky-glass-header text-white flex items-center justify-between gap-2 shadow-sm shrink-0",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center gap-2.5 min-w-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setActiveScreen("chat_list"),
-									className: "lg:hidden w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/15 shrink-0",
-									"aria-label": "Back to Chat List",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setActiveScreen("chat_list"),
+								className: "lg:hidden w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 shrink-0",
+								"aria-label": "Back to Chat List",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setShowContactInfoModal(true),
+								className: "flex items-center gap-2.5 min-w-0 text-left rounded-xl py-0.5 pr-1 hover:bg-white/10 transition-colors",
+								"aria-label": "View contact info",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
 									src: activePartner?.avatar,
 									name: currentTitle,
 									isGroup,
 									blocked: activePartner?.blocked,
 									size: "sm",
-									className: "!w-[40px] !h-[40px] border-white/25"
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "!w-[40px] !h-[40px] border-white/40"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "flex items-center gap-1.5",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-											className: "text-[16px] font-semibold text-white truncate leading-tight",
-											children: currentTitle
-										}), !isGroup && activeDirectChat?.e2eeEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											title: "End-to-End Encrypted",
-											className: "inline-flex shrink-0",
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-white/75" })
-										})]
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+												className: "text-[16px] font-semibold text-white truncate leading-tight",
+												children: currentTitle
+											}),
+											!isGroup && activeDirectChat?.e2eeEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												title: "End-to-End Encrypted",
+												className: "inline-flex shrink-0",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-white/85" })
+											}),
+											currentChatId && mutedChatIds.includes(currentChatId) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-white/85 shrink-0" })
+										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 										className: "text-[12px] truncate flex items-center gap-1.5 leading-tight mt-0.5",
 										children: (() => {
 											if (rtdbPartnerTyping || Boolean(!isGroup && activeDirectChat?.typingUserId && activeDirectChat.typingUserId !== userProfile?.uid)) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "font-semibold text-[#25D366] animate-pulse",
+												className: "font-semibold text-[#E0F2FE] animate-pulse",
 												children: "typing..."
 											});
 											if (isGroup) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/80 truncate",
+												className: "text-white/85 truncate",
 												children: `${activeGroupChat?.memberIds.length || 1} participants · Auto-translate`
 											});
 											if (intentionalDataOff) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/70",
+												className: "text-white/75",
 												children: "offline"
 											});
 											if (rtdbPartnerPresence !== null ? rtdbPartnerPresence.online : Boolean(activePartner?.isOnline)) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/90",
+												className: "text-white/95",
 												children: "online"
 											});
 											if (rtdbPartnerPresence?.lastSeenMs) {
@@ -106474,18 +107523,18 @@ function ChatWorkspace() {
 													minute: "2-digit"
 												});
 												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "text-white/75",
+													className: "text-white/80",
 													children: ["last seen today at ", timeStr]
 												});
 											}
 											return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/80 truncate",
+												className: "text-white/85 truncate",
 												children: (activePartner?.presenceLabel || "online").toLowerCase()
 											});
 										})()
 									})]
-								})
-							]
+								})]
+							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center gap-0.5 shrink-0",
 							children: [
@@ -106501,7 +107550,7 @@ function ChatWorkspace() {
 											targetPhone: isGroup ? void 0 : activePartner?.phone || void 0
 										});
 									},
-									className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/15 text-white transition-colors",
+									className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors",
 									"aria-label": "Start Video Call",
 									title: "Video Call",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-[22px] h-[22px]" })
@@ -106518,7 +107567,7 @@ function ChatWorkspace() {
 											targetPhone: isGroup ? void 0 : activePartner?.phone || void 0
 										});
 									},
-									className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/15 text-white transition-colors",
+									className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors",
 									"aria-label": "Start Audio Call",
 									title: "Audio Call",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-[22px] h-[22px]" })
@@ -106531,13 +107580,111 @@ function ChatWorkspace() {
 										onClick: () => setShowChatHeaderMenu((v) => !v),
 										"aria-label": "Chat room options",
 										"aria-expanded": showChatHeaderMenu,
-										className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/15 text-white",
+										className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-[22px] h-[22px]" })
 									}), showChatHeaderMenu && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										role: "menu",
 										"aria-label": "Chat room options menu",
-										className: "absolute right-0 mt-2 w-64 rounded-2xl bg-white dark:bg-[#233138] border border-slate-200 dark:border-[#2a3942] shadow-2xl py-1.5 z-50 text-xs text-slate-800 dark:text-[#e9edef]",
+										className: "absolute right-0 mt-2 w-64 rounded-2xl bg-white/95 dark:bg-[#1B2A34]/95 backdrop-blur-xl border border-sky-200/80 dark:border-sky-800/60 shadow-2xl py-1.5 z-50 text-xs text-slate-800 dark:text-[#e9edef]",
 										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													setShowContactInfoModal(true);
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(User, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "View contact" })]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													setMediaDocsTab("media");
+													setShowMediaDocsModal(true);
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Media, links, and docs" })]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													setShowInChatSearch((v) => !v);
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Search" })]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													if (currentChatId) {
+														const next = toggleMutedChatId(currentChatId);
+														setMutedChatIds(next);
+														setChatSecurityToast(next.includes(currentChatId) ? "🔕 Notifications muted for this chat." : "🔔 Notifications unmuted for this chat.");
+													}
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "flex items-center gap-2.5",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Mute notifications" })]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+													children: currentChatId && mutedChatIds.includes(currentChatId) ? "Muted" : "On"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													setShowDisappearingModal(true);
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "flex items-center gap-2.5",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Disappearing messages" })]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8] uppercase",
+													children: chatSettings.disappearingTimer || "Off"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													setShowChatThemeModal(true);
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-semibold text-[#0284C7] dark:text-[#38BDF8]",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat theme" })]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												role: "menuitem",
+												onClick: () => {
+													if (currentChatId) {
+														const next = toggleLockedChatId(currentChatId);
+														setLockedChatIds(next);
+														setChatSecurityToast(next.includes(currentChatId) ? "🔒 Chat moved to Locked chats folder." : "🔓 Chat removed from Locked chats folder.");
+													}
+													setShowChatHeaderMenu(false);
+												},
+												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "flex items-center gap-2.5",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat lock" })]
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+													children: currentChatId && lockedChatIds.includes(currentChatId) ? "Locked" : "Off"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "my-1 border-t border-sky-100 dark:border-sky-900/50" }),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 												type: "button",
 												role: "menuitem",
@@ -106545,26 +107692,10 @@ function ChatWorkspace() {
 													setGlobalShowOriginal((v) => !v);
 													setShowChatHeaderMenu(false);
 												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#182229] flex items-center justify-between gap-2 font-medium",
+												className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Message Translation" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[11px] font-bold text-[#00A884]",
+													className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
 													children: globalShowOriginal ? "Original" : "Translated"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setWallpaperFitMode(wallpaperFit === "contain" ? "cover" : "contain");
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#182229] flex items-center justify-between gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "flex items-center gap-2",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3.5 h-3.5 text-[#00A884]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Background Photo Fit" })]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[10px] font-bold text-[#00A884]",
-													children: wallpaperFit === "contain" ? "No Crop" : "Cover"
 												})]
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -106579,18 +107710,8 @@ function ChatWorkspace() {
 														targetId: currentChatId || void 0
 													} }));
 												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#182229] flex items-center gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3.5 h-3.5 text-[#00A884]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Set Remember Alert" })]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowChatHeaderMenu(false);
-													setActiveScreen("wallpaper_gallery");
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#182229] flex items-center gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-3.5 h-3.5 text-amber-500" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Wallpaper Gallery & Bubbles" })]
+												className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Set Remember Alert" })]
 											}),
 											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 												type: "button",
@@ -106599,13 +107720,67 @@ function ChatWorkspace() {
 													setShowPartnerTester((v) => !v);
 													setShowChatHeaderMenu(false);
 												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#182229] flex items-center gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageSquarePlus, { className: "w-3.5 h-3.5 text-[#00A884]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: showPartnerTester ? "Hide Foreign Reply Tester" : "Test Foreign Reply" })]
+												className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageSquarePlus, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: showPartnerTester ? "Hide Foreign Reply Tester" : "Test Foreign Reply" })]
 											})
 										]
 									})]
 								})
 							]
+						})]
+					}),
+					showInChatSearch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-3 py-2 bg-sky-50/95 dark:bg-[#111B21] border-b border-sky-200/80 dark:border-sky-900/50 flex items-center gap-2 shrink-0",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-4 h-4 text-[#0284C7] shrink-0" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "search",
+								autoFocus: true,
+								value: inChatSearchQuery,
+								onChange: (e) => setInChatSearchQuery(e.target.value),
+								placeholder: "Search messages in this chat...",
+								className: "flex-1 min-w-0 bg-transparent text-xs text-slate-900 dark:text-white focus:outline-none"
+							}),
+							inChatSearchQuery && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] tabular-nums",
+								children: [
+									activeMessages.filter((m) => (m.originalText || "").toLowerCase().includes(inChatSearchQuery.trim().toLowerCase())).length,
+									" ",
+									"match(es)"
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									setShowInChatSearch(false);
+									setInChatSearchQuery("");
+								},
+								"aria-label": "Close in-chat search",
+								className: "p-1 rounded-full hover:bg-sky-200/50 text-slate-600 dark:text-slate-300",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
+							})
+						]
+					}),
+					chatSettings.pinnedMessageId && chatSettings.pinnedMessageText && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-3.5 py-2 bg-white/90 dark:bg-[#182834]/95 backdrop-blur-md border-b border-sky-200/75 dark:border-sky-900/60 flex items-center justify-between gap-2.5 text-xs shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2 min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pin, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "min-w-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+									className: "text-[10px] font-bold uppercase tracking-wide text-[#0284C7] dark:text-[#38BDF8]",
+									children: ["Pinned message ", chatSettings.pinnedByName ? `· ${chatSettings.pinnedByName}` : ""]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "truncate text-slate-800 dark:text-slate-100 font-medium",
+									children: chatSettings.pinnedMessageText
+								})]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => currentChatId && void setChatPinnedMessageInRtdb(currentChatId, null),
+							className: "px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-500 hover:text-[#0284C7]",
+							title: "Unpin message",
+							children: "Unpin"
 						})]
 					}),
 					chatActionError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -106684,538 +107859,776 @@ function ChatWorkspace() {
 							})
 						]
 					}),
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#EFEAE2] dark:bg-[#0B141A]",
-						style: !userSettings?.customWallpaperData ? {
-							backgroundImage: WHATSAPP_DOODLE_PATTERN_URI,
-							backgroundRepeat: "repeat"
-						} : void 0,
-						children: [
-							userSettings?.customWallpaperData && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								"aria-hidden": "true",
-								className: "pointer-events-none select-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-									src: userSettings.customWallpaperData,
-									alt: "",
-									loading: "eager",
-									decoding: "async",
-									className: "w-full h-full object-cover object-center opacity-80 dark:opacity-40 transition-all duration-200",
-									referrerPolicy: "no-referrer"
-								})
-							}),
-							floatingEmojis.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								"aria-hidden": "true",
-								className: "pointer-events-none fixed inset-x-0 bottom-20 h-64 z-[65] overflow-hidden",
-								children: floatingEmojis.map((fe) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "animate-pk-viber-float absolute bottom-2 text-3xl select-none",
-									style: { left: `${fe.leftPct}%` },
-									children: fe.emoji
-								}, fe.id))
-							}),
-							chatAnimation && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FestivalCanvasOverlay, {
-								title: CHAT_ANIMATION_META[chatAnimation].title,
-								subtitle: CHAT_ANIMATION_META[chatAnimation].subtitle,
-								effectKind: CHAT_ANIMATION_META[chatAnimation].effectKind,
-								particleSymbol: CHAT_ANIMATION_META[chatAnimation].particleSymbol,
-								floaters: CHAT_ANIMATION_META[chatAnimation].floaters,
-								customMessage: animatedGreetingText,
-								onSameToYou: currentChatId ? async () => {
-									const replyText = `Same to You! 🤝✨ ${CHAT_ANIMATION_META[chatAnimation].emoji}`;
-									const targetParticipantIds = activeScreen === "group_chat" ? activeGroupChat?.memberIds || [userProfile?.uid || ""] : activeDirectChat?.participantIds || [userProfile?.uid || ""];
-									await sendMessage({
-										chatId: currentChatId,
-										chatType: activeScreen === "group_chat" ? "group" : "direct",
-										participantIds: targetParticipantIds,
-										text: replyText,
-										messageType: "text",
-										e2eeEnabled: activeScreen === "individual_chat" ? Boolean(activeDirectChat?.e2eeEnabled) : false
-									});
-									setChatSecurityToast("Same to You வாழ்த்துச் செய்தி வெற்றிகரமாக அனுப்பப்பட்டது! 🤝✨");
-									if (animationTimerRef.current !== null) {
-										window.clearTimeout(animationTimerRef.current);
-										animationTimerRef.current = null;
+					(() => {
+						const localTheme = currentChatId ? localChatThemes[currentChatId] : void 0;
+						const activeTheme = localTheme && (!sharedChatTheme || (localTheme.updatedAtMs || 0) > sharedChatTheme.updatedAtMs) ? localTheme : sharedChatTheme || localTheme || null;
+						const customBgPhoto = activeTheme?.kind === "photo" ? activeTheme.photoDataUrl : userSettings?.customWallpaperData;
+						const customGradient = activeTheme?.kind === "preset" ? activeTheme.backgroundCss : void 0;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#EDF6FF] dark:bg-[#0B141A]",
+							style: customBgPhoto ? void 0 : customGradient ? {
+								backgroundImage: `${WHATSAPP_DOODLE_PATTERN_URI}, ${customGradient}`,
+								backgroundRepeat: "repeat, no-repeat",
+								backgroundSize: "auto, cover"
+							} : {
+								backgroundImage: WHATSAPP_DOODLE_PATTERN_URI,
+								backgroundRepeat: "repeat"
+							},
+							children: [
+								customBgPhoto && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									"aria-hidden": "true",
+									className: "pointer-events-none select-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: customBgPhoto,
+										alt: "",
+										loading: "eager",
+										decoding: "async",
+										className: "w-full h-full object-cover object-center opacity-85 dark:opacity-45 transition-all duration-200",
+										referrerPolicy: "no-referrer"
+									})
+								}),
+								activeEffectOverlay && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									"aria-hidden": "true",
+									className: `pointer-events-none fixed inset-0 z-[68] overflow-hidden bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`,
+									children: Array.from({ length: 18 }).map((_, idx) => {
+										const cfg = FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type];
+										const sym = cfg.particles[idx % cfg.particles.length];
+										const leftPct = 4 + idx * 17 % 90;
+										const delayMs = idx % 6 * 140;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: `absolute text-3xl sm:text-4xl select-none ${cfg.animationClass} ${cfg.animationClass === "animate-pk-heart-rise" ? "bottom-8" : "top-0"}`,
+											style: {
+												left: `${leftPct}%`,
+												animationDelay: `${delayMs}ms`
+											},
+											children: sym
+										}, `${activeEffectOverlay.id}_${idx}`);
+									})
+								}),
+								floatingEmojis.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									"aria-hidden": "true",
+									className: "pointer-events-none fixed inset-x-0 bottom-20 h-64 z-[65] overflow-hidden",
+									children: floatingEmojis.map((fe) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "animate-pk-viber-float absolute bottom-2 text-3xl select-none",
+										style: { left: `${fe.leftPct}%` },
+										children: fe.emoji
+									}, fe.id))
+								}),
+								chatAnimation && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FestivalCanvasOverlay, {
+									title: CHAT_ANIMATION_META[chatAnimation].title,
+									subtitle: CHAT_ANIMATION_META[chatAnimation].subtitle,
+									effectKind: CHAT_ANIMATION_META[chatAnimation].effectKind,
+									particleSymbol: CHAT_ANIMATION_META[chatAnimation].particleSymbol,
+									floaters: CHAT_ANIMATION_META[chatAnimation].floaters,
+									customMessage: animatedGreetingText,
+									onSameToYou: currentChatId ? async () => {
+										const replyText = `Same to You! 🤝✨ ${CHAT_ANIMATION_META[chatAnimation].emoji}`;
+										const targetParticipantIds = activeScreen === "group_chat" ? activeGroupChat?.memberIds || [userProfile?.uid || ""] : activeDirectChat?.participantIds || [userProfile?.uid || ""];
+										await sendMessage({
+											chatId: currentChatId,
+											chatType: activeScreen === "group_chat" ? "group" : "direct",
+											participantIds: targetParticipantIds,
+											text: replyText,
+											messageType: "text",
+											e2eeEnabled: activeScreen === "individual_chat" ? Boolean(activeDirectChat?.e2eeEnabled) : false
+										});
+										setChatSecurityToast("Same to You வாழ்த்துச் செய்தி வெற்றிகரமாக அனுப்பப்பட்டது! 🤝✨");
+										if (animationTimerRef.current !== null) {
+											window.clearTimeout(animationTimerRef.current);
+											animationTimerRef.current = null;
+										}
+										setChatAnimation(null);
+										setAnimatedGreetingText(null);
+									} : void 0,
+									onClose: () => {
+										if (animationTimerRef.current !== null) {
+											window.clearTimeout(animationTimerRef.current);
+											animationTimerRef.current = null;
+										}
+										setChatAnimation(null);
+										setAnimatedGreetingText(null);
 									}
-									setChatAnimation(null);
-									setAnimatedGreetingText(null);
-								} : void 0,
-								onClose: () => {
-									if (animationTimerRef.current !== null) {
-										window.clearTimeout(animationTimerRef.current);
-										animationTimerRef.current = null;
-									}
-									setChatAnimation(null);
-									setAnimatedGreetingText(null);
-								}
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "relative z-10 flex-1 overflow-y-auto p-4 lg:p-6",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "max-w-4xl mx-auto space-y-3",
-									children: [
-										chatSecurityToast && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "p-2.5 rounded-xl bg-sky-50/95 dark:bg-sky-950/80 border border-[#bae6fd] dark:border-sky-700/60 flex items-center justify-between gap-3 text-xs text-[#0369a1] dark:text-sky-200 font-medium shadow-xs",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: chatSecurityToast }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												onClick: () => setChatSecurityToast(null),
-												className: "font-semibold underline shrink-0",
-												children: "Dismiss"
-											})]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessengerDisasterAlerts, {
-											variant: "chat_message",
-											maxVisible: 2
-										}),
-										activeMessages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "p-6 rounded-2xl bg-[#e3f3ff]/55 dark:bg-slate-900/75 backdrop-blur-md border border-white/65 dark:border-slate-800 text-center text-sm font-medium text-slate-900 dark:text-slate-200 shadow-xs",
-											children: "Send a message, photo, or document below to start chatting. All messages translate automatically."
-										}) : activeMessages.map((msg) => {
-											const isMine = msg.senderId === userProfile?.uid && !msg.senderName.includes("Cross-Language Partner");
-											const myTargetLang = userProfile?.preferredLanguage || "en";
-											const translatedObj = translations.find((t) => t.messageId === msg.messageId && t.targetLanguage === myTargetLang);
-											const showOrig = showOriginalMap[msg.messageId] ?? globalShowOriginal;
-											const decryptedText = decryptedCache[msg.messageId];
-											const consentMeta = parseConsentProtectedMedia(decryptedText || msg.originalText);
-											const baseOriginal = consentMeta.cleanText;
-											const isConsentMediaRevealed = !consentMeta.isProtected || revealedConsentMediaIds.includes(msg.messageId);
-											const minorSafetyLocked = typeof window !== "undefined" && window.localStorage.getItem("pk_minor_safety_mode") === "true";
-											const displayedText = showOrig ? baseOriginal : parseConsentProtectedMedia(translatedObj?.translatedText || "").cleanText || baseOriginal;
-											const docBadge = msg.messageType === "document" ? getDocExtensionBadge(msg.mediaName, msg.mediaMimeType) : null;
-											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: `flex flex-col ${isMine ? "items-end" : "items-start"}`,
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													onClick: (ev) => {
-														if (msg.deleted) return;
-														if (ev.target?.closest("button, a, audio, video, input")) return;
-														setLongPressMsgId((prev) => prev === msg.messageId ? null : msg.messageId);
-													},
-													onPointerDown: () => {
-														if (msg.deleted) return;
-														if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
-														longPressTimerRef.current = window.setTimeout(() => {
-															setLongPressMsgId(msg.messageId);
-														}, 450);
-													},
-													onPointerUp: () => {
-														if (longPressTimerRef.current !== null) {
-															window.clearTimeout(longPressTimerRef.current);
-															longPressTimerRef.current = null;
-														}
-													},
-													onPointerCancel: () => {
-														if (longPressTimerRef.current !== null) {
-															window.clearTimeout(longPressTimerRef.current);
-															longPressTimerRef.current = null;
-														}
-													},
-													className: `relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] shadow-[0_1px_0.5px_rgba(11,20,26,0.13)] cursor-pointer transition-all ${isMine ? "bg-[#DCF8C6] dark:bg-[#005C4B] text-[#111B21] dark:text-[#E9EDEF] rounded-tr-[3px]" : "bg-[#FFFFFF] dark:bg-[#202C33] text-[#111B21] dark:text-[#E9EDEF] rounded-tl-[3px]"} ${longPressMsgId === msg.messageId ? "ring-2 ring-[#25D366] shadow-md" : ""}`,
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "relative z-10 flex-1 overflow-y-auto p-4 lg:p-6",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "max-w-4xl mx-auto space-y-3",
+										children: [
+											chatSecurityToast && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "p-2.5 rounded-xl bg-sky-50/95 dark:bg-sky-950/80 border border-[#bae6fd] dark:border-sky-700/60 flex items-center justify-between gap-3 text-xs text-[#0369a1] dark:text-sky-200 font-medium shadow-xs",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: chatSecurityToast }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+													type: "button",
+													onClick: () => setChatSecurityToast(null),
+													className: "font-semibold underline shrink-0",
+													children: "Dismiss"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessengerDisasterAlerts, {
+												variant: "chat_message",
+												maxVisible: 2
+											}),
+											activeMessages.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "p-6 rounded-2xl bg-[#e3f3ff]/55 dark:bg-slate-900/75 backdrop-blur-md border border-white/65 dark:border-slate-800 text-center text-sm font-medium text-slate-900 dark:text-slate-200 shadow-xs",
+												children: "Send a message, photo, or document below to start chatting. All messages translate automatically."
+											}) : activeMessages.filter((msg) => {
+												const q = inChatSearchQuery.trim().toLowerCase();
+												if (!q) return true;
+												return (messageMetaMap[msg.messageId]?.editedText || msg.originalText || "").toLowerCase().includes(q);
+											}).map((msg) => {
+												const msgMeta = messageMetaMap[msg.messageId];
+												const isDeleted = Boolean(msg.deleted || msgMeta?.deletedForEveryone);
+												const isMine = msg.senderId === userProfile?.uid && !msg.senderName.includes("Cross-Language Partner");
+												const myTargetLang = userProfile?.preferredLanguage || "en";
+												const translatedObj = translations.find((t) => t.messageId === msg.messageId && t.targetLanguage === myTargetLang);
+												const showOrig = showOriginalMap[msg.messageId] ?? globalShowOriginal;
+												const decryptedText = decryptedCache[msg.messageId];
+												const rawOriginal = msgMeta?.editedText || decryptedText || msg.originalText;
+												const themeNotice = !isDeleted ? parseThemeNoticeMessage(rawOriginal) : null;
+												if (themeNotice) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "flex justify-center my-1.5",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "px-3.5 py-1.5 rounded-full bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-sky-200/80 dark:border-sky-800/60 shadow-xs text-[12px] text-slate-700 dark:text-sky-100 flex items-center gap-1.5",
+														children: [
+															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8] shrink-0" }),
+															/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: themeNotice.actorName }), " changed the chat theme for everyone."] }),
+															/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																type: "button",
+																onClick: () => setShowChatThemeModal(true),
+																className: "font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline ml-0.5",
+																children: "Change"
+															})
+														]
+													})
+												}, msg.messageId);
+												const pollPayload = !isDeleted ? parsePkPollMessage(rawOriginal) : null;
+												const consentMeta = parseConsentProtectedMedia(rawOriginal);
+												const baseOriginal = consentMeta.cleanText;
+												const isConsentMediaRevealed = !consentMeta.isProtected || revealedConsentMediaIds.includes(msg.messageId);
+												const minorSafetyLocked = typeof window !== "undefined" && window.localStorage.getItem("pk_minor_safety_mode") === "true";
+												const displayedText = msgMeta?.editedText ? msgMeta.editedText : showOrig ? baseOriginal : parseConsentProtectedMedia(translatedObj?.translatedText || "").cleanText || baseOriginal;
+												const docBadge = msg.messageType === "document" ? getDocExtensionBadge(msg.mediaName, msg.mediaMimeType) : null;
+												const isStarred = starredMessageIds.includes(msg.messageId);
+												const isPinned = chatSettings.pinnedMessageId === msg.messageId;
+												const groupedReactions = Object.entries(msgMeta?.reactions || {}).reduce((acc, [, em]) => {
+													if (em) acc[em] = (acc[em] || 0) + 1;
+													return acc;
+												}, {});
+												const swipeOffset = swipeState?.msgId === msg.messageId ? swipeState.offsetX : 0;
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: `flex flex-col ${isMine ? "items-end" : "items-start"}`,
 													children: [
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-															"aria-hidden": "true",
-															className: `pointer-events-none absolute top-0 w-2.5 h-3 ${isMine ? "-right-1.5 text-[#DCF8C6] dark:text-[#005C4B]" : "-left-1.5 text-[#FFFFFF] dark:text-[#202C33]"}`,
-															children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
-																viewBox: "0 0 8 13",
-																width: "8",
-																height: "13",
-																fill: "currentColor",
-																className: "block",
-																children: isMine ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" })
-															})
-														}),
-														(!isMine || isGroup) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-															className: "flex items-center justify-between gap-3 text-[11px] opacity-85 mb-0.5",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																className: "font-semibold",
-																children: msg.senderName
-															}), msg.senderLanguage !== myTargetLang && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-																className: "text-[10px] opacity-75",
-																children: [
-																	msg.senderLanguage.toUpperCase(),
-																	" → ",
-																	myTargetLang.toUpperCase()
-																]
-															})]
-														}),
-														msg.replyToText && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-															className: "mb-2 p-2 rounded-lg bg-black/10 dark:bg-white/10 text-xs opacity-90 truncate",
-															children: ["Replying to: ", msg.replyToText]
-														}),
-														msg.forwardedFrom && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-															className: "text-[11px] italic opacity-75 mb-1",
-															children: ["Forwarded from ", msg.forwardedFrom]
-														}),
-														msg.mediaPreviewData && msg.messageType === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-															className: "mb-2 group relative rounded-xl overflow-hidden bg-black/20",
-															children: consentMeta.isProtected && !isConsentMediaRevealed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "relative overflow-hidden rounded-xl",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-																	src: msg.mediaPreviewData,
-																	alt: "Protected media hidden until consent",
-																	className: "rounded-xl max-h-64 w-full object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none",
-																	referrerPolicy: "no-referrer"
-																}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																	className: "absolute inset-0 bg-black/95 flex flex-col items-center justify-center text-center p-4 gap-2",
-																	children: [
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-6 h-6 text-[#33b3ff]" }),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																			className: "text-xs font-bold text-white",
-																			children: "🔞 Consent-Protected Media (தனியுரிமைப் பாதுகாப்பு)"
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																			className: "text-[11px] text-slate-300",
-																			children: minorSafetyLocked ? "Restricted in Minor Safety Mode (<18)" : "Blurred until mutual consent is granted."
-																		}),
-																		!minorSafetyLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																			type: "button",
-																			onClick: () => setConsentPromptMsg(msg),
-																			className: "px-3 py-1.5 rounded-lg bg-[#33b3ff] hover:bg-sky-400 text-slate-950 text-[11px] font-bold flex items-center gap-1",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tap to Grant Consent & View" })]
-																		})
-																	]
-																})]
-															}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-																type: "button",
-																onClick: () => setLightboxImage({
-																	src: msg.mediaPreviewData,
-																	name: msg.mediaName || "pk-chat-photo.jpg"
-																}),
-																className: "block w-full text-left cursor-zoom-in",
-																children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-																	src: msg.mediaPreviewData,
-																	alt: msg.mediaName || "Photo attachment",
-																	className: "rounded-xl max-h-64 w-full object-cover",
-																	referrerPolicy: "no-referrer"
-																})
-															}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																	type: "button",
-																	onClick: () => setLightboxImage({
-																		src: msg.mediaPreviewData,
-																		name: msg.mediaName || "pk-chat-photo.jpg"
-																	}),
-																	className: "inline-flex items-center gap-1 opacity-90 hover:underline",
-																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ZoomIn, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "View Full Photo" })]
-																}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																	className: "flex items-center gap-2",
-																	children: [
-																		consentMeta.isProtected && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																			type: "button",
-																			onClick: () => setRevealedConsentMediaIds((prev) => prev.filter((id) => id !== msg.messageId)),
-																			className: "inline-flex items-center gap-1 text-amber-300 hover:underline font-semibold",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Re-Hide" })]
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																			type: "button",
-																			onClick: () => {
-																				setSharePhotoResult(null);
-																				setShareSelectedUids([]);
-																				setSharePhotoTarget({
-																					src: msg.mediaPreviewData,
-																					name: msg.mediaName || "pk-chat-photo.jpg",
-																					caption: displayedText || void 0
-																				});
-																			},
-																			className: "inline-flex items-center gap-1 opacity-95 hover:underline font-semibold text-[#0284c7] dark:text-[#38bdf8]",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share 100+" })]
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																			type: "button",
-																			onClick: () => triggerMediaDownload(msg.mediaPreviewData, msg.mediaName || "pk-chat-photo.jpg"),
-																			className: "inline-flex items-center gap-1 opacity-90 hover:underline font-semibold",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download" })]
-																		})
-																	]
-																})]
-															})] })
-														}),
-														msg.messageType === "document" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-															className: "mb-1.5 p-2.5 rounded-xl bg-black/10 dark:bg-white/10 border border-white/15 flex items-center justify-between gap-2.5",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "flex items-center gap-2.5 min-w-0",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																	className: `w-10 h-10 rounded-xl flex items-center justify-center text-[10px] font-extrabold tracking-wider shrink-0 shadow-xs ${docBadge?.colorClass || "bg-[#0284c7] text-white"}`,
-																	children: docBadge?.ext || "FILE"
-																}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																	className: "min-w-0",
-																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																		className: "text-[13px] font-semibold truncate leading-snug",
-																		children: msg.mediaName || "Document"
-																	}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-																		className: "text-[11px] opacity-80 truncate",
-																		children: [
-																			(docBadge?.ext || "FILE").toUpperCase(),
-																			" · ",
-																			msg.mediaPreviewData ? "Tap to save" : "Attachment"
-																		]
-																	})]
-																})]
-															}), msg.mediaPreviewData && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-																type: "button",
-																onClick: () => triggerMediaDownload(msg.mediaPreviewData, msg.mediaName || "pk-chat-document"),
-																"aria-label": "Download attachment",
-																title: "Download",
-																className: "w-9 h-9 rounded-full bg-[#e0f2fe]/95 text-[#0369a1] hover:bg-[#bae6fd] border border-[#7dd3fc] flex items-center justify-center shrink-0",
-																children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4" })
-															})]
-														}),
-														msg.messageType === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-															className: "mb-2 space-y-1.5",
-															children: consentMeta.isProtected && !isConsentMediaRevealed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "p-4 rounded-xl bg-slate-950/90 border border-[#33b3ff]/40 text-center space-y-2",
-																children: [
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-6 h-6 text-[#33b3ff] mx-auto" }),
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																		className: "text-xs font-bold text-white",
-																		children: "🔞 Consent-Protected Video Clip"
-																	}),
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																		className: "text-[11px] text-slate-300",
-																		children: minorSafetyLocked ? "Restricted in Minor Safety Mode (<18)" : "Video playback is locked until mutual consent is confirmed."
-																	}),
-																	!minorSafetyLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																		type: "button",
-																		onClick: () => setConsentPromptMsg(msg),
-																		className: "px-3 py-1.5 rounded-lg bg-[#33b3ff] hover:bg-sky-400 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1",
-																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Grant Consent & Play" })]
+														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+															onClick: (ev) => {
+																if (isDeleted) return;
+																if (ev.target?.closest("button, a, audio, video, input")) return;
+																setLongPressMsgId((prev) => prev === msg.messageId ? null : msg.messageId);
+															},
+															onPointerDown: (ev) => {
+																if (isDeleted) return;
+																swipeStartXRef.current = {
+																	msgId: msg.messageId,
+																	x: ev.clientX
+																};
+																if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+																longPressTimerRef.current = window.setTimeout(() => {
+																	setLongPressMsgId(msg.messageId);
+																}, 450);
+															},
+															onPointerMove: (ev) => {
+																if (!swipeStartXRef.current || swipeStartXRef.current.msgId !== msg.messageId) return;
+																const dx = ev.clientX - swipeStartXRef.current.x;
+																if (dx > 12) {
+																	if (longPressTimerRef.current !== null) {
+																		window.clearTimeout(longPressTimerRef.current);
+																		longPressTimerRef.current = null;
+																	}
+																	setSwipeState({
+																		msgId: msg.messageId,
+																		offsetX: Math.min(64, dx)
+																	});
+																}
+															},
+															onPointerUp: () => {
+																if (longPressTimerRef.current !== null) {
+																	window.clearTimeout(longPressTimerRef.current);
+																	longPressTimerRef.current = null;
+																}
+																if (swipeState?.msgId === msg.messageId && swipeState.offsetX >= 44) setReplyTarget(msg);
+																swipeStartXRef.current = null;
+																setSwipeState(null);
+															},
+															onPointerCancel: () => {
+																if (longPressTimerRef.current !== null) {
+																	window.clearTimeout(longPressTimerRef.current);
+																	longPressTimerRef.current = null;
+																}
+																swipeStartXRef.current = null;
+																setSwipeState(null);
+															},
+															style: swipeOffset > 0 ? { transform: `translateX(${swipeOffset}px)` } : void 0,
+															className: `relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] cursor-pointer transition-all ${isMine ? "pk-sent-bubble-glass text-[#0F172A] dark:text-[#E9EDEF] rounded-tr-[3px]" : "bg-[#FFFFFF]/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-100/80 dark:border-white/10 text-[#111B21] dark:text-[#E9EDEF] shadow-[0_1px_2px_rgba(14,165,233,0.08)] rounded-tl-[3px]"} ${longPressMsgId === msg.messageId ? "ring-2 ring-[#0EA5E9] shadow-md" : ""} ${inChatSearchQuery.trim() && displayedText.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase()) ? "ring-2 ring-[#38BDF8]" : ""}`,
+															children: [
+																/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	"aria-hidden": "true",
+																	className: `pointer-events-none absolute top-0 w-2.5 h-3 ${isMine ? "-right-1.5 text-[#BAE6FD]/85 dark:text-[#0369A1]/75" : "-left-1.5 text-[#FFFFFF] dark:text-[#202C33]"}`,
+																	children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+																		viewBox: "0 0 8 13",
+																		width: "8",
+																		height: "13",
+																		fill: "currentColor",
+																		className: "block",
+																		children: isMine ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" })
 																	})
-																]
-															}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [msg.mediaPreviewData && isSafeMediaUrl(msg.mediaPreviewData) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
-																src: msg.mediaPreviewData,
-																controls: true,
-																playsInline: true,
-																preload: "metadata",
-																className: "rounded-xl max-h-64 w-full bg-black"
-															}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "p-2.5 rounded-xl bg-black/10 dark:bg-white/10 flex items-center gap-2 text-xs font-medium",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																	className: "truncate",
-																	children: msg.mediaName || "Video clip"
-																})]
-															}), msg.mediaPreviewData && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "flex items-center justify-between text-[11px]",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																	className: "truncate opacity-80",
-																	children: msg.mediaName || "Video clip"
-																}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																	className: "flex items-center gap-2 shrink-0",
-																	children: [consentMeta.isProtected && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																		type: "button",
-																		onClick: () => setRevealedConsentMediaIds((prev) => prev.filter((id) => id !== msg.messageId)),
-																		className: "inline-flex items-center gap-1 text-amber-300 hover:underline font-semibold",
-																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Re-Hide" })]
-																	}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																		type: "button",
-																		onClick: () => triggerMediaDownload(msg.mediaPreviewData, msg.mediaName || "pk-chat-video.mp4"),
-																		className: "inline-flex items-center gap-1 hover:underline font-semibold",
-																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download" })]
-																	})]
-																})]
-															})] })
-														}),
-														msg.messageType === "voice" && msg.mediaPreviewData && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-															className: "mb-1",
-															children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppVoiceNoteBubble, {
-																src: msg.mediaPreviewData,
-																isMine,
-																senderName: msg.senderName,
-																senderAvatar: isMine ? profileMedia?.avatarDataUrl || userProfile?.avatarUrl : activePartner?.avatar
-															})
-														}),
-														(() => {
-															const locPayload = !msg.deleted ? parsePkLocationPayload(baseOriginal) : null;
-															if (locPayload) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "p-3 rounded-xl bg-[#0b141a] text-white border border-[#38bdf8]/60 space-y-2",
-																children: [
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-																		className: "flex items-center justify-between gap-2",
-																		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-																			className: "text-xs font-bold flex items-center gap-1.5 text-[#38bdf8]",
-																			children: [locPayload.mode === "live_8h" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Radio, { className: "w-4 h-4 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: locPayload.mode === "live_8h" ? "Live Location · Route Tracking (8h)" : "Current GPS Location Pin" })]
-																		})
-																	}),
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																		className: "text-xs text-slate-200",
-																		children: locPayload.label
-																	}),
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-																		className: "text-[11px] font-mono text-[#8696a0] tabular-nums",
+																}),
+																(!isMine || isGroup) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																	className: "flex items-center justify-between gap-3 text-[11px] opacity-85 mb-0.5",
+																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																		className: "font-semibold",
+																		children: msg.senderName
+																	}), msg.senderLanguage !== myTargetLang && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																		className: "text-[10px] opacity-75",
 																		children: [
-																			"Lat ",
-																			locPayload.lat.toFixed(5),
-																			" · Lng ",
-																			locPayload.lng.toFixed(5)
+																			msg.senderLanguage.toUpperCase(),
+																			" → ",
+																			myTargetLang.toUpperCase()
 																		]
-																	}),
-																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																		className: "flex flex-wrap gap-2 pt-1",
+																	})]
+																}),
+																msg.replyToText && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																	className: "mb-2 p-2 rounded-lg bg-black/10 dark:bg-white/10 text-xs opacity-90 truncate",
+																	children: ["Replying to: ", msg.replyToText]
+																}),
+																msg.forwardedFrom && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+																	className: "text-[11px] italic opacity-75 mb-1",
+																	children: ["Forwarded from ", msg.forwardedFrom]
+																}),
+																msg.mediaPreviewData && msg.messageType === "image" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																	className: "mb-2 group relative rounded-xl overflow-hidden bg-black/20",
+																	children: consentMeta.isProtected && !isConsentMediaRevealed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "relative overflow-hidden rounded-xl",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+																			src: msg.mediaPreviewData,
+																			alt: "Protected media hidden until consent",
+																			className: "rounded-xl max-h-64 w-full object-cover blur-2xl scale-110 brightness-50 pointer-events-none select-none",
+																			referrerPolicy: "no-referrer"
+																		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																			className: "absolute inset-0 bg-black/95 flex flex-col items-center justify-center text-center p-4 gap-2",
+																			children: [
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-6 h-6 text-[#33b3ff]" }),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																					className: "text-xs font-bold text-white",
+																					children: "🔞 Consent-Protected Media (தனியுரிமைப் பாதுகாப்பு)"
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																					className: "text-[11px] text-slate-300",
+																					children: minorSafetyLocked ? "Restricted in Minor Safety Mode (<18)" : "Blurred until mutual consent is granted."
+																				}),
+																				!minorSafetyLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																					type: "button",
+																					onClick: () => setConsentPromptMsg(msg),
+																					className: "px-3 py-1.5 rounded-lg bg-[#33b3ff] hover:bg-sky-400 text-slate-950 text-[11px] font-bold flex items-center gap-1",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tap to Grant Consent & View" })]
+																				})
+																			]
+																		})]
+																	}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																		type: "button",
+																		onClick: () => setLightboxImage({
+																			src: msg.mediaPreviewData,
+																			name: msg.mediaName || "pk-chat-photo.jpg"
+																		}),
+																		className: "block w-full text-left cursor-zoom-in",
+																		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+																			src: msg.mediaPreviewData,
+																			alt: msg.mediaName || "Photo attachment",
+																			className: "rounded-xl max-h-64 w-full object-cover",
+																			referrerPolicy: "no-referrer"
+																		})
+																	}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]",
 																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 																			type: "button",
-																			onClick: () => setWazeModalState({
-																				open: true,
-																				initialLat: locPayload.lat,
-																				initialLng: locPayload.lng,
-																				initialDestinationName: locPayload.label,
-																				initialMode: locPayload.mode
+																			onClick: () => setLightboxImage({
+																				src: msg.mediaPreviewData,
+																				name: msg.mediaName || "pk-chat-photo.jpg"
 																			}),
-																			className: "px-3 py-1.5 rounded-lg bg-[#0084ff] hover:bg-blue-600 text-white text-[11px] font-bold inline-flex items-center gap-1.5",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Open Route & Turn-by-Turn" })]
-																		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", {
-																			href: `https://www.openstreetmap.org/?mlat=${locPayload.lat}&mlon=${locPayload.lng}#map=16/${locPayload.lat}/${locPayload.lng}`,
-																			target: "_blank",
-																			rel: "noreferrer",
-																			className: "px-2.5 py-1.5 rounded-lg bg-[#202c33] hover:bg-[#2a3942] text-sky-300 text-[11px] font-semibold",
-																			children: "View Map Pin"
+																			className: "inline-flex items-center gap-1 opacity-90 hover:underline",
+																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ZoomIn, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "View Full Photo" })]
+																		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																			className: "flex items-center gap-2",
+																			children: [
+																				consentMeta.isProtected && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																					type: "button",
+																					onClick: () => setRevealedConsentMediaIds((prev) => prev.filter((id) => id !== msg.messageId)),
+																					className: "inline-flex items-center gap-1 text-amber-300 hover:underline font-semibold",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Re-Hide" })]
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																					type: "button",
+																					onClick: () => {
+																						setSharePhotoResult(null);
+																						setShareSelectedUids([]);
+																						setSharePhotoTarget({
+																							src: msg.mediaPreviewData,
+																							name: msg.mediaName || "pk-chat-photo.jpg",
+																							caption: displayedText || void 0
+																						});
+																					},
+																					className: "inline-flex items-center gap-1 opacity-95 hover:underline font-semibold text-[#0284c7] dark:text-[#38bdf8]",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Share 100+" })]
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																					type: "button",
+																					onClick: () => triggerMediaDownload(msg.mediaPreviewData, msg.mediaName || "pk-chat-photo.jpg"),
+																					className: "inline-flex items-center gap-1 opacity-90 hover:underline font-semibold",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download" })]
+																				})
+																			]
 																		})]
+																	})] })
+																}),
+																msg.messageType === "document" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																	className: "mb-1.5 p-2.5 rounded-xl bg-black/10 dark:bg-white/10 border border-white/15 flex items-center justify-between gap-2.5",
+																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "flex items-center gap-2.5 min-w-0",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			className: `w-10 h-10 rounded-xl flex items-center justify-center text-[10px] font-extrabold tracking-wider shrink-0 shadow-xs ${docBadge?.colorClass || "bg-[#0284c7] text-white"}`,
+																			children: docBadge?.ext || "FILE"
+																		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																			className: "min-w-0",
+																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																				className: "text-[13px] font-semibold truncate leading-snug",
+																				children: msg.mediaName || "Document"
+																			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+																				className: "text-[11px] opacity-80 truncate",
+																				children: [
+																					(docBadge?.ext || "FILE").toUpperCase(),
+																					" · ",
+																					msg.mediaPreviewData ? "Tap to save" : "Attachment"
+																				]
+																			})]
+																		})]
+																	}), msg.mediaPreviewData && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																		type: "button",
+																		onClick: () => triggerMediaDownload(msg.mediaPreviewData, msg.mediaName || "pk-chat-document"),
+																		"aria-label": "Download attachment",
+																		title: "Download",
+																		className: "w-9 h-9 rounded-full bg-[#e0f2fe]/95 text-[#0369a1] hover:bg-[#bae6fd] border border-[#7dd3fc] flex items-center justify-center shrink-0",
+																		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4" })
+																	})]
+																}),
+																msg.messageType === "video" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																	className: "mb-2 space-y-1.5",
+																	children: consentMeta.isProtected && !isConsentMediaRevealed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "p-4 rounded-xl bg-slate-950/90 border border-[#33b3ff]/40 text-center space-y-2",
+																		children: [
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-6 h-6 text-[#33b3ff] mx-auto" }),
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																				className: "text-xs font-bold text-white",
+																				children: "🔞 Consent-Protected Video Clip"
+																			}),
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																				className: "text-[11px] text-slate-300",
+																				children: minorSafetyLocked ? "Restricted in Minor Safety Mode (<18)" : "Video playback is locked until mutual consent is confirmed."
+																			}),
+																			!minorSafetyLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																				type: "button",
+																				onClick: () => setConsentPromptMsg(msg),
+																				className: "px-3 py-1.5 rounded-lg bg-[#33b3ff] hover:bg-sky-400 text-slate-950 text-[11px] font-bold inline-flex items-center gap-1",
+																				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Grant Consent & Play" })]
+																			})
+																		]
+																	}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [msg.mediaPreviewData && isSafeMediaUrl(msg.mediaPreviewData) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+																		src: msg.mediaPreviewData,
+																		controls: true,
+																		playsInline: true,
+																		preload: "metadata",
+																		className: "rounded-xl max-h-64 w-full bg-black"
+																	}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "p-2.5 rounded-xl bg-black/10 dark:bg-white/10 flex items-center gap-2 text-xs font-medium",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			className: "truncate",
+																			children: msg.mediaName || "Video clip"
+																		})]
+																	}), msg.mediaPreviewData && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "flex items-center justify-between text-[11px]",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			className: "truncate opacity-80",
+																			children: msg.mediaName || "Video clip"
+																		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																			className: "flex items-center gap-2 shrink-0",
+																			children: [consentMeta.isProtected && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																				type: "button",
+																				onClick: () => setRevealedConsentMediaIds((prev) => prev.filter((id) => id !== msg.messageId)),
+																				className: "inline-flex items-center gap-1 text-amber-300 hover:underline font-semibold",
+																				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(EyeOff, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Re-Hide" })]
+																			}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																				type: "button",
+																				onClick: () => triggerMediaDownload(msg.mediaPreviewData, msg.mediaName || "pk-chat-video.mp4"),
+																				className: "inline-flex items-center gap-1 hover:underline font-semibold",
+																				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Download" })]
+																			})]
+																		})]
+																	})] })
+																}),
+																msg.messageType === "voice" && msg.mediaPreviewData && !isDeleted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																	className: "mb-1",
+																	children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WhatsAppVoiceNoteBubble, {
+																		src: msg.mediaPreviewData,
+																		isMine,
+																		senderName: msg.senderName,
+																		senderAvatar: isMine ? profileMedia?.avatarDataUrl || userProfile?.avatarUrl : activePartner?.avatar,
+																		targetLanguage: myTargetLang,
+																		targetLanguageName: userProfile?.preferredLanguageName || "Tamil / English",
+																		fallbackCaption: displayedText
+																	})
+																}),
+																(() => {
+																	if (isDeleted) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+																		className: "text-sm leading-relaxed italic opacity-80 flex items-center gap-1.5",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "🚫" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "This message was deleted" })]
+																	});
+																	if (pollPayload) {
+																		const votesObj = msgMeta?.pollVotes || {};
+																		const totalVotes = Object.keys(votesObj).length;
+																		const myVoteIdx = votesObj[(userProfile?.uid || "").replace(/[.#$/[\]\s]/g, "_")];
+																		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																			className: "min-w-[220px] space-y-2 py-0.5",
+																			children: [
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																					className: "flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-[#0284C7] dark:text-[#38BDF8]",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChartColumn, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+																						"Poll · ",
+																						totalVotes,
+																						" vote",
+																						totalVotes === 1 ? "" : "s"
+																					] })]
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																					className: "text-[15px] font-bold leading-snug",
+																					children: pollPayload.question
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																					className: "space-y-1.5",
+																					children: pollPayload.options.map((opt, idx) => {
+																						const count = Object.values(votesObj).filter((v) => v === idx).length;
+																						const pct = totalVotes > 0 ? Math.round(count / totalVotes * 100) : 0;
+																						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																							type: "button",
+																							onClick: () => currentChatId && userProfile?.uid && void votePollInRtdb(currentChatId, msg.messageId, userProfile.uid, idx),
+																							className: `relative w-full text-left px-3 py-2 rounded-xl border overflow-hidden transition-all ${myVoteIdx === idx ? "border-[#0EA5E9] bg-sky-50/90 dark:bg-sky-950/60" : "border-sky-200/70 dark:border-slate-700 bg-white/70 dark:bg-slate-900/50 hover:border-[#38BDF8]"}`,
+																							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																								className: "absolute inset-y-0 left-0 bg-gradient-to-r from-[#38BDF8]/30 to-[#0EA5E9]/25 transition-all duration-300",
+																								style: { width: `${pct}%` }
+																							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																								className: "relative flex items-center justify-between gap-2 text-xs font-semibold",
+																								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																									className: "truncate",
+																									children: opt
+																								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																									className: "tabular-nums text-[11px] text-[#0284C7] dark:text-[#38BDF8] shrink-0",
+																									children: [
+																										count,
+																										" (",
+																										pct,
+																										"%)"
+																									]
+																								})]
+																							})]
+																						}, idx);
+																					})
+																				})
+																			]
+																		});
+																	}
+																	const locPayload = parsePkLocationPayload(baseOriginal);
+																	if (locPayload) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "p-3 rounded-xl bg-[#0b141a] text-white border border-[#38bdf8]/60 space-y-2",
+																		children: [
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																				className: "flex items-center justify-between gap-2",
+																				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																					className: "text-xs font-bold flex items-center gap-1.5 text-[#38bdf8]",
+																					children: [locPayload.mode === "live_8h" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Radio, { className: "w-4 h-4 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: locPayload.mode === "live_8h" ? "Live Location · Route Tracking (8h)" : "Current GPS Location Pin" })]
+																				})
+																			}),
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																				className: "text-xs text-slate-200",
+																				children: locPayload.label
+																			}),
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+																				className: "text-[11px] font-mono text-[#8696a0] tabular-nums",
+																				children: [
+																					"Lat ",
+																					locPayload.lat.toFixed(5),
+																					" · Lng ",
+																					locPayload.lng.toFixed(5)
+																				]
+																			}),
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																				className: "flex flex-wrap gap-2 pt-1",
+																				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																					type: "button",
+																					onClick: () => setWazeModalState({
+																						open: true,
+																						initialLat: locPayload.lat,
+																						initialLng: locPayload.lng,
+																						initialDestinationName: locPayload.label,
+																						initialMode: locPayload.mode
+																					}),
+																					className: "px-3 py-1.5 rounded-lg bg-[#0084ff] hover:bg-blue-600 text-white text-[11px] font-bold inline-flex items-center gap-1.5",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Navigation, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Open Route & Turn-by-Turn" })]
+																				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", {
+																					href: `https://www.openstreetmap.org/?mlat=${locPayload.lat}&mlon=${locPayload.lng}#map=16/${locPayload.lat}/${locPayload.lng}`,
+																					target: "_blank",
+																					rel: "noreferrer",
+																					className: "px-2.5 py-1.5 rounded-lg bg-[#202c33] hover:bg-[#2a3942] text-sky-300 text-[11px] font-semibold",
+																					children: "View Map Pin"
+																				})]
+																			})
+																		]
+																	});
+																	const detectedFestival = detectChatKeywordAnimation(baseOriginal);
+																	if (detectedFestival) {
+																		const festivalMeta = CHAT_ANIMATION_META[detectedFestival];
+																		const alreadyOpened = openedGreetingIds.includes(msg.messageId);
+																		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																			type: "button",
+																			onClick: () => {
+																				markGreetingOpened(msg.messageId);
+																				triggerAnimationEffect(baseOriginal, detectedFestival, true);
+																			},
+																			className: "w-full text-left rounded-2xl bg-[#00c6ff]/10 hover:bg-[#00c6ff]/15 border border-[#00c6ff]/40 p-3.5 backdrop-blur-xl transition-transform hover:scale-[1.01] cursor-pointer space-y-1.5",
+																			children: [
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																					className: "flex items-center justify-between gap-2",
+																					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																						className: "text-sm font-bold text-[#0284c7] dark:text-[#38bdf8]",
+																						children: festivalMeta.title
+																					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smile, { className: "w-4 h-4 shrink-0 text-[#0284c7] dark:text-[#38bdf8]" })]
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																					className: "text-xs text-slate-700 dark:text-slate-300 leading-relaxed",
+																					children: displayedText
+																				}),
+																				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																					className: "text-[11px] font-semibold italic text-[#0284c7] dark:text-[#38bdf8] pt-0.5",
+																					children: alreadyOpened ? "✓✓ Viewed · 👆 மீண்டும் பார்க்க தொடுங்கள் (Replay 3D Animation)" : "👆 திறக்க இதைத் தொடுங்கள் (Tap to View Animation)"
+																				})
+																			]
+																		});
+																	}
+																	const isLarge3D = isLarge3DEmojiMessage(displayedText);
+																	const matchingSoundmoji = SOUNDMOJIS.find((sm) => displayedText.trim() === sm.emoji);
+																	if (isLarge3D) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "py-1 flex items-center gap-2",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			onClick: () => {
+																				if (matchingSoundmoji) playSoundmojiAudio(matchingSoundmoji.id);
+																				const ef = detectFullScreenEmojiEffect(displayedText);
+																				if (ef) launchFullScreenEffectOverlay(ef, displayedText.trim());
+																			},
+																			className: "inline-block text-5xl leading-tight animate-pk-3d-emoji select-none cursor-pointer",
+																			title: matchingSoundmoji ? `Tap to replay ${matchingSoundmoji.label} Soundmoji` : "3D Animated Emoji",
+																			children: displayedText.trim()
+																		}), matchingSoundmoji && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																			type: "button",
+																			onClick: () => playSoundmojiAudio(matchingSoundmoji.id),
+																			className: "p-1.5 rounded-full bg-sky-500/15 text-[#0284C7] dark:text-[#38BDF8] hover:bg-sky-500/25",
+																			"aria-label": `Play ${matchingSoundmoji.label} soundmoji`,
+																			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5" })
+																		})]
+																	});
+																	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																		className: "text-[15px] leading-[1.4] whitespace-pre-wrap break-words",
+																		children: displayedText
+																	});
+																})(),
+																!isDeleted && translatedObj && !pollPayload && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																	className: "mt-2 pt-1.5 border-t border-black/10 dark:border-white/15 flex flex-wrap items-center justify-between gap-3 text-[11px]",
+																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																		type: "button",
+																		onClick: () => setShowOriginalMap((prev) => ({
+																			...prev,
+																			[msg.messageId]: !showOrig
+																		})),
+																		className: "underline opacity-90 hover:opacity-100",
+																		children: showOrig ? "Show Translated" : "Show Original"
+																	}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: "flex items-center gap-2",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																			type: "button",
+																			onClick: () => handlePlayTranslatedTts(displayedText, msg.messageId),
+																			className: "hover:underline font-medium",
+																			children: playingMsgId === msg.messageId ? "Playing..." : msg.messageType === "voice" ? "Replay Voice" : "Listen"
+																		}), msg.e2eeEnabled && msg.encryptedPayload && !decryptedText && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																			type: "button",
+																			onClick: () => handleDecryptMessage(msg),
+																			className: "hover:underline flex items-center gap-1",
+																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Decrypt" })]
+																		})]
+																	})]
+																}),
+																/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																	className: "mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#526675] dark:text-[#8696A0] tabular-nums",
+																	children: [
+																		isPinned && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pin, { className: "w-3 h-3 text-[#0284C7] dark:text-[#38BDF8]" }),
+																		isStarred && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, { className: "w-3 h-3 fill-amber-400 text-amber-500" }),
+																		!isDeleted && msgMeta?.editedText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			className: "italic opacity-85 mr-0.5",
+																			children: "edited"
+																		}),
+																		!isDeleted && typeof msg.burnAfterSeconds === "number" && msg.burnAfterSeconds > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																			className: "inline-flex items-center gap-0.5 font-semibold text-amber-600 dark:text-amber-300",
+																			title: "Auto-shredding burn timer active",
+																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Flame, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.burnAfterSeconds >= 86400 ? `${Math.round(msg.burnAfterSeconds / 86400)}d` : msg.burnAfterSeconds >= 3600 ? `${Math.round(msg.burnAfterSeconds / 3600)}h` : msg.burnAfterSeconds >= 60 ? `${Math.round(msg.burnAfterSeconds / 60)}m` : `${msg.burnAfterSeconds}s` })]
+																		}),
+																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatMsgTime(msg.createdAt) }),
+																		isMine && (msg.pendingOfflineSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																			className: "inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-300 font-semibold",
+																			title: "Queued offline — sends automatically when online",
+																			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3 h-3" })
+																		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkReadReceiptTick, { isSeen: Boolean(msg.readBy && msg.readBy.some((id) => id !== msg.senderId)) }))
+																	]
+																})
+															]
+														}),
+														!isDeleted && Object.keys(groupedReactions).length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+															className: "mt-1 flex flex-wrap items-center gap-1",
+															children: Object.entries(groupedReactions).map(([emoji, count]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																type: "button",
+																onClick: () => void handleToggleReaction(msg.messageId, emoji),
+																className: "animate-pk-reaction-burst px-2 py-0.5 rounded-full bg-white/90 dark:bg-[#1E2C36] border border-sky-200/80 dark:border-sky-800/70 shadow-xs text-xs flex items-center gap-1 hover:scale-105 transition-transform",
+																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: emoji }), count > 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8] tabular-nums",
+																	children: count
+																})]
+															}, emoji))
+														}),
+														!isDeleted && longPressMsgId === msg.messageId && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+															className: "mt-1.5 space-y-1.5 max-w-full",
+															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																className: "inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/95 dark:bg-[#1B2A34]/95 backdrop-blur-xl border border-sky-200/80 dark:border-sky-800/70 shadow-lg",
+																children: QUICK_REACTION_EMOJIS.map((emoji) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																	type: "button",
+																	onClick: () => void handleToggleReaction(msg.messageId, emoji),
+																	className: "w-8 h-8 rounded-full hover:bg-sky-100 dark:hover:bg-sky-900/50 text-lg flex items-center justify-center transition-transform hover:scale-125 active:scale-95",
+																	"aria-label": `React with ${emoji}`,
+																	children: emoji
+																}, emoji))
+															}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																className: "flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-2xl bg-[#e3f3ff]/95 dark:bg-slate-900/95 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-700 shadow-md text-[11px] font-semibold text-slate-800 dark:text-slate-200",
+																children: [
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: () => {
+																			setReplyTarget(msg);
+																			setLongPressMsgId(null);
+																		},
+																		className: "hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Reply, { className: "w-3 h-3" }), " Reply"]
+																	}),
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: () => {
+																			setForwardMsg(msg);
+																			setLongPressMsgId(null);
+																		},
+																		className: "hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: "w-3 h-3" }), " Forward"]
+																	}),
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: () => {
+																			if (navigator.clipboard?.writeText) navigator.clipboard.writeText(displayedText).catch(() => {});
+																			setChatSecurityToast("📋 Message copied.");
+																			setLongPressMsgId(null);
+																		},
+																		className: "hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Copy, { className: "w-3 h-3" }), " Copy"]
+																	}),
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: () => {
+																			const next = toggleStarredMessageId(msg.messageId);
+																			setStarredMessageIds(next);
+																			setChatSecurityToast(next.includes(msg.messageId) ? "⭐ Message starred." : "Message unstarred.");
+																			setLongPressMsgId(null);
+																		},
+																		className: "hover:text-amber-600 flex items-center gap-1",
+																		children: [
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, { className: `w-3 h-3 ${isStarred ? "fill-amber-400 text-amber-500" : ""}` }),
+																			" ",
+																			isStarred ? "Unstar" : "Star"
+																		]
+																	}),
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: async () => {
+																			if (!currentChatId) return;
+																			if (isPinned) {
+																				await setChatPinnedMessageInRtdb(currentChatId, null);
+																				setChatSecurityToast("📌 Message unpinned.");
+																			} else {
+																				await setChatPinnedMessageInRtdb(currentChatId, {
+																					messageId: msg.messageId,
+																					text: displayedText,
+																					byName: userProfile?.fullName || "You"
+																				});
+																				setChatSecurityToast("📌 Message pinned to top of chat.");
+																			}
+																			setLongPressMsgId(null);
+																		},
+																		className: "hover:text-[#0284c7] flex items-center gap-1",
+																		children: [
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pin, { className: "w-3 h-3" }),
+																			" ",
+																			isPinned ? "Unpin" : "Pin"
+																		]
+																	}),
+																	isMine && msg.messageType === "text" && !pollPayload && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: () => {
+																			setEditingMsg(msg);
+																			setEditingMsgText(displayedText);
+																			setLongPressMsgId(null);
+																		},
+																		className: "hover:text-[#0284c7] flex items-center gap-1",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PenLine, { className: "w-3 h-3" }), " Edit"]
+																	}),
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																		type: "button",
+																		onClick: () => {
+																			setDeleteDialogMsg(msg);
+																		},
+																		className: "hover:text-rose-600 flex items-center gap-1",
+																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-3 h-3" }), " Delete"]
+																	}),
+																	/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																		type: "button",
+																		onClick: () => setLongPressMsgId(null),
+																		"aria-label": "Close message actions",
+																		className: "text-slate-500 hover:text-slate-800 dark:hover:text-white pl-0.5",
+																		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-3 h-3" })
 																	})
 																]
-															});
-															const detectedFestival = !msg.deleted ? detectChatKeywordAnimation(baseOriginal) : null;
-															if (detectedFestival) {
-																const festivalMeta = CHAT_ANIMATION_META[detectedFestival];
-																const alreadyOpened = openedGreetingIds.includes(msg.messageId);
-																return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																	type: "button",
-																	onClick: () => {
-																		markGreetingOpened(msg.messageId);
-																		triggerAnimationEffect(baseOriginal, detectedFestival, true);
-																	},
-																	className: "w-full text-left rounded-2xl bg-[#00c6ff]/10 hover:bg-[#00c6ff]/15 border border-[#00c6ff]/40 p-3.5 backdrop-blur-xl transition-transform hover:scale-[1.01] cursor-pointer space-y-1.5",
-																	children: [
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																			className: "flex items-center justify-between gap-2",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																				className: "text-sm font-bold text-[#0284c7] dark:text-[#38bdf8]",
-																				children: festivalMeta.title
-																			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smile, { className: "w-4 h-4 shrink-0 text-[#0284c7] dark:text-[#38bdf8]" })]
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																			className: "text-xs text-slate-700 dark:text-slate-300 leading-relaxed",
-																			children: displayedText
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																			className: "text-[11px] font-semibold italic text-[#0284c7] dark:text-[#38bdf8] pt-0.5",
-																			children: alreadyOpened ? "✓✓ Viewed · 👆 மீண்டும் பார்க்க தொடுங்கள் (Replay 3D Animation)" : "👆 திறக்க இதைத் தொடுங்கள் (Tap to View Animation)"
-																		})
-																	]
-																});
-															}
-															if (msg.deleted) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-																className: "text-sm leading-relaxed italic opacity-80 flex items-center gap-1.5",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "🚫" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isMine ? "You deleted this message" : "This message was deleted" })]
-															});
-															const isSingleAnimatedEmoji = msg.messageType === "sticker" && WHATSAPP_ANIMATED_EMOJIS.some((item) => item.emoji === displayedText.trim());
-															return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-																className: `${isSingleAnimatedEmoji ? "text-4xl animate-pk-emoji-pop py-1 leading-normal" : "text-[15px] leading-[1.4]"}`,
-																children: displayedText
-															});
-														})(),
-														!msg.deleted && translatedObj && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-															className: "mt-2 pt-1.5 border-t border-black/10 dark:border-white/15 flex flex-wrap items-center justify-between gap-3 text-[11px]",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-																type: "button",
-																onClick: () => setShowOriginalMap((prev) => ({
-																	...prev,
-																	[msg.messageId]: !showOrig
-																})),
-																className: "underline opacity-90 hover:opacity-100",
-																children: showOrig ? "Show Translated" : "Show Original"
-															}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																className: "flex items-center gap-2",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-																	type: "button",
-																	onClick: () => handlePlayTranslatedTts(displayedText, msg.messageId),
-																	className: "hover:underline font-medium",
-																	children: playingMsgId === msg.messageId ? "Playing..." : msg.messageType === "voice" ? "Replay Voice" : "Listen"
-																}), msg.e2eeEnabled && msg.encryptedPayload && !decryptedText && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																	type: "button",
-																	onClick: () => handleDecryptMessage(msg),
-																	className: "hover:underline flex items-center gap-1",
-																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Decrypt" })]
-																})]
 															})]
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-															className: "mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#667781] dark:text-[#8696A0] tabular-nums",
-															children: [
-																!msg.deleted && typeof msg.burnAfterSeconds === "number" && msg.burnAfterSeconds > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-																	className: "inline-flex items-center gap-0.5 font-semibold text-amber-600 dark:text-amber-300",
-																	title: "Auto-shredding burn timer active",
-																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Flame, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.burnAfterSeconds >= 3600 ? `${Math.round(msg.burnAfterSeconds / 3600)}h` : msg.burnAfterSeconds >= 60 ? `${Math.round(msg.burnAfterSeconds / 60)}m` : `${msg.burnAfterSeconds}s` })]
-																}),
-																/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatMsgTime(msg.createdAt) }),
-																isMine && (msg.pendingOfflineSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																	className: "inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-300 font-semibold",
-																	title: "Queued offline — sends automatically when online",
-																	children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3 h-3" })
-																}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkReadReceiptTick, { isSeen: Boolean(msg.readBy && msg.readBy.some((id) => id !== msg.senderId)) }))
-															]
 														})
 													]
-												}), !msg.deleted && longPressMsgId === msg.messageId && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-													className: "mt-1 flex items-center gap-2.5 px-2.5 py-1 rounded-full bg-[#e3f3ff]/92 dark:bg-slate-900/92 backdrop-blur-xl border border-[#7dd3fc]/70 dark:border-slate-700 shadow-md text-[11px] font-semibold text-slate-800 dark:text-slate-200",
-													children: [
-														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-															type: "button",
-															onClick: () => {
-																setReplyTarget(msg);
-																setLongPressMsgId(null);
-															},
-															className: "hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Reply, { className: "w-3 h-3" }), " Reply"]
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-															type: "button",
-															onClick: () => {
-																setForwardMsg(msg);
-																setLongPressMsgId(null);
-															},
-															className: "hover:text-[#0284c7] dark:hover:text-white flex items-center gap-1",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Forward, { className: "w-3 h-3" }), " Forward"]
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-															type: "button",
-															onClick: () => {
-																setLongPressMsgId(null);
-																window.dispatchEvent(new CustomEvent("pkchat-open-remember", { detail: {
-																	category: "message",
-																	title: `Reply to ${msg.senderId === userProfile?.uid ? "My Note" : currentTitle}`,
-																	note: displayedText.slice(0, 140),
-																	targetId: currentChatId || void 0
-																} }));
-															},
-															className: "hover:text-[#0284c7] dark:hover:text-[#38bdf8] flex items-center gap-1",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3 h-3" }), " Remember"]
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-															type: "button",
-															onClick: () => {
-																setDeleteDialogMsg(msg);
-															},
-															className: "hover:text-rose-600 flex items-center gap-1",
-															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-3 h-3" }), " Delete"]
-														}),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-															type: "button",
-															onClick: () => setLongPressMsgId(null),
-															"aria-label": "Close message actions",
-															className: "text-slate-500 hover:text-slate-800 dark:hover:text-white pl-0.5",
-															children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-3 h-3" })
-														})
-													]
-												})]
-											}, msg.messageId);
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: messagesEndRef })
-									]
+												}, msg.messageId);
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { ref: messagesEndRef })
+										]
+									})
 								})
-							})
-						]
-					}),
+							]
+						});
+					})(),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "bg-[#EFEAE2] dark:bg-[#0B141A] border-t border-black/5 dark:border-white/5 px-2.5 py-2 lg:px-5 shrink-0",
+						className: "bg-[#EDF6FF]/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-t border-sky-200/70 dark:border-white/5 px-2.5 py-2 lg:px-5 shrink-0",
 						children: [
 							recording && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white dark:bg-[#202C33] border border-black/5 dark:border-white/10 shadow-sm flex items-center justify-between gap-2.5 text-xs",
+								className: "max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white dark:bg-[#202C33] border border-sky-200/80 dark:border-white/10 shadow-sm flex items-center justify-between gap-2.5 text-xs",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center gap-2.5 min-w-0",
 									children: [
@@ -107248,14 +108661,14 @@ function ChatWorkspace() {
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 										type: "button",
 										onClick: handleSendActiveRecordingNow,
-										className: "min-h-[40px] min-w-[40px] px-3.5 py-1.5 rounded-full bg-[#25D366] hover:bg-[#1ebe5d] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm",
+										className: "min-h-[40px] min-w-[40px] px-3.5 py-1.5 rounded-full pk-sky-glass-btn text-xs font-bold flex items-center gap-1.5",
 										"aria-label": "Send voice note",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Send" })]
 									})]
 								})]
 							}),
 							pendingVoiceNote && !recording && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white dark:bg-[#202C33] border border-black/5 dark:border-white/10 shadow-sm flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#111B21] dark:text-[#E9EDEF]",
+								className: "max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white dark:bg-[#202C33] border border-sky-200/80 dark:border-white/10 shadow-sm flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#111B21] dark:text-[#E9EDEF]",
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
 										ref: voicePreviewAudioRef,
@@ -107281,7 +108694,7 @@ function ChatWorkspace() {
 												type: "button",
 												disabled: voiceBusy,
 												onClick: handleToggleVoicePreviewPlay,
-												className: "min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full bg-[#00A884] hover:bg-[#008F72] text-white shrink-0 shadow-xs",
+												className: "min-h-[38px] min-w-[38px] flex items-center justify-center rounded-full pk-sky-glass-btn shrink-0",
 												title: voicePreviewPlaying ? "Pause Voice Preview" : "Play Voice Preview",
 												"aria-label": voicePreviewPlaying ? "Pause Voice Preview" : "Play Voice Preview",
 												children: voicePreviewPlaying ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-4 h-4" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Play, { className: "w-4 h-4 ml-0.5" })
@@ -107302,7 +108715,7 @@ function ChatWorkspace() {
 													className: "flex items-center justify-between gap-1 h-6",
 													"aria-hidden": "true",
 													children: Array.from({ length: 18 }).map((_, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: `w-[3px] rounded-full transition-all ${voicePreviewPlaying ? "bg-[#25D366]" : "bg-[#00A884]/75"}`,
+														className: `w-[3px] rounded-full transition-all ${voicePreviewPlaying ? "bg-[#0EA5E9]" : "bg-[#38BDF8]/80"}`,
 														style: { height: `${voicePreviewPlaying ? idx % 2 === 0 ? 22 : 10 : idx % 3 === 0 ? 20 : idx % 2 === 0 ? 14 : 8}px` }
 													}, idx))
 												})]
@@ -107316,7 +108729,7 @@ function ChatWorkspace() {
 												type: "button",
 												disabled: voiceBusy,
 												onClick: handleCycleVoicePlaybackSpeed,
-												className: "min-h-[36px] px-2.5 rounded-full bg-[#F0F2F5] dark:bg-[#2A3942] hover:bg-slate-200 dark:hover:bg-[#374853] text-[#111B21] dark:text-[#E9EDEF] font-bold font-mono text-[11px]",
+												className: "min-h-[36px] px-2.5 rounded-full bg-sky-50 dark:bg-[#2A3942] hover:bg-sky-100 dark:hover:bg-[#374853] text-[#0284C7] dark:text-[#38BDF8] font-bold font-mono text-[11px]",
 												title: "Toggle Playback Speed",
 												children: [voicePlaybackSpeed, "x"]
 											}),
@@ -107324,7 +108737,7 @@ function ChatWorkspace() {
 												type: "button",
 												disabled: voiceBusy,
 												onClick: handleDownloadPendingVoiceNote,
-												className: "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-[#F0F2F5] dark:bg-[#2A3942] hover:bg-slate-200 text-[#54656F] dark:text-[#AEBAC1]",
+												className: "min-h-[36px] min-w-[36px] flex items-center justify-center rounded-full bg-sky-50 dark:bg-[#2A3942] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8]",
 												title: "Download Voice Note",
 												"aria-label": "Download Voice Note",
 												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-4 h-4" })
@@ -107333,7 +108746,7 @@ function ChatWorkspace() {
 												type: "button",
 												disabled: voiceBusy,
 												onClick: handleSendPendingVoiceNote,
-												className: "min-h-[40px] px-4 py-1.5 rounded-full bg-[#25D366] hover:bg-[#1EBE5D] disabled:opacity-60 text-white font-bold flex items-center gap-1.5 shadow-sm",
+												className: "min-h-[40px] px-4 py-1.5 rounded-full pk-sky-glass-btn disabled:opacity-60 font-bold flex items-center gap-1.5",
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: voiceBusy ? "Sending..." : "Send" })]
 											})
 										]
@@ -107513,11 +108926,20 @@ function ChatWorkspace() {
 										type: "button",
 										onClick: () => {
 											setShowAttachMenu(false);
+											setShowPollModal(true);
+										},
+										className: "p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChartColumn, { className: "w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Poll" })]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											setShowAttachMenu(false);
 											setSchedError(null);
 											setShowScheduleModal(true);
 										},
 										className: "p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarClock, { className: "w-4 h-4 text-[#0284c7] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Schedule Message" })]
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CalendarClock, { className: "w-4 h-4 text-[#0284c7] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Schedule Wish" })]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "p-2 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] flex items-center justify-between gap-2",
@@ -107560,8 +108982,12 @@ function ChatWorkspace() {
 											className: "flex items-center gap-1.5 overflow-x-auto",
 											children: [
 												{
-													id: "animated",
-													label: "✨ Animated"
+													id: "3d",
+													label: "✨ 3D Live Emojis"
+												},
+												{
+													id: "soundmojis",
+													label: "🔊 Soundmojis"
 												},
 												{
 													id: "emojis",
@@ -107578,7 +109004,7 @@ function ChatWorkspace() {
 											].map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 												type: "button",
 												onClick: () => setEmojiPickerTab(tab.id),
-												className: `px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${emojiPickerTab === tab.id ? "bg-[#0284c7] text-white shadow-xs" : "bg-[#eef8ff]/85 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-[#7dd3fc]/60 dark:border-slate-700"}`,
+												className: `px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${emojiPickerTab === tab.id ? "pk-sky-glass-btn shadow-xs" : "bg-[#eef8ff]/85 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-[#7dd3fc]/60 dark:border-slate-700"}`,
 												children: tab.label
 											}, tab.id))
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -107589,27 +109015,55 @@ function ChatWorkspace() {
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
 										})]
 									}),
-									emojiPickerTab === "animated" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									emojiPickerTab === "3d" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "space-y-2",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]",
-											children: "Tap any animated emoji to send & play smooth chat animation"
+											children: "Tap a 3D Live Emoji to send large animated 3D effects (❤️ 🎂 🎉 🔥 🚀 ❄️ trigger full-screen effects on both phones!)"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "grid grid-cols-5 sm:grid-cols-10 gap-2",
-											children: WHATSAPP_ANIMATED_EMOJIS.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											className: "grid grid-cols-5 sm:grid-cols-8 gap-2",
+											children: THREE_D_LIVE_EMOJIS.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 												type: "button",
 												onClick: () => {
 													spawnViberEmoji(item.emoji);
 													handleSendSticker(item.emoji);
 												},
-												className: "min-h-[44px] rounded-2xl bg-[#eef8ff]/85 dark:bg-slate-900 border border-white/75 dark:border-slate-700 text-2xl flex items-center justify-center hover:scale-110 active:scale-95 transition-transform shadow-xs",
-												"aria-label": `Send animated ${item.label} emoji`,
-												title: `Send animated ${item.label}`,
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "animate-pk-emoji-pop",
+												className: "min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5",
+												"aria-label": `Send 3D ${item.label} emoji`,
+												title: `Send 3D ${item.label}`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-2xl animate-pk-3d-emoji",
 													children: item.emoji
-												})
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-[9px] font-semibold text-[#0369a1] dark:text-sky-300 truncate max-w-full",
+													children: item.label
+												})]
 											}, item.emoji))
+										})]
+									}),
+									emojiPickerTab === "soundmojis" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "space-y-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+											className: "text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8] flex items-center gap-1.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tap any Soundmoji to play live audio & send it to the chat!" })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "grid grid-cols-2 sm:grid-cols-5 gap-2",
+											children: SOUNDMOJIS.map((sm) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+												type: "button",
+												onClick: () => {
+													spawnViberEmoji(sm.emoji);
+													handleSendSticker(sm.emoji, sm.id);
+												},
+												className: "p-2.5 rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0EA5E9] flex flex-col items-center justify-center gap-1 transition-transform hover:scale-105 active:scale-95 shadow-xs",
+												"aria-label": `Send ${sm.label} soundmoji`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-3xl animate-pk-3d-emoji",
+													children: sm.emoji
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "text-[11px] font-bold text-[#0369a1] dark:text-[#38BDF8] flex items-center gap-1",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: sm.label })]
+												})]
+											}, sm.id))
 										})]
 									}),
 									emojiPickerTab === "emojis" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -107928,79 +109382,93 @@ function ChatWorkspace() {
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 								onSubmit: handleSendText,
 								className: "max-w-4xl mx-auto flex items-center gap-[8px]",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white dark:bg-[#2A3942] shadow-[0_1px_2px_rgba(11,20,26,0.1)]",
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											onClick: () => {
-												setShowAttachMenu(false);
-												setShowTanglishCards(false);
-												setShowStickers((s) => !s);
-											},
-											className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showStickers ? "bg-[#25D366]/15 text-[#00A884]" : "hover:bg-slate-100 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
-											"aria-label": "Open stickers and emojis",
-											title: "Emojis & Stickers",
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smile, { className: "w-[22px] h-[22px]" })
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "text",
-											value: messageInput,
-											onChange: (e) => {
-												setMessageInput(e.target.value);
-												if (currentChatId) setTypingStatus(currentChatId, e.target.value.length > 0);
-											},
-											placeholder: pendingAttachment ? "Add a caption..." : "Message",
-											"aria-label": "Message",
-											className: "flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											disabled: attachingBusy,
-											onClick: () => {
-												setShowStickers(false);
-												setShowTanglishCards(false);
-												setShowAttachMenu((v) => !v);
-											},
-											className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showAttachMenu ? "bg-[#25D366]/15 text-[#00A884]" : "hover:bg-slate-100 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
-											"aria-label": "Attach photo, document, or location",
-											title: "Attach",
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paperclip, { className: "w-[22px] h-[22px] -rotate-45" })
-										}),
-										!messageInput.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											disabled: attachingBusy,
-											onClick: () => {
-												pendingConsentPresetRef.current = false;
-												cameraInputRef.current?.click();
-											},
-											className: "w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 hover:bg-slate-100 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0] transition-colors",
-											"aria-label": "Open camera photo",
-											title: "Camera",
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-[22px] h-[22px]" })
-										})
-									]
-								}), messageInput.trim() || pendingAttachment ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "submit",
-									disabled: attachingBusy,
-									"aria-label": "Send message",
-									title: "Send",
-									className: "w-[48px] h-[48px] rounded-full bg-[#00A884] hover:bg-[#008F72] disabled:opacity-50 text-white flex items-center justify-center shadow-md shrink-0 transition-transform active:scale-95",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-[22px] h-[22px]" })
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onPointerDown: handleMicPointerDown,
-									onPointerMove: handleMicPointerMove,
-									onPointerUp: handleMicPointerUp,
-									onClick: (e) => {
-										if (e.detail === 0) handleToggleVoiceRecord();
-									},
-									disabled: voiceBusy,
-									className: `w-[48px] h-[48px] rounded-full flex items-center justify-center shrink-0 transition-all active:scale-95 shadow-md touch-none select-none ${recording ? "bg-[#25D366] ring-4 ring-[#25D366]/30 text-white scale-110" : "bg-[#00A884] hover:bg-[#008F72] text-white"}`,
-									"aria-label": recording ? "Release or tap to send voice message" : "Hold or tap to record voice message",
-									title: recording ? "Slide left to cancel or release to send" : "Hold or tap to record voice note",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-[22px] h-[22px]" })
-								})]
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												onClick: () => {
+													setShowAttachMenu(false);
+													setShowTanglishCards(false);
+													setShowStickers((s) => !s);
+												},
+												className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showStickers ? "bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]" : "hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
+												"aria-label": "Open 3D emojis, soundmojis, and stickers",
+												title: "3D Emojis & Soundmojis",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smile, { className: "w-[22px] h-[22px]" })
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+												type: "text",
+												value: messageInput,
+												onChange: (e) => {
+													setMessageInput(e.target.value);
+													if (currentChatId) setTypingStatus(currentChatId, e.target.value.length > 0);
+												},
+												placeholder: pendingAttachment ? "Add a caption..." : "Message",
+												"aria-label": "Message",
+												className: "flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												disabled: attachingBusy,
+												onClick: () => {
+													setShowStickers(false);
+													setShowTanglishCards(false);
+													setShowAttachMenu((v) => !v);
+												},
+												className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showAttachMenu ? "bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]" : "hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
+												"aria-label": "Attach photo, document, poll, or location",
+												title: "Attach",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paperclip, { className: "w-[22px] h-[22px] -rotate-45" })
+											}),
+											!messageInput.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												type: "button",
+												disabled: attachingBusy,
+												onClick: () => {
+													pendingConsentPresetRef.current = false;
+													cameraInputRef.current?.click();
+												},
+												className: "w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0] transition-colors",
+												"aria-label": "Open camera photo",
+												title: "Camera",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-[22px] h-[22px]" })
+											})
+										]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => {
+											setSchedError(null);
+											setShowScheduleModal(true);
+										},
+										className: "w-[42px] h-[42px] rounded-full bg-white/90 dark:bg-[#202C33]/90 hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200/80 dark:border-sky-400/30 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm shrink-0 transition-transform active:scale-95",
+										"aria-label": "Schedule Birthday Wish or Timed Message",
+										title: "Schedule Birthday Wish (Tonight 12:00 AM)",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-[20px] h-[20px]" })
+									}),
+									messageInput.trim() || pendingAttachment ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "submit",
+										disabled: attachingBusy,
+										"aria-label": "Send message",
+										title: "Send",
+										className: "w-[48px] h-[48px] rounded-full pk-sky-glass-btn disabled:opacity-50 flex items-center justify-center shrink-0 transition-transform active:scale-95",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-[22px] h-[22px]" })
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onPointerDown: handleMicPointerDown,
+										onPointerMove: handleMicPointerMove,
+										onPointerUp: handleMicPointerUp,
+										onClick: (e) => {
+											if (e.detail === 0) handleToggleVoiceRecord();
+										},
+										disabled: voiceBusy,
+										className: `w-[48px] h-[48px] rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0 transition-all active:scale-95 touch-none select-none ${recording ? "ring-4 ring-[#38BDF8]/50 scale-110" : ""}`,
+										"aria-label": recording ? "Release or tap to send voice message" : "Hold or tap to record voice message",
+										title: recording ? "Slide left to cancel or release to send" : "Hold or tap to record voice note",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-[22px] h-[22px]" })
+									})
+								]
 							})
 						]
 					})
@@ -108171,8 +109639,9 @@ function ChatWorkspace() {
 										const id = deleteDialogMsg.messageId;
 										setDeleteDialogMsg(null);
 										setLongPressMsgId(null);
+										if (currentChatId) await deleteMessageForEveryoneInRtdb(currentChatId, id);
 										await deleteMessage(id);
-										setChatSecurityToast("🚫 Message deleted for everyone.");
+										setChatSecurityToast("🚫 This message was deleted for everyone.");
 									},
 									className: "w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold text-center shadow-xs",
 									children: "Delete for everyone"
@@ -108422,6 +109891,506 @@ function ChatWorkspace() {
 							})]
 						})
 					]
+				})
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+				ref: themePhotoInputRef,
+				type: "file",
+				accept: "image/jpeg,image/jpg,image/png,image/webp,image/*",
+				onChange: handleChatThemePhotoUpload,
+				className: "hidden"
+			}),
+			showChatThemeModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": "Chat theme",
+				className: "fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "max-w-md w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-5 py-4 pk-sky-glass-header flex items-center justify-between",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-bold",
+								children: "Chat theme"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setShowChatThemeModal(false),
+							"aria-label": "Close chat theme modal",
+							className: "p-1.5 rounded-full hover:bg-white/20",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-5 space-y-4 text-xs",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "space-y-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "font-bold text-slate-700 dark:text-sky-200",
+									children: "Set theme for:"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "grid grid-cols-2 gap-2 p-1 rounded-2xl bg-sky-100/80 dark:bg-[#202C33]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setChatThemeScope("everyone"),
+										className: `py-2 px-3 rounded-xl font-bold transition-all ${chatThemeScope === "everyone" ? "pk-sky-glass-btn" : "text-slate-700 dark:text-slate-300"}`,
+										children: "Everyone (Both Screens)"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setChatThemeScope("self"),
+										className: `py-2 px-3 rounded-xl font-bold transition-all ${chatThemeScope === "self" ? "pk-sky-glass-btn" : "text-slate-700 dark:text-slate-300"}`,
+										children: "You Only"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "grid grid-cols-2 sm:grid-cols-3 gap-2.5",
+								children: CHAT_THEME_PRESETS.map((preset) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									disabled: chatThemeBusy,
+									onClick: () => void handleApplyChatTheme({
+										id: preset.id,
+										label: preset.label,
+										kind: "preset",
+										backgroundCss: preset.backgroundCss
+									}),
+									className: "group rounded-2xl border border-sky-200/80 dark:border-slate-700 overflow-hidden bg-white dark:bg-[#182229] hover:border-[#0EA5E9] transition-all text-left shadow-xs",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "h-16 w-full",
+										style: { background: preset.previewSwatch }
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "px-2.5 py-2 text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate",
+										children: preset.label
+									})]
+								}, preset.id))
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: chatThemeBusy,
+								onClick: () => themePhotoInputRef.current?.click(),
+								className: "w-full py-3 px-4 rounded-2xl pk-sky-glass-btn font-bold flex items-center justify-center gap-2 disabled:opacity-50",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: chatThemeBusy ? "Compressing & syncing wallpaper..." : "Choose Custom Gallery Photo (< 250 KB)" })]
+							})
+						]
+					})]
+				})
+			}),
+			showContactInfoModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": "Contact info",
+				className: "fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-5 py-4 pk-sky-glass-header flex items-center justify-between",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(User, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-bold",
+								children: isGroup ? "Group info" : "Contact info"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setShowContactInfoModal(false),
+							"aria-label": "Close contact info",
+							className: "p-1.5 rounded-full hover:bg-white/20",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-5 space-y-4 text-xs",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex flex-col items-center text-center gap-2",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+									src: activePartner?.avatar,
+									name: currentTitle,
+									isGroup,
+									size: "lg"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-base font-bold text-[#111B21] dark:text-white",
+									children: currentTitle
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-[12px] text-[#0284C7] dark:text-[#38BDF8] font-medium",
+									children: isGroup ? `${activeGroupChat?.memberIds.length || 1} participants` : rtdbPartnerPresence?.online || activePartner?.isOnline ? "online" : "PK Chat Contact"
+								})
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-2",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										if (!currentChatId) return;
+										const next = toggleMutedChatId(currentChatId);
+										setMutedChatIds(next);
+									},
+									className: "w-full px-3.5 py-2.5 rounded-2xl bg-white/90 dark:bg-[#202C33] border border-sky-200/70 dark:border-slate-700 flex items-center justify-between font-semibold text-slate-800 dark:text-white",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "flex items-center gap-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-4 h-4 text-[#0284C7]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Mute notifications" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+										children: currentChatId && mutedChatIds.includes(currentChatId) ? "Muted" : "On"
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										setShowContactInfoModal(false);
+										setShowDisappearingModal(true);
+									},
+									className: "w-full px-3.5 py-2.5 rounded-2xl bg-white/90 dark:bg-[#202C33] border border-sky-200/70 dark:border-slate-700 flex items-center justify-between font-semibold text-slate-800 dark:text-white",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "flex items-center gap-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4 text-[#0284C7]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Disappearing messages" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+										children: chatSettings.disappearingTimer || "Off"
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										setShowContactInfoModal(false);
+										setShowChatThemeModal(true);
+									},
+									className: "w-full px-3.5 py-2.5 rounded-2xl bg-white/90 dark:bg-[#202C33] border border-sky-200/70 dark:border-slate-700 flex items-center justify-between font-semibold text-slate-800 dark:text-white",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "flex items-center gap-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-4 h-4 text-[#0284C7]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat theme" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+										children: "Change"
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										if (!currentChatId) return;
+										const next = toggleLockedChatId(currentChatId);
+										setLockedChatIds(next);
+									},
+									className: "w-full px-3.5 py-2.5 rounded-2xl bg-white/90 dark:bg-[#202C33] border border-sky-200/70 dark:border-slate-700 flex items-center justify-between font-semibold text-slate-800 dark:text-white",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "flex items-center gap-2",
+										children: [currentChatId && lockedChatIds.includes(currentChatId) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-4 h-4 text-[#0284C7]" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LockOpen, { className: "w-4 h-4 text-[#0284C7]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat lock" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+										children: currentChatId && lockedChatIds.includes(currentChatId) ? "Locked" : "Off"
+									})]
+								})
+							]
+						})]
+					})]
+				})
+			}),
+			showMediaDocsModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": "Media, links, and docs",
+				className: "fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "max-w-md w-full max-h-[84vh] flex flex-col rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "px-5 py-4 pk-sky-glass-header flex items-center justify-between",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-bold",
+								children: "Media, links, and docs"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setShowMediaDocsModal(false),
+								"aria-label": "Close media, links, and docs",
+								className: "p-1.5 rounded-full hover:bg-white/20",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "px-4 pt-3 pb-2 grid grid-cols-3 gap-1.5",
+							children: [
+								{
+									id: "media",
+									label: "Media"
+								},
+								{
+									id: "links",
+									label: "Links"
+								},
+								{
+									id: "docs",
+									label: "Docs"
+								}
+							].map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setMediaDocsTab(tab.id),
+								className: `py-2 rounded-xl text-xs font-bold transition-all ${mediaDocsTab === tab.id ? "pk-sky-glass-btn" : "bg-sky-100/70 dark:bg-[#202C33] text-slate-700 dark:text-slate-300"}`,
+								children: tab.label
+							}, tab.id))
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-4 overflow-y-auto flex-1 text-xs",
+							children: [
+								mediaDocsTab === "media" && (() => {
+									const mediaItems = activeMessages.filter((m) => (m.messageType === "image" || m.messageType === "video") && Boolean(m.mediaPreviewData));
+									return mediaItems.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-center text-slate-500 py-8",
+										children: "No shared photos or videos in this chat yet."
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "grid grid-cols-3 gap-2",
+										children: mediaItems.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => {
+												if (m.messageType === "image" && m.mediaPreviewData) setLightboxImage({
+													src: m.mediaPreviewData,
+													name: m.mediaName || "PK Chat Photo"
+												});
+											},
+											className: "aspect-square rounded-xl overflow-hidden border border-sky-200/70 bg-black/10",
+											children: m.messageType === "image" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												src: m.mediaPreviewData,
+												alt: m.mediaName || "Shared photo",
+												className: "w-full h-full object-cover"
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "w-full h-full flex items-center justify-center bg-slate-900 text-sky-300",
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-6 h-6" })
+											})
+										}, m.messageId))
+									});
+								})(),
+								mediaDocsTab === "links" && (() => {
+									const linkMsgs = activeMessages.filter((m) => /https?:\/\/\S+/i.test(m.originalText || ""));
+									return linkMsgs.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-center text-slate-500 py-8",
+										children: "No links shared in this chat yet."
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "space-y-2",
+										children: linkMsgs.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "p-3 rounded-2xl bg-white/90 dark:bg-[#202C33] border border-sky-200/70 dark:border-slate-700",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "font-semibold text-[#0284C7] dark:text-[#38BDF8] break-all",
+												children: m.originalText
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-[10px] text-slate-500 mt-1",
+												children: m.senderName
+											})]
+										}, m.messageId))
+									});
+								})(),
+								mediaDocsTab === "docs" && (() => {
+									const docMsgs = activeMessages.filter((m) => m.messageType === "document");
+									return docMsgs.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-center text-slate-500 py-8",
+										children: "No documents shared in this chat yet."
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "space-y-2",
+										children: docMsgs.map((m) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "p-3 rounded-2xl bg-white/90 dark:bg-[#202C33] border border-sky-200/70 dark:border-slate-700 flex items-center gap-2.5",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(FileText, { className: "w-5 h-5 text-[#0284C7] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "min-w-0",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+													className: "font-semibold text-slate-800 dark:text-white truncate",
+													children: m.mediaName || m.originalText
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+													className: "text-[10px] text-slate-500",
+													children: m.senderName
+												})]
+											})]
+										}, m.messageId))
+									});
+								})()
+							]
+						})
+					]
+				})
+			}),
+			showDisappearingModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": "Disappearing messages",
+				className: "fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-5 py-4 pk-sky-glass-header flex items-center justify-between",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-bold",
+								children: "Disappearing messages"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setShowDisappearingModal(false),
+							"aria-label": "Close disappearing messages modal",
+							className: "p-1.5 rounded-full hover:bg-white/20",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-5 space-y-2.5 text-xs",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-slate-600 dark:text-slate-300 leading-relaxed",
+							children: "New messages in this chat will disappear after the selected timer. Synced live via Firebase Realtime Database."
+						}), [
+							{
+								id: "24h",
+								label: "24 hours"
+							},
+							{
+								id: "7d",
+								label: "7 days"
+							},
+							{
+								id: "90d",
+								label: "90 days"
+							},
+							{
+								id: "off",
+								label: "Off"
+							}
+						].map((opt) => {
+							const active = (chatSettings.disappearingTimer || "off") === opt.id;
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: async () => {
+									if (!currentChatId) return;
+									await setChatDisappearingTimerInRtdb(currentChatId, opt.id);
+									setShowDisappearingModal(false);
+									setChatSecurityToast(`⏱ Disappearing messages set to ${opt.label}.`);
+								},
+								className: `w-full px-4 py-3 rounded-2xl border flex items-center justify-between font-bold transition-all ${active ? "pk-sky-glass-btn border-white/60" : "bg-white/90 dark:bg-[#202C33] border-sky-200/70 dark:border-slate-700 text-slate-800 dark:text-white"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: opt.label }), active && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4" })]
+							}, opt.id);
+						})]
+					})]
+				})
+			}),
+			showPollModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": "Create poll",
+				className: "fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					onSubmit: handleCreatePoll,
+					className: "max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-5 py-4 pk-sky-glass-header flex items-center justify-between",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChartColumn, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-bold",
+								children: "Create poll"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setShowPollModal(false),
+							"aria-label": "Close poll modal",
+							className: "p-1.5 rounded-full hover:bg-white/20",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-5 space-y-3 text-xs",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+								className: "block font-bold text-slate-700 dark:text-sky-200 mb-1",
+								children: "Question"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "text",
+								required: true,
+								maxLength: 140,
+								value: pollQuestion,
+								onChange: (e) => setPollQuestion(e.target.value),
+								placeholder: "Ask a question...",
+								className: "w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#202C33] border border-sky-200 dark:border-slate-700 text-slate-900 dark:text-white"
+							})] }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "space-y-2",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", {
+										className: "block font-bold text-slate-700 dark:text-sky-200",
+										children: "Options"
+									}),
+									pollOptions.map((opt, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										required: idx < 2,
+										maxLength: 80,
+										value: opt,
+										onChange: (e) => setPollOptions((prev) => prev.map((v, i) => i === idx ? e.target.value : v)),
+										placeholder: `Option ${idx + 1}`,
+										className: "w-full px-3.5 py-2 rounded-xl bg-white dark:bg-[#202C33] border border-sky-200 dark:border-slate-700 text-slate-900 dark:text-white"
+									}, `poll_opt_${idx}`)),
+									pollOptions.length < 4 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setPollOptions((prev) => [...prev, ""]),
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline",
+										children: "+ Add option"
+									})
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "submit",
+								className: "w-full py-3 rounded-2xl pk-sky-glass-btn font-bold flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Send Poll" })]
+							})
+						]
+					})]
+				})
+			}),
+			editingMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				role: "dialog",
+				"aria-modal": "true",
+				"aria-label": "Edit message",
+				className: "fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+					onSubmit: handleSaveEditedMessage,
+					className: "max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "px-5 py-4 pk-sky-glass-header flex items-center justify-between",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PenLine, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+								className: "text-base font-bold",
+								children: "Edit message"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => {
+								setEditingMsg(null);
+								setEditingMsgText("");
+							},
+							"aria-label": "Cancel editing message",
+							className: "p-1.5 rounded-full hover:bg-white/20",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-5 h-5" })
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-5 space-y-3 text-xs",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("textarea", {
+							rows: 3,
+							required: true,
+							value: editingMsgText,
+							onChange: (e) => setEditingMsgText(e.target.value),
+							className: "w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-[#202C33] border border-sky-200 dark:border-slate-700 text-sm text-slate-900 dark:text-white resize-none focus:outline-none focus:border-[#0EA5E9]"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									setEditingMsg(null);
+									setEditingMsgText("");
+								},
+								className: "flex-1 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold",
+								children: "Cancel"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "submit",
+								className: "flex-1 py-2.5 rounded-xl pk-sky-glass-btn font-bold",
+								children: "Save edit"
+							})]
+						})]
+					})]
 				})
 			})
 		]
@@ -110616,9 +112585,9 @@ function CallsView() {
 							className: "relative flex items-center justify-center",
 							children: [callPhase === "ringing" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 								"aria-hidden": "true",
-								className: "absolute inset-[-10px] rounded-full border-2 border-[#25D366]/50 animate-ping"
+								className: "absolute inset-[-10px] rounded-full border-2 border-[#38BDF8]/60 animate-ping"
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "w-28 h-28 rounded-full bg-[#1F2C34] border-2 border-[#25D366]/50 flex items-center justify-center text-3xl font-bold shadow-2xl backdrop-blur-md",
+								className: "w-28 h-28 rounded-full bg-[#0C2D48]/85 border-2 border-[#38BDF8]/65 flex items-center justify-center text-3xl font-bold shadow-[0_0_28px_rgba(56,189,248,0.35)] backdrop-blur-md",
 								children: activeDialedTarget?.initials || "PK"
 							})]
 						}), callPhase === "ringing" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -110930,7 +112899,7 @@ function CallsView() {
 										targetLabel: activeDialedTarget?.label || dialNumber || "PK Chat Call"
 									} }));
 								},
-								className: "px-3 py-2 rounded-full bg-white dark:bg-[#202C33] hover:bg-slate-100 dark:hover:bg-[#2A3942] border border-slate-200 dark:border-[#2A3942] text-[#008069] dark:text-[#00A884] text-xs font-semibold flex items-center gap-1.5 shadow-xs",
+								className: "px-3 py-2 rounded-full bg-white/90 dark:bg-[#202C33] hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200 dark:border-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 shadow-xs",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remember Call" })]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -110939,20 +112908,20 @@ function CallsView() {
 									setShowDialPad((v) => !v);
 									setDialerPickerTab("keypad");
 								},
-								className: `px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-colors ${showDialPad ? "bg-[#00A884] text-white border-[#00A884]" : "bg-white dark:bg-[#202C33] border-slate-200 dark:border-[#2A3942] text-[#111B21] dark:text-[#E9EDEF] hover:bg-slate-50"}`,
+								className: `px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-colors ${showDialPad ? "pk-sky-glass-btn" : "bg-white/90 dark:bg-[#202C33] border-sky-200 dark:border-[#2A3942] text-[#111B21] dark:text-[#E9EDEF] hover:bg-sky-50"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Grid3x3, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Dial Pad" })]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#202C33] rounded-full",
+								className: "inline-flex items-center gap-1 p-1 bg-sky-100/80 dark:bg-[#202C33] rounded-full border border-sky-200/70 dark:border-white/10",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
 									onClick: () => setActiveScreen("audio_call"),
-									className: `px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${!isVideo ? "bg-[#00A884] text-white shadow-xs" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
+									className: `px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${!isVideo ? "pk-sky-glass-btn" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
 									children: t("calls.audioCall", "Audio")
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
 									onClick: () => setActiveScreen("video_call"),
-									className: `px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${isVideo ? "bg-[#00A884] text-white shadow-xs" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
+									className: `px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${isVideo ? "pk-sky-glass-btn" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
 									children: t("calls.videoCall", "Video")
 								})]
 							})
@@ -110988,7 +112957,7 @@ function CallsView() {
 							},
 							className: "w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-slate-50 dark:hover:bg-[#202C33]/70 transition-colors",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "w-12 h-12 rounded-full bg-[#00A884] text-white flex items-center justify-center shrink-0 shadow-xs",
+								className: "w-12 h-12 rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Link2, { className: "w-5 h-5 -rotate-45" })
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "min-w-0 flex-1",
@@ -111006,7 +112975,7 @@ function CallsView() {
 							})]
 						}),
 						callLinkNotice && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "px-4 py-2 bg-[#DCF8C6] dark:bg-[#005C4B]/70 border-t border-[#25D366]/30 flex items-center justify-between gap-2 text-xs text-[#111B21] dark:text-[#E9EDEF]",
+							className: "px-4 py-2 bg-sky-100/85 dark:bg-sky-950/70 border-t border-[#38BDF8]/40 flex items-center justify-between gap-2 text-xs text-[#0C4A6E] dark:text-[#E0F2FE]",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 								className: "truncate font-medium",
 								children: callLinkNotice
@@ -111035,7 +113004,7 @@ function CallsView() {
 							className: "px-4 py-6 text-center space-y-2",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 								className: "text-xs text-[#667781] dark:text-[#8696A0]",
-								children: "No recent calls yet. Tap the green call button below to pick a contact or open the Dial Pad."
+								children: "No recent calls yet. Tap the sky-blue call button below to pick a contact or open the Dial Pad."
 							})
 						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 							className: "divide-y divide-slate-100 dark:divide-[#222E35] max-h-80 overflow-y-auto",
@@ -111068,7 +113037,7 @@ function CallsView() {
 												children: displayName
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 												className: "text-[13px] text-[#667781] dark:text-[#8696A0] flex items-center gap-1 leading-snug",
-												children: [isOutgoing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpRight, { className: "w-4 h-4 text-[#25D366] shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowDownLeft, { className: `w-4 h-4 shrink-0 ${isMissed ? "text-[#EA0038]" : "text-[#25D366]"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												children: [isOutgoing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpRight, { className: "w-4 h-4 text-[#0EA5E9] shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowDownLeft, { className: `w-4 h-4 shrink-0 ${isMissed ? "text-[#EA0038]" : "text-[#0EA5E9]"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 													className: "truncate",
 													children: [timeLabel, rec.durationSeconds > 0 ? ` · ${Math.floor(rec.durationSeconds / 60)}:${String(rec.durationSeconds % 60).padStart(2, "0")}` : ""]
 												})]
@@ -111088,7 +113057,7 @@ function CallsView() {
 											},
 											"aria-label": `Audio call ${displayName}`,
 											title: "Audio Call",
-											className: "w-[44px] h-[44px] rounded-full hover:bg-[#DCF8C6] dark:hover:bg-[#2A3942] text-[#00A884] flex items-center justify-center transition-colors",
+											className: "w-[44px] h-[44px] rounded-full hover:bg-sky-100 dark:hover:bg-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors",
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-[22px] h-[22px]" })
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 											type: "button",
@@ -111102,7 +113071,7 @@ function CallsView() {
 											},
 											"aria-label": `Video call ${displayName}`,
 											title: "Video Call",
-											className: "w-[44px] h-[44px] rounded-full hover:bg-[#DCF8C6] dark:hover:bg-[#2A3942] text-[#00A884] flex items-center justify-center transition-colors",
+											className: "w-[44px] h-[44px] rounded-full hover:bg-sky-100 dark:hover:bg-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors",
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-[22px] h-[22px]" })
 										})]
 									})]
@@ -111126,7 +113095,7 @@ function CallsView() {
 				"aria-label": "New Call or Dial Pad",
 				title: "Select Contact or Open Dial Pad",
 				style: { bottom: "calc(64px + 16px + env(safe-area-inset-bottom, 0px))" },
-				className: "fixed right-4 z-40 w-[56px] h-[56px] rounded-[16px] bg-[#00A884] hover:bg-[#008F72] text-white shadow-[0_6px_20px_rgba(0,168,132,0.45)] flex items-center justify-center transition-transform active:scale-95",
+				className: "fixed right-4 z-40 w-[56px] h-[56px] rounded-[16px] pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 					className: "relative flex items-center justify-center",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PhoneCall, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: "w-3 h-3 absolute -top-1.5 -right-2 stroke-[3]" })]
@@ -111233,16 +113202,16 @@ function CallsView() {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center justify-between gap-2",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "inline-flex items-center gap-1 p-1 rounded-full bg-[#F0F2F5] dark:bg-[#202C33]",
+								className: "inline-flex items-center gap-1 p-1 rounded-full bg-sky-100/80 dark:bg-[#202C33]",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
 									onClick: () => setDialerPickerTab("keypad"),
-									className: `px-3 py-1 rounded-full text-xs font-semibold transition-colors ${dialerPickerTab === "keypad" ? "bg-[#00A884] text-white shadow-xs" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
+									className: `px-3 py-1 rounded-full text-xs font-semibold transition-colors ${dialerPickerTab === "keypad" ? "pk-sky-glass-btn" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
 									children: "Dial Pad"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
 									onClick: () => setDialerPickerTab("contacts"),
-									className: `px-3 py-1 rounded-full text-xs font-semibold transition-colors ${dialerPickerTab === "contacts" ? "bg-[#00A884] text-white shadow-xs" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
+									className: `px-3 py-1 rounded-full text-xs font-semibold transition-colors ${dialerPickerTab === "contacts" ? "pk-sky-glass-btn" : "text-[#54656F] dark:text-[#AEBAC1]"}`,
 									children: [
 										"Contacts (",
 										contacts.length + savedDialContacts.length,
@@ -111261,7 +113230,7 @@ function CallsView() {
 												note: dialNumber.trim() || void 0
 											} }));
 										},
-										className: "text-[11px] font-bold text-[#008069] dark:text-[#00A884] hover:underline inline-flex items-center gap-1",
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline inline-flex items-center gap-1",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remember" })]
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -111275,7 +113244,7 @@ function CallsView() {
 											setSaveContactNotice(null);
 											setShowSaveContactForm((v) => !v);
 										},
-										className: "text-[11px] font-bold text-[#008069] dark:text-[#00A884] hover:underline inline-flex items-center gap-1",
+										className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline inline-flex items-center gap-1",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Save Contact" })]
 									}),
 									(dialNumber || dialSearchQuery) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -111294,7 +113263,7 @@ function CallsView() {
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "max-w-[300px] mx-auto space-y-2.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] border border-slate-200/80 dark:border-[#2A3942]",
+								className: "flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-sky-50/80 dark:bg-[#202C33] border border-sky-200/80 dark:border-[#2A3942]",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
 									type: "tel",
 									value: dialNumber,
@@ -111304,7 +113273,7 @@ function CallsView() {
 								}), dialNumber && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 									type: "button",
 									onClick: () => setDialNumber((n) => n.slice(0, -1)),
-									className: "w-9 h-9 rounded-full hover:bg-slate-200 dark:hover:bg-[#2A3942] text-[#54656F] dark:text-[#E9EDEF] flex items-center justify-center shrink-0",
+									className: "w-9 h-9 rounded-full hover:bg-sky-100 dark:hover:bg-[#2A3942] text-[#54656F] dark:text-[#E9EDEF] flex items-center justify-center shrink-0",
 									"aria-label": "Backspace digit",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Delete, { className: "w-4 h-4" })
 								})]
@@ -111316,7 +113285,7 @@ function CallsView() {
 									onChange: (e) => setDialSearchQuery(e.target.value),
 									placeholder: "Search contacts or numbers...",
 									"aria-label": "Search contacts or phone numbers",
-									className: "w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] border border-slate-200/80 dark:border-[#2A3942] text-xs font-medium text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none focus:ring-2 focus:ring-[#00A884]"
+									className: "w-full pl-8 pr-3 py-1.5 rounded-xl bg-sky-50/80 dark:bg-[#202C33] border border-sky-200/80 dark:border-[#2A3942] text-xs font-medium text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
 								})]
 							})]
 						}),
@@ -111383,7 +113352,7 @@ function CallsView() {
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "submit",
-										className: "px-3 py-1.5 rounded-xl bg-[#00A884] hover:bg-[#008F72] text-white text-xs font-semibold shrink-0",
+										className: "px-3 py-1.5 rounded-xl pk-sky-glass-btn text-xs font-semibold shrink-0",
 										children: "Save"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -111396,7 +113365,7 @@ function CallsView() {
 							})]
 						}),
 						saveContactNotice && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "max-w-[300px] mx-auto px-3 py-1.5 rounded-xl bg-[#DCF8C6] dark:bg-[#005C4B]/70 border border-[#25D366]/40 flex items-center justify-between gap-2 text-[11px] text-[#111B21] dark:text-[#E9EDEF] font-semibold",
+							className: "max-w-[300px] mx-auto px-3 py-1.5 rounded-xl bg-sky-100/85 dark:bg-sky-950/70 border border-[#38BDF8]/50 flex items-center justify-between gap-2 text-[11px] text-[#0C4A6E] dark:text-[#E0F2FE] font-semibold",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: saveContactNotice }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => setSaveContactNotice(null),
@@ -111486,7 +113455,7 @@ function CallsView() {
 									},
 									"aria-label": "Start Video Call",
 									title: "Video Call",
-									className: "w-12 h-12 rounded-full bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#00A884] flex items-center justify-center shadow-xs transition-transform active:scale-95",
+									className: "w-12 h-12 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 border border-sky-200/70 dark:border-white/10 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-xs transition-transform active:scale-95",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-[22px] h-[22px]" })
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -111503,7 +113472,7 @@ function CallsView() {
 									},
 									"aria-label": "Start Voice Call",
 									title: "Call",
-									className: "w-[60px] h-[60px] rounded-full bg-[#25D366] hover:bg-[#1EBE5D] text-white flex items-center justify-center shadow-[0_8px_24px_rgba(37,211,102,0.45)] transition-transform active:scale-95",
+									className: "w-[60px] h-[60px] rounded-full pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-7 h-7" })
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -111543,17 +113512,17 @@ function CallsView() {
 									},
 									"aria-label": "Message Phone Number",
 									title: "Message",
-									className: "w-12 h-12 rounded-full bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#00A884] flex items-center justify-center shadow-xs transition-transform active:scale-95",
+									className: "w-12 h-12 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 border border-sky-200/70 dark:border-white/10 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-xs transition-transform active:scale-95",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageSquare, { className: "w-5 h-5" })
 								})
 							]
 						})] }),
 						dialerPickerTab === "contacts" && savedDialContacts.length === 0 && contacts.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "py-6 px-4 text-center rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] text-xs text-[#667781] dark:text-[#8696A0]",
+							className: "py-6 px-4 text-center rounded-2xl bg-sky-50/70 dark:bg-[#202C33] text-xs text-[#667781] dark:text-[#8696A0]",
 							children: [
 								"No PK Chat contacts saved yet. Switch to ",
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "font-semibold text-[#008069] dark:text-[#00A884]",
+									className: "font-semibold text-[#0284C7] dark:text-[#38BDF8]",
 									children: "Dial Pad"
 								}),
 								" to dial or save a phone number."
@@ -111601,7 +113570,7 @@ function CallsView() {
 															number: contact.phone
 														}, "audio");
 													},
-													className: "p-2 rounded-full bg-[#00A884] hover:bg-[#008F72] text-white",
+													className: "p-2 rounded-full pk-sky-glass-btn",
 													"aria-label": `Voice call ${contact.name}`,
 													title: "Voice Call",
 													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-3.5 h-3.5" })
@@ -111617,7 +113586,7 @@ function CallsView() {
 															number: contact.phone
 														}, "video");
 													},
-													className: "p-2 rounded-full bg-[#008069] hover:bg-[#006B58] text-white",
+													className: "p-2 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white",
 													"aria-label": `Video call ${contact.name}`,
 													title: "Video Call",
 													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3.5 h-3.5" })
@@ -120307,7 +122276,7 @@ function StatusRingAvatar({ src, name, totalSegments, unseenSegments, isMine = f
 					cy: "32.5",
 					r: radius,
 					fill: "none",
-					stroke: isUnseen ? "#25D366" : "#94A3B8",
+					stroke: isUnseen ? "#0EA5E9" : "#94A3B8",
 					strokeWidth: "2.5",
 					strokeLinecap: "round",
 					strokeDasharray: `${segLen} ${circumference}`,
@@ -120328,7 +122297,7 @@ var PRIVACY_LABELS = {
 	only_share_with: "Favorites (VIP) / Selected"
 };
 function StatusUpdatesView() {
-	const { userProfile, userAccount, firebaseUser, setActiveScreen, profileMedia, contacts, directoryProfiles, statuses, statusPrivacyDefault, statusExcludedDefault, statusAllowedDefault, saveStatusPrivacyPreferences, createStatusUpdate, markStatusViewed, reactToStatus, replyToStatus, deleteStatusUpdate, updateStatusPrivacy } = usePkChat();
+	const { userProfile, userAccount, firebaseUser, setActiveScreen, profileMedia, contacts, directoryProfiles, statuses, statusPrivacyDefault, statusExcludedDefault, statusAllowedDefault, saveStatusPrivacyPreferences, createStatusUpdate, markStatusViewed, reactToStatus, replyToStatus, deleteStatusUpdate, updateStatusPrivacy, schedulePKPost } = usePkChat();
 	const { t } = useAppI18n();
 	const uid = userProfile?.uid || "";
 	const { myStatuses, recentGroups, viewedGroups } = (0, import_react.useMemo)(() => groupStatusesByAuthor(statuses, uid), [statuses, uid]);
@@ -120345,6 +122314,8 @@ function StatusUpdatesView() {
 	const [uploadProgress, setUploadProgress] = (0, import_react.useState)(0);
 	const [statusError, setStatusError] = (0, import_react.useState)(null);
 	const [statusBanner, setStatusBanner] = (0, import_react.useState)(null);
+	const [statusScheduleOpen, setStatusScheduleOpen] = (0, import_react.useState)(false);
+	const [statusScheduleAt, setStatusScheduleAt] = (0, import_react.useState)(() => toLocalDateTimeInputValue(getTonightMidnightDate()));
 	const [cameraMode, setCameraMode] = (0, import_react.useState)("idle");
 	const [recordingVideo, setRecordingVideo] = (0, import_react.useState)(false);
 	const [recordingSeconds, setRecordingSeconds] = (0, import_react.useState)(0);
@@ -120457,6 +122428,8 @@ function StatusUpdatesView() {
 		setTextContent("");
 		setUploadProgress(0);
 		setStatusError(null);
+		setStatusScheduleOpen(false);
+		setStatusScheduleAt(toLocalDateTimeInputValue(getTonightMidnightDate()));
 	};
 	const openComposer = (mode) => {
 		resetComposer();
@@ -120640,6 +122613,63 @@ function StatusUpdatesView() {
 			resetComposer();
 		} catch (err) {
 			setStatusError(err instanceof Error ? err.message : "Unable to post Status update.");
+		} finally {
+			setPostingBusy(false);
+		}
+	};
+	const handleScheduleStatus = async () => {
+		setStatusError(null);
+		const bodyText = (composerMode === "text" ? textContent : caption).trim();
+		const textCheck = detectExplicitSexualContent(bodyText);
+		if (!textCheck.safe) {
+			setStatusError(textCheck.blockedReason || "Blocked by PK CHAT Explicit Content Shield: sexual or adult content is strictly prohibited.");
+			return;
+		}
+		if (composerMode === "text" && !bodyText) {
+			setStatusError("Type a status message first to schedule it.");
+			return;
+		}
+		if (composerMode !== "text" && !selectedFile) {
+			setStatusError("Choose a photo first before scheduling.");
+			return;
+		}
+		const targetDate = new Date(statusScheduleAt);
+		if (Number.isNaN(targetDate.getTime()) || targetDate.getTime() <= Date.now() + 1e4) {
+			setStatusError("Please pick a future date & time (or tap \"Tonight 12:00 AM\").");
+			return;
+		}
+		setPostingBusy(true);
+		try {
+			let mediaDataUrl = "";
+			if (composerMode === "image" && selectedFile) mediaDataUrl = await compressChatThemePhoto(selectedFile instanceof File ? selectedFile : new File([selectedFile], "scheduled_status.jpg", { type: selectedMime || "image/jpeg" }));
+			const finalMsg = bodyText || "🎉 Scheduled PK Chat Status";
+			await schedulePKPost({
+				postType: "status",
+				receiverId: uid,
+				chatId: "",
+				message: finalMsg,
+				emojiKey: "🎉",
+				mediaUrl: mediaDataUrl,
+				wishTime: targetDate
+			});
+			if (uid) await saveScheduledItemToRtdb({
+				uid,
+				itemId: `st_sched_${Date.now()}`,
+				postType: "status",
+				message: finalMsg,
+				emojiKey: "🎉",
+				scheduledAtMs: targetDate.getTime()
+			});
+			setStatusBanner(`⏰ Status scheduled for ${targetDate.toLocaleString([], {
+				month: "short",
+				day: "numeric",
+				hour: "2-digit",
+				minute: "2-digit"
+			})} — auto-publishes automatically!`);
+			setComposerOpen(false);
+			resetComposer();
+		} catch (err) {
+			setStatusError(err instanceof Error ? err.message : "Unable to schedule status.");
 		} finally {
 			setPostingBusy(false);
 		}
@@ -120868,7 +122898,7 @@ function StatusUpdatesView() {
 						className: "text-[22px] font-bold text-[#111B21] dark:text-[#E9EDEF] tracking-tight leading-tight",
 						children: "Status"
 					}), hasFreeVipStatusAndAdAccess(userAccount?.phoneNumber || firebaseUser?.phoneNumber) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-[11px] font-semibold text-[#00A884] flex items-center gap-1 mt-0.5",
+						className: "text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1 mt-0.5",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shield, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "truncate",
 							children: "VIP Free Status & Ads Active"
@@ -120880,7 +122910,7 @@ function StatusUpdatesView() {
 						type: "button",
 						onClick: () => openPrivacyModal(),
 						title: `Status privacy: ${formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}`,
-						className: "h-9 px-3 rounded-full bg-white dark:bg-[#202C33] hover:bg-slate-100 dark:hover:bg-[#2A3942] border border-slate-200 dark:border-[#2A3942] text-[#008069] dark:text-[#00A884] text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs",
+						className: "h-9 px-3 rounded-full bg-white/90 dark:bg-[#202C33] hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200 dark:border-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "hidden sm:inline",
 							children: formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)
@@ -120889,7 +122919,7 @@ function StatusUpdatesView() {
 				})]
 			}),
 			statusBanner && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "px-3.5 py-2 rounded-xl bg-[#DCF8C6] dark:bg-[#005C4B]/70 border border-[#25D366]/40 flex items-center justify-between text-xs text-[#111B21] dark:text-[#E9EDEF] font-medium",
+				className: "px-3.5 py-2 rounded-xl bg-sky-100/85 dark:bg-sky-950/70 border border-[#38BDF8]/50 flex items-center justify-between text-xs text-[#0C4A6E] dark:text-[#E0F2FE] font-medium backdrop-blur-md",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: statusBanner }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 					type: "button",
 					onClick: () => setStatusBanner(null),
@@ -120907,10 +122937,10 @@ function StatusUpdatesView() {
 				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", {
-				className: "rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] overflow-hidden shadow-xs",
+				className: "rounded-2xl bg-white dark:bg-[#111B21] border border-sky-200/70 dark:border-[#222E35] overflow-hidden shadow-xs",
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50 dark:hover:bg-[#202C33]/70 transition-colors",
+						className: "px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-sky-50/50 dark:hover:bg-[#202C33]/70 transition-colors",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: () => myStatuses.length > 0 ? openStoryGroup(uid, false) : openComposer("image"),
@@ -120924,7 +122954,7 @@ function StatusUpdatesView() {
 									unseenSegments: myStatuses.length,
 									isMine: true
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "absolute bottom-0.5 right-0.5 w-[20px] h-[20px] rounded-full bg-[#25D366] text-white border-2 border-white dark:border-[#111B21] flex items-center justify-center shadow-xs",
+									className: "absolute bottom-0.5 right-0.5 w-[20px] h-[20px] rounded-full pk-sky-glass-btn border-2 border-white dark:border-[#111B21] flex items-center justify-center shadow-xs",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: "w-3 h-3 stroke-[3]" })
 								})]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -120944,14 +122974,14 @@ function StatusUpdatesView() {
 								onClick: () => openComposer("image"),
 								title: "Add Photo Status",
 								"aria-label": "Add Photo Status",
-								className: "w-9 h-9 rounded-full bg-slate-100 dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#008069] dark:text-[#00A884] flex items-center justify-center transition-colors",
+								className: "w-9 h-9 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-4 h-4" })
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 								type: "button",
 								onClick: () => openComposer("text"),
 								title: "Add Text Status",
 								"aria-label": "Add Text Status",
-								className: "w-9 h-9 rounded-full bg-slate-100 dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#008069] dark:text-[#00A884] flex items-center justify-center transition-colors",
+								className: "w-9 h-9 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pencil, { className: "w-4 h-4" })
 							})]
 						})]
@@ -120973,13 +123003,13 @@ function StatusUpdatesView() {
 								children: [st.mediaType === "image" && st.mediaUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 									src: st.mediaUrl,
 									alt: "Status",
-									className: "w-9 h-9 rounded-full object-cover shrink-0 border-2 border-[#25D366]"
+									className: "w-9 h-9 rounded-full object-cover shrink-0 border-2 border-[#0EA5E9]"
 								}) : st.mediaType === "video" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "w-9 h-9 rounded-full bg-[#00A884] text-white flex items-center justify-center shrink-0",
+									className: "w-9 h-9 rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Film, { className: "w-4 h-4" })
 								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "w-9 h-9 rounded-full text-white flex items-center justify-center text-[11px] font-bold shrink-0",
-									style: { backgroundColor: st.backgroundColor || "#008069" },
+									style: { backgroundColor: st.backgroundColor || "#0284C7" },
 									children: "Aa"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0",
@@ -120989,7 +123019,7 @@ function StatusUpdatesView() {
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 										className: "text-[11px] text-[#667781] dark:text-[#8696A0] flex items-center gap-2",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "inline-flex items-center gap-1 font-medium text-[#00A884]",
+											className: "inline-flex items-center gap-1 font-medium text-[#0284C7] dark:text-[#38BDF8]",
 											children: [
 												/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-3 h-3" }),
 												" ",
@@ -121005,7 +123035,7 @@ function StatusUpdatesView() {
 									st.mediaType !== "text" && st.mediaUrl && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
 										onClick: () => void handleSaveStatusToGallery(st),
-										className: "p-2 rounded-full hover:bg-slate-100 dark:hover:bg-[#202C33] text-[#008069] dark:text-[#00A884]",
+										className: "p-2 rounded-full hover:bg-sky-50 dark:hover:bg-[#202C33] text-[#0284C7] dark:text-[#38BDF8]",
 										title: "Save to Gallery",
 										"aria-label": "Save Status media to gallery",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Download, { className: "w-3.5 h-3.5" })
@@ -121116,14 +123146,14 @@ function StatusUpdatesView() {
 					onClick: () => openComposer("text"),
 					"aria-label": "New Text Status",
 					title: "Type a text status",
-					className: "w-[44px] h-[44px] rounded-[12px] bg-[#E9EDEF] dark:bg-[#233138] hover:bg-slate-200 dark:hover:bg-[#2A3942] text-[#54656F] dark:text-[#E9EDEF] shadow-lg flex items-center justify-center transition-transform active:scale-95",
+					className: "w-[44px] h-[44px] rounded-[12px] bg-[#E0F2FE]/90 dark:bg-[#1E293B]/90 backdrop-blur-md border border-white/70 dark:border-sky-400/30 hover:bg-[#BAE6FD] text-[#0284C7] dark:text-[#38BDF8] shadow-lg flex items-center justify-center transition-transform active:scale-95",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pencil, { className: "w-5 h-5" })
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 					type: "button",
 					onClick: () => openComposer("image"),
 					"aria-label": "New Photo Status",
 					title: "Add photo status",
-					className: "w-[56px] h-[56px] rounded-[16px] bg-[#00A884] hover:bg-[#008F72] text-white shadow-[0_6px_20px_rgba(0,168,132,0.4)] flex items-center justify-center transition-transform active:scale-95",
+					className: "w-[56px] h-[56px] rounded-[16px] pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95",
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-6 h-6" })
 				})]
 			}),
@@ -121180,19 +123210,59 @@ function StatusUpdatesView() {
 							children: statusError
 						})]
 					}),
+					statusScheduleOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mx-4 mb-2 p-3 rounded-2xl bg-black/45 backdrop-blur-xl border border-white/25 space-y-2 max-w-xl self-center w-[calc(100%-2rem)]",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center justify-between gap-2 text-xs",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "font-bold flex items-center gap-1.5 text-sky-200",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Schedule Status Auto-Post" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => setStatusScheduleAt(toLocalDateTimeInputValue(getTonightMidnightDate())),
+								className: "px-2.5 py-1 rounded-full bg-sky-500/40 hover:bg-sky-500/60 border border-white/30 text-[11px] font-bold",
+								children: "🎂 Tonight 12:00 AM"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "datetime-local",
+								value: statusScheduleAt,
+								onChange: (e) => setStatusScheduleAt(e.target.value),
+								"aria-label": "Schedule status date and time",
+								className: "flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/40 border border-white/25 text-xs text-white focus:outline-none focus:border-[#38BDF8]"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								disabled: postingBusy || !textContent.trim(),
+								onClick: () => void handleScheduleStatus(),
+								className: "px-4 py-2 rounded-xl pk-sky-glass-btn text-xs font-bold whitespace-nowrap disabled:opacity-45",
+								children: "Schedule"
+							})]
+						})]
+					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "px-4 py-3 flex items-center justify-between gap-3",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-							type: "button",
-							onClick: () => openPrivacyModal(),
-							className: "px-3.5 py-2 rounded-full bg-black/25 hover:bg-black/40 text-xs font-semibold flex items-center gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault) })]
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => openPrivacyModal(),
+								className: "px-3.5 py-2 rounded-full bg-black/25 hover:bg-black/40 text-xs font-semibold flex items-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault) })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setStatusScheduleOpen((v) => !v),
+								"aria-label": "Schedule Status Timer",
+								title: "Schedule Status (Tonight 12:00 AM)",
+								className: `px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 border transition-colors ${statusScheduleOpen ? "pk-sky-glass-btn" : "bg-black/25 hover:bg-black/40 border-white/25 text-white"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Schedule" })]
+							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							disabled: postingBusy || !textContent.trim(),
 							onClick: handlePublishStatus,
 							"aria-label": "Send Text Status",
-							className: "w-14 h-14 rounded-full bg-[#00A884] hover:bg-[#008F72] disabled:opacity-45 text-white shadow-xl flex items-center justify-center transition-transform active:scale-95",
+							className: "w-14 h-14 rounded-full pk-sky-glass-btn disabled:opacity-45 flex items-center justify-center transition-transform active:scale-95",
 							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-6 h-6" })
 						})]
 					})
@@ -121227,7 +123297,7 @@ function StatusUpdatesView() {
 										galleryPhotoInputRef.current?.click();
 									},
 									className: "px-3.5 py-2 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-[#25D366]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Gallery" })]
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4 text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Gallery" })]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -121237,7 +123307,7 @@ function StatusUpdatesView() {
 										else startLiveCamera("photo");
 									},
 									className: "px-3.5 py-2 rounded-full bg-white/12 hover:bg-white/20 text-xs font-semibold flex items-center gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-4 h-4 text-[#25D366]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: cameraMode === "photo" ? "Snap" : "Camera" })]
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-4 h-4 text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: cameraMode === "photo" ? "Snap" : "Camera" })]
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
@@ -121271,7 +123341,7 @@ function StatusUpdatesView() {
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
 										onClick: () => cameraMode === "photo" ? handleSnapCameraPhoto() : handleToggleVideoRecord(),
-										className: "w-16 h-16 rounded-full border-4 border-white bg-[#25D366]/90 hover:bg-[#25D366] flex items-center justify-center shadow-xl",
+										className: "w-16 h-16 rounded-full border-4 border-white pk-sky-glass-btn flex items-center justify-center shadow-xl",
 										"aria-label": "Capture photo",
 										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-6 h-6 text-white" })
 									})
@@ -121290,19 +123360,19 @@ function StatusUpdatesView() {
 								className: "text-center space-y-4 max-w-xs",
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "w-20 h-20 rounded-full bg-white/10 flex items-center justify-center mx-auto",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-10 h-10 text-[#25D366]" })
+										className: "w-20 h-20 rounded-full bg-sky-500/15 border border-sky-400/30 flex items-center justify-center mx-auto",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-10 h-10 text-[#38BDF8]" })
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 										className: "text-sm text-white/85 font-medium",
-										children: "Choose a photo from Gallery or take a live photo. Automatically compressed under 300 KB for Realtime Database."
+										children: "Choose a photo from Gallery or take a live photo. Automatically compressed under 250 KB for Realtime Database."
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "flex items-center justify-center gap-2.5",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: () => galleryPhotoInputRef.current?.click(),
-											className: "px-4 py-2.5 rounded-full bg-[#00A884] hover:bg-[#008F72] text-white text-xs font-bold flex items-center gap-1.5",
+											className: "px-4 py-2.5 rounded-full pk-sky-glass-btn text-xs font-bold flex items-center gap-1.5",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Choose Photo" })]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
@@ -121314,17 +123384,17 @@ function StatusUpdatesView() {
 								]
 							}),
 							postingBusy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "mt-4 w-full max-w-md p-3 rounded-2xl bg-black/75 border border-white/15 space-y-1.5",
+								className: "mt-4 w-full max-w-md p-3 rounded-2xl bg-black/75 border border-sky-400/30 space-y-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex justify-between text-xs font-semibold text-[#25D366]",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Compressing (<300KB) & saving to Realtime Database..." }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "flex justify-between text-xs font-semibold text-[#38BDF8]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Compressing (<250KB) & saving to Realtime Database..." }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "font-mono tabular-nums",
 										children: [uploadProgress, "%"]
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "h-2 w-full rounded-full bg-white/20 overflow-hidden",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "h-full bg-[#25D366] transition-all duration-200",
+										className: "h-full bg-gradient-to-r from-[#0EA5E9] to-[#38BDF8] transition-all duration-200",
 										style: { width: `${uploadProgress}%` }
 									})
 								})]
@@ -121337,37 +123407,81 @@ function StatusUpdatesView() {
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "px-3.5 pt-2 pb-1 max-w-2xl w-full mx-auto space-y-2",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-								type: "text",
-								maxLength: 500,
-								value: caption,
-								onChange: (e) => setCaption(e.target.value),
-								placeholder: "Add a caption...",
-								"aria-label": "Add a caption",
-								className: "flex-1 min-w-0 px-4 py-3 rounded-full bg-[#1F2C34] border border-white/15 text-sm text-white placeholder:text-white/60 focus:outline-none focus:border-[#25D366]"
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								disabled: postingBusy || recordingVideo || !selectedFile,
-								onClick: handlePublishStatus,
-								"aria-label": "Send Photo Status",
-								className: "w-12 h-12 rounded-full bg-[#00A884] hover:bg-[#008F72] disabled:opacity-40 text-white flex items-center justify-center shadow-lg shrink-0 transition-transform active:scale-95",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-5 h-5" })
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center justify-between text-[11px] text-white/75 px-1",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => openPrivacyModal(),
-								className: "inline-flex items-center gap-1 hover:text-white",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-[#25D366]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-									"Status (",
-									formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault),
-									")"
-								] })]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Auto-deletes after 24h" })]
-						})]
+						children: [
+							statusScheduleOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "p-3 rounded-2xl bg-[#111B21]/95 border border-sky-400/40 space-y-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between gap-2 text-xs",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-bold text-[#38BDF8] flex items-center gap-1.5",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Schedule Photo Status" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setStatusScheduleAt(toLocalDateTimeInputValue(getTonightMidnightDate())),
+										className: "px-2.5 py-1 rounded-full bg-sky-500/30 hover:bg-sky-500/50 border border-sky-300/40 text-[11px] font-bold text-white",
+										children: "🎂 Tonight 12:00 AM"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-2",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "datetime-local",
+										value: statusScheduleAt,
+										onChange: (e) => setStatusScheduleAt(e.target.value),
+										"aria-label": "Schedule photo status date and time",
+										className: "flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/50 border border-white/20 text-xs text-white focus:outline-none focus:border-[#38BDF8]"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: postingBusy || recordingVideo || !selectedFile,
+										onClick: () => void handleScheduleStatus(),
+										className: "px-4 py-2 rounded-xl pk-sky-glass-btn text-xs font-bold whitespace-nowrap disabled:opacity-40",
+										children: "Schedule"
+									})]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										maxLength: 500,
+										value: caption,
+										onChange: (e) => setCaption(e.target.value),
+										placeholder: "Add a caption...",
+										"aria-label": "Add a caption",
+										className: "flex-1 min-w-0 px-4 py-3 rounded-full bg-[#1F2C34] border border-white/15 text-sm text-white placeholder:text-white/60 focus:outline-none focus:border-[#38BDF8]"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setStatusScheduleOpen((v) => !v),
+										"aria-label": "Schedule Photo Status",
+										title: "Schedule Status (Tonight 12:00 AM)",
+										className: `w-11 h-11 rounded-full flex items-center justify-center shrink-0 border transition-colors ${statusScheduleOpen ? "pk-sky-glass-btn" : "bg-white/12 hover:bg-white/20 border-white/20 text-[#38BDF8]"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-5 h-5" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: postingBusy || recordingVideo || !selectedFile,
+										onClick: handlePublishStatus,
+										"aria-label": "Send Photo Status",
+										className: "w-12 h-12 rounded-full pk-sky-glass-btn disabled:opacity-40 flex items-center justify-center shrink-0 transition-transform active:scale-95",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-5 h-5" })
+									})
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between text-[11px] text-white/75 px-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => openPrivacyModal(),
+									className: "inline-flex items-center gap-1 hover:text-white",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+										"Status (",
+										formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault),
+										")"
+									] })]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Auto-deletes after 24h" })]
+							})
+						]
 					})
 				]
 			})),
@@ -121664,7 +123778,7 @@ function StatusUpdatesView() {
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => setViewersDrawerOpen((o) => !o),
-								className: "mx-auto px-5 py-2.5 rounded-full bg-[#00A884]/90 hover:bg-[#00A884] text-white text-xs font-semibold flex items-center gap-2 shadow-lg transition-colors",
+								className: "mx-auto px-5 py-2.5 rounded-full pk-sky-glass-btn text-xs font-semibold flex items-center gap-2 transition-colors",
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-4 h-4" }),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: activeStory.viewers?.length || 0 }),
@@ -121681,7 +123795,7 @@ function StatusUpdatesView() {
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "fixed inset-x-0 bottom-0 z-[60] bg-white dark:bg-[#1F2C34] rounded-t-3xl border-t border-slate-200 dark:border-[#2A3942] shadow-2xl max-h-[60vh] flex flex-col max-w-xl mx-auto overflow-hidden",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center justify-between px-5 py-3.5 bg-[#008069] text-white",
+									className: "flex items-center justify-between px-5 py-3.5 pk-sky-glass-header",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "flex items-center gap-2 text-sm font-bold",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Eye, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["Viewed by ", activeStory.viewers?.length || 0] })]
@@ -123474,7 +125588,7 @@ function PkLiveClassRoom({ roomId: propRoomId, roomTitle = "PK Live Class", curr
 var BOARD_COLORS = [
 	"#0F172A",
 	"#0284C7",
-	"#059669",
+	"#38BDF8",
 	"#DC2626",
 	"#D97706",
 	"#7C3AED"
@@ -126365,7 +128479,7 @@ var PKChatMirrorApp = () => {
 									alt: chat.name,
 									referrerPolicy: "no-referrer",
 									className: "w-full h-full rounded-full object-cover bg-[#071c36]"
-								}), chat.online && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#082242]" })]
+								}), chat.online && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-[#082242]" })]
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex-1 min-w-0",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -126376,7 +128490,7 @@ var PKChatMirrorApp = () => {
 											className: "font-semibold text-sm text-white truncate",
 											children: chat.name
 										}), chat.verified && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-400 text-[#041326] text-[10px] font-bold",
+											className: "inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#38BDF8] text-[#041326] text-[10px] font-bold",
 											children: "✓"
 										})]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {

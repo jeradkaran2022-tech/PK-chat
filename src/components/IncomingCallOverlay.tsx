@@ -428,7 +428,7 @@ export function IncomingCallOverlay() {
       className="fixed inset-0 w-screen h-[100dvh] z-[95] bg-[#0B141A]/95 backdrop-blur-2xl flex flex-col items-center justify-between p-6 sm:p-8 text-white"
       style={{
         backgroundImage:
-          'radial-gradient(circle at 50% 25%, rgba(0, 168, 132, 0.24), rgba(11, 20, 26, 0.96) 65%)',
+          'radial-gradient(circle at 50% 25%, rgba(56, 189, 248, 0.28), rgba(11, 20, 26, 0.96) 65%)',
       }}
     >
       {/* Top Encryption & Call Type Header */}
@@ -436,7 +436,7 @@ export function IncomingCallOverlay() {
         <p className="text-[11px] font-medium tracking-wide text-[#8696A0]">
           End-to-end encrypted · {activeIncoming.isGroup ? 'Group call' : 'PK Chat'}
         </p>
-        <p className="text-xs font-semibold text-[#25D366]">
+        <p className="text-xs font-semibold text-[#38BDF8]">
           {activeIncoming.callType === 'video' ? 'PK Chat Video Call' : 'PK Chat Voice Call'} ·{' '}
           {mutedRing ? 'Muted' : ringingNow ? 'Ringing...' : 'Calling...'}
         </p>
@@ -447,9 +447,9 @@ export function IncomingCallOverlay() {
         <div className="relative flex items-center justify-center">
           <span
             aria-hidden="true"
-            className="absolute w-36 h-36 rounded-full bg-[#25D366]/20 animate-ping"
+            className="absolute w-36 h-36 rounded-full bg-[#38BDF8]/25 animate-ping"
           />
-          <div className="relative w-28 h-28 rounded-full bg-[#1F2C34] border-2 border-[#25D366]/60 flex items-center justify-center text-3xl font-bold text-white shadow-[0_12px_40px_rgba(0,0,0,0.55)]">
+          <div className="relative w-28 h-28 rounded-full bg-[#0C2D48]/85 border-2 border-[#38BDF8]/70 flex items-center justify-center text-3xl font-bold text-white shadow-[0_12px_40px_rgba(14,165,233,0.4)]">
             {activeIncoming.callerName
               ? activeIncoming.callerName
                   .split(/\s+/)
@@ -489,7 +489,7 @@ export function IncomingCallOverlay() {
         </button>
       </div>
 
-      {/* Bottom Red Decline (Left) & Animated Green Accept (Right) */}
+      {/* Bottom Red Decline (Left) & Luminous Light Sky-Blue Glass Accept (Right) */}
       <div className="w-full max-w-xs pb-6 flex items-center justify-between gap-8">
         <div className="flex flex-col items-center gap-2">
           <button
@@ -508,7 +508,7 @@ export function IncomingCallOverlay() {
             type="button"
             onClick={() => void handleAnswer()}
             aria-label="Accept"
-            className="w-16 h-16 rounded-full bg-[#25D366] hover:bg-[#1EBE5D] text-white flex items-center justify-center shadow-[0_10px_30px_rgba(37,211,102,0.55)] ring-4 ring-[#25D366]/30 active:scale-95 transition-all animate-pulse"
+            className="w-16 h-16 rounded-full pk-sky-glass-btn text-white flex items-center justify-center ring-4 ring-[#38BDF8]/35 active:scale-95 transition-all animate-pulse"
           >
             {activeIncoming.callType === 'video' ? (
               <Video className="w-7 h-7" />

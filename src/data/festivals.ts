@@ -127,7 +127,7 @@ export const FESTIVAL_3D_CARDS: Celebration3DCard[] = [
     effectTa: 'நட்பு நல்வாழ்த்து',
     animation: 'friend',
     text: '🤝💛✨ என் இனிய நண்பருக்கு இனிய நண்பர்கள் தின நல்வாழ்த்துகள்! Happy Friendship Day!',
-    gradient: 'from-teal-600 via-emerald-600 to-cyan-700',
+    gradient: 'from-sky-500 via-blue-600 to-cyan-600',
   },
   {
     id: 'fest_valentines',
@@ -227,7 +227,7 @@ export const CHAT_ANIMATION_META: Record<
     emoji: '🤝',
     title: 'Friendship Day 🤝💛 · இனிய நண்பர்கள் தின நல்வாழ்த்துகள்!',
     subtitle: 'நல்ல நட்பு என்றென்றும் · Celebrating loyal friendship worldwide',
-    gradient: 'from-teal-600 via-emerald-600 to-cyan-700 text-white',
+    gradient: 'from-sky-500 via-blue-600 to-cyan-600 text-white',
     floaters: ['🤝', '💛', '✨', '🌟'],
     effectKind: 'hearts_friendship',
     particleSymbol: '💛',

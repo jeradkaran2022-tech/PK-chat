@@ -101,7 +101,7 @@ export function UserAvatar({
   if (isGroup) {
     return (
       <div
-        className={`${sizeCls} rounded-full bg-teal-700 text-white flex items-center justify-center font-bold shrink-0 border border-white/20 ${className}`}
+        className={`${sizeCls} rounded-full bg-[#0284c7] text-white flex items-center justify-center font-bold shrink-0 border border-white/20 ${className}`}
         aria-label={name || 'Group chat'}
       >
         <Users className={size === 'sm' ? 'w-4 h-4' : 'w-5 h-5'} />

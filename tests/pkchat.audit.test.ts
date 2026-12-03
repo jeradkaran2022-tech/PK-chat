@@ -4481,7 +4481,7 @@ async function main() {
     assert.ok(dbRulesRaw.includes('auth != null'));
   });
 
-  await runCase('100% WhatsApp Chat/Voice Recorder, Status & Calls/Dialer Redesign Powered by Firebase RTDB (<300KB, Zero Storage)', () => {
+  await runCase('100% WhatsApp Chat/Voice Recorder, Status & Calls/Dialer Redesign Powered by Firebase RTDB (<250KB, Zero Storage, Sky-Blue Glass)', () => {
     const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
     const statusMediaSrc = fs.readFileSync(path.resolve('src/lib/statusMedia.ts'), 'utf8');
     const dbRulesRaw = fs.readFileSync(path.resolve('database.rules.json'), 'utf8');
@@ -4491,9 +4491,9 @@ async function main() {
     const incomingSrc = fs.readFileSync(path.resolve('src/components/IncomingCallOverlay.tsx'), 'utf8');
     const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
 
-    // 1. RTDB live typing, online presence, calls/{callId} signaling & strict < 300KB base64 cap
-    assert.ok(rtdbSrc.includes('RTDB_MAX_DATA_URL_CHARS = 300000'));
-    assert.ok(statusMediaSrc.includes('FIRESTORE_SAFE_MEDIA_CHARS = 300000'));
+    // 1. RTDB live typing, online presence, calls/{callId} signaling & strict < 250KB base64 cap
+    assert.ok(rtdbSrc.includes('RTDB_MAX_DATA_URL_CHARS = 250000'));
+    assert.ok(statusMediaSrc.includes('FIRESTORE_SAFE_MEDIA_CHARS = 250000'));
     assert.ok(rtdbSrc.includes('export async function setChatTypingInRtdb'));
     assert.ok(rtdbSrc.includes('export function subscribeChatTypingFromRtdb'));
     assert.ok(rtdbSrc.includes('export async function setUserOnlinePresenceInRtdb'));
@@ -4505,11 +4505,11 @@ async function main() {
     assert.ok(ctxSrc.includes('setChatTypingInRtdb'));
     assert.ok(ctxSrc.includes('setUserOnlinePresenceInRtdb'));
 
-    // 2. WhatsApp Chat Box & Voice Message Recorder
+    // 2. WhatsApp Chat Box & Voice Message Recorder in Light Sky-Blue Glassmorphism
     assert.ok(chatSrc.includes('WHATSAPP_DOODLE_PATTERN_URI'));
-    assert.ok(chatSrc.includes('#EFEAE2'));
-    assert.ok(chatSrc.includes('#DCF8C6'));
-    assert.ok(chatSrc.includes('#53BDEB'));
+    assert.ok(chatSrc.includes('pk-sent-bubble-glass'));
+    assert.ok(chatSrc.includes('pk-sky-glass-btn'));
+    assert.ok(chatSrc.includes('#0284C7'));
     assert.ok(chatSrc.includes('WhatsAppVoiceNoteBubble'));
     assert.ok(chatSrc.includes('handleMicPointerDown'));
     assert.ok(chatSrc.includes('Slide to cancel'));
@@ -4526,18 +4526,18 @@ async function main() {
     assert.ok(statusSrc.includes('Type a status'));
     assert.ok(statusSrc.includes('onPointerDown={() => setViewerPaused(true)}'));
     assert.ok(statusSrc.includes('viewersDrawerOpen'));
-    assert.ok(statusSrc.includes('#25D366'));
+    assert.ok(statusSrc.includes('#0EA5E9'));
+    assert.ok(statusSrc.includes('pk-sky-glass-btn'));
 
     // 4. WhatsApp Calls & Dialer Section (Create call link, Recent history, Contacts/Dial Pad toggle, dark blurred Ringing & Active Audio/Video)
     assert.ok(callsSrc.includes('Create call link'));
     assert.ok(callsSrc.includes('dialerPickerTab'));
     assert.ok(callsSrc.includes('Dial Pad'));
-    assert.ok(callsSrc.includes('#25D366'));
-    assert.ok(callsSrc.includes('#00A884'));
+    assert.ok(callsSrc.includes('pk-sky-glass-btn'));
     assert.ok(callsSrc.includes('This number is not registered on PK Chat'));
     assert.ok(incomingSrc.includes('#0B141A'));
     assert.ok(incomingSrc.includes('#EA0038'));
-    assert.ok(incomingSrc.includes('#25D366'));
+    assert.ok(incomingSrc.includes('pk-sky-glass-btn'));
     assert.ok(incomingSrc.includes('Ringing...'));
   });
 
@@ -4584,7 +4584,7 @@ async function main() {
     assert.ok(statusSrc.includes('w-[56px] h-[56px] rounded-[16px]'));
     assert.ok(statusSrc.includes('gap-[16px]'));
 
-    // 4. Calls History Rows (68px), 56px FAB & Dial Pad (68px circular keys, 24px digits, 11px letters, 60px green Call button)
+    // 4. Calls History Rows (68px), 56px FAB & Dial Pad (68px circular keys, 24px digits, 11px letters, 60px Sky-Blue Glass Call button)
     assert.ok(callsSrc.includes('min-h-[68px] h-[68px]'));
     assert.ok(callsSrc.includes('!w-[48px] !h-[48px]'));
     assert.ok(callsSrc.includes('text-[13px]'));
@@ -4594,6 +4594,93 @@ async function main() {
     assert.ok(callsSrc.includes('text-[24px]'));
     assert.ok(callsSrc.includes('text-[11px]'));
     assert.ok(callsSrc.includes('w-[60px] h-[60px]'));
+  });
+
+  await runCase('Zero-Green Sky-Blue Glassmorphism, Per-Chat Shared Themes, 3D/Soundmojis, Voice Transcribe, Polls, Reactions, Locked Chats & Scheduled Midnight Wishes', async () => {
+    // 1. Strict Zero-Green verification across ALL files in src/
+    const walkSrc = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkSrc(full));
+        else if (/\.(ts|tsx|css)$/.test(entry.name)) out.push(full);
+      }
+      return out;
+    };
+    const bannedGreenPattern = /#25D366|#00A884|#008069|#DCF8C6|#D9FDD3|#005C4B|#128C7E|#075E54|#16A34A|#22C55E|#10B981|#059669|#047857|#14532D|#1DA851|#008F72|#1EBE5D|#7A9A78|#EFEAE2|#006B58|\b(?:bg|text|border|ring|from|to|via)-(?:green|emerald|teal)-/i;
+    for (const file of walkSrc(path.resolve('src'))) {
+      const content = fs.readFileSync(file, 'utf8');
+      assert.equal(bannedGreenPattern.test(content), false, `Zero-Green violation in ${path.relative(process.cwd(), file)}`);
+    }
+
+    // 2. Verify CSS Sky-Blue Glass utility classes & 3D/Effects keyframes
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    assert.ok(cssSrc.includes('.pk-sky-glass-btn'));
+    assert.ok(cssSrc.includes('.pk-sky-glass-pill'));
+    assert.ok(cssSrc.includes('.pk-sent-bubble-glass'));
+    assert.ok(cssSrc.includes('.pk-sky-glass-header'));
+    assert.ok(cssSrc.includes('.animate-pk-3d-emoji'));
+    assert.ok(cssSrc.includes('.animate-pk-confetti-fall'));
+    assert.ok(cssSrc.includes('.animate-pk-heart-rise'));
+
+    // 3. Verify 4-Tab Bottom Navigation ([Chats] | [Updates] | [Groups] | [Calls])
+    const navSrc = fs.readFileSync(path.resolve('src/components/ScreenNavigator.tsx'), 'utf8');
+    assert.ok(navSrc.includes("label: t('nav.chats', 'Chats')"));
+    assert.ok(navSrc.includes("label: t('nav.updates', 'Updates')"));
+    assert.ok(navSrc.includes("label: 'Groups'"));
+    assert.ok(navSrc.includes("label: t('nav.calls', 'Calls')"));
+    assert.ok(navSrc.includes('pk-sky-glass-pill'));
+
+    // 4. Verify Soundmojis, 3D Live Emojis & Full-Screen Effect Engine + Midnight Helper
+    const soundmojisMod = await import('../src/lib/soundmojis');
+    const chatThemesMod = await import('../src/lib/chatThemes');
+    assert.ok(soundmojisMod.SOUNDMOJIS.length >= 5);
+    assert.ok(soundmojisMod.THREE_D_LIVE_EMOJIS.length >= 10);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('❤️'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('🎂🎉🥳'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('Hello world'), false);
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('❤️'), 'hearts');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('Happy birthday 🎂'), 'confetti');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🚀 launch'), 'sparks');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('❄️ snow'), 'weather');
+    const midnight = soundmojisMod.getTonightMidnightDate();
+    assert.equal(midnight.getHours(), 0);
+    assert.equal(midnight.getMinutes(), 0);
+    assert.ok(chatThemesMod.CHAT_THEME_PRESETS.length >= 5);
+    assert.ok(chatThemesMod.CHAT_THEME_MAX_DATA_URL_CHARS <= 250000);
+
+    // 5. Verify RTDB Rules & Helpers for Shared Themes, Reactions/Edits/Polls, Disappearing, Effects & Scheduled Items
+    const dbRulesRaw = fs.readFileSync(path.resolve('database.rules.json'), 'utf8');
+    const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
+    assert.ok(dbRulesRaw.includes('rtdb_chat_themes'));
+    assert.ok(dbRulesRaw.includes('rtdb_message_meta'));
+    assert.ok(dbRulesRaw.includes('rtdb_chat_settings'));
+    assert.ok(dbRulesRaw.includes('rtdb_chat_effects'));
+    assert.ok(dbRulesRaw.includes('rtdb_scheduled_items'));
+    assert.ok(rtdbSrc.includes('setSharedChatThemeInRtdb'));
+    assert.ok(rtdbSrc.includes('toggleMessageReactionInRtdb'));
+    assert.ok(rtdbSrc.includes('editMessageInRtdb'));
+    assert.ok(rtdbSrc.includes('deleteMessageForEveryoneInRtdb'));
+    assert.ok(rtdbSrc.includes('votePollInRtdb'));
+    assert.ok(rtdbSrc.includes('triggerChatEffectInRtdb'));
+    assert.ok(rtdbSrc.includes('saveScheduledItemToRtdb'));
+
+    // 6. Verify ChatWorkspace & StatusUpdatesView UI features
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const statusSrc = fs.readFileSync(path.resolve('src/components/StatusUpdatesView.tsx'), 'utf8');
+    assert.ok(chatSrc.includes('Transcribe'));
+    assert.ok(chatSrc.includes('Chat theme'));
+    assert.ok(chatSrc.includes('Set theme for:'));
+    assert.ok(chatSrc.includes('Locked chats'));
+    assert.ok(chatSrc.includes('Disappearing messages'));
+    assert.ok(chatSrc.includes('Media, links, and docs'));
+    assert.ok(chatSrc.includes('3D Live Emojis'));
+    assert.ok(chatSrc.includes('Soundmojis'));
+    assert.ok(chatSrc.includes('Create poll'));
+    assert.ok(chatSrc.includes('This message was deleted'));
+    assert.ok(chatSrc.includes('Tonight 12:00 AM'));
+    assert.ok(statusSrc.includes('Tonight 12:00 AM'));
+    assert.ok(statusSrc.includes('handleScheduleStatus'));
   });
 
   const passedCount = results.filter((r) => r.passed).length;

@@ -89,7 +89,45 @@
         ".read": "auth != null",
         "$mediaKey": {
           ".write": "auth != null && auth.uid == $uid",
-          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'mimeType', 'dataUrl', 'createdAtMs']) && newData.child('uid').val() == auth.uid && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length <= 300000)"
+          ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'mimeType', 'dataUrl', 'createdAtMs']) && newData.child('uid').val() == auth.uid && newData.child('dataUrl').isString() && newData.child('dataUrl').val().length <= 250000)"
+        }
+      }
+    },
+    "rtdb_chat_themes": {
+      "$chatId": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        ".validate": "newData.hasChildren(['id', 'label', 'kind', 'setByUid', 'updatedAtMs']) && (!newData.child('photoDataUrl').exists() || (newData.child('photoDataUrl').isString() && newData.child('photoDataUrl').val().length <= 250000))"
+      }
+    },
+    "rtdb_message_meta": {
+      "$chatId": {
+        ".read": "auth != null",
+        "$messageId": {
+          ".write": "auth != null",
+          ".validate": "(!newData.child('editedText').exists() || (newData.child('editedText').isString() && newData.child('editedText').val().length <= 4000))"
+        }
+      }
+    },
+    "rtdb_chat_settings": {
+      "$chatId": {
+        ".read": "auth != null",
+        ".write": "auth != null"
+      }
+    },
+    "rtdb_chat_effects": {
+      "$chatId": {
+        ".read": "auth != null",
+        ".write": "auth != null",
+        ".validate": "newData.hasChildren(['effectId', 'effectType', 'senderUid', 'createdAtMs'])"
+      }
+    },
+    "rtdb_scheduled_items": {
+      "$uid": {
+        ".read": "auth != null && auth.uid == $uid",
+        "$itemId": {
+          ".write": "auth != null && auth.uid == $uid",
+          ".validate": "!newData.exists() || (newData.hasChildren(['itemId', 'uid', 'postType', 'scheduledAtMs', 'status']) && newData.child('uid').val() == auth.uid)"
         }
       }
     }

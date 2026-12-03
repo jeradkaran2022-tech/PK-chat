@@ -386,7 +386,7 @@ export const PKChatMirrorApp: React.FC = () => {
                     className="w-full h-full rounded-full object-cover bg-[#071c36]"
                   />
                   {chat.online && (
-                    <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-400 border-2 border-[#082242]" />
+                    <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-[#082242]" />
                   )}
                 </div>
 
@@ -395,7 +395,7 @@ export const PKChatMirrorApp: React.FC = () => {
                     <div className="flex items-center gap-1 truncate">
                       <span className="font-semibold text-sm text-white truncate">{chat.name}</span>
                       {chat.verified && (
-                        <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-400 text-[#041326] text-[10px] font-bold">
+                        <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-[#38BDF8] text-[#041326] text-[10px] font-bold">
                           ✓
                         </span>
                       )}

@@ -13,7 +13,7 @@ import {
 import { StatusPrivacyMode, StatusUpdate } from '../types/pkchat';
 
 export const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
-const FIRESTORE_SAFE_MEDIA_CHARS = 300000;
+const FIRESTORE_SAFE_MEDIA_CHARS = 250000;
 
 export const STATUS_TEXT_BACKGROUNDS = [
   { id: 'sky_frost', label: 'PK Sky Frost', css: '#0284C7', gradient: 'from-[#0284C7] to-[#0369A1]' },
@@ -255,7 +255,7 @@ export async function compressStatusImageFile(file: File): Promise<{
       }
     }
   }
-  throw new Error('Could not compress image under 300 KB.');
+  throw new Error('Could not compress image under 250 KB.');
 }
 
 function formatFirebaseStorageError(err: unknown, mediaLabel: 'Photo' | 'Video'): string {
@@ -623,7 +623,7 @@ export async function uploadStatusMedia(params: {
         : 'video/mp4';
   const ext = safeMime === 'video/webm' ? 'webm' : safeMime === 'video/quicktime' ? 'mov' : 'mp4';
 
-  if (fileOrBlob.size <= 240 * 1024) {
+  if (fileOrBlob.size <= 185 * 1024) {
     onProgress?.(35);
     const dataUrl = await readAsDataUrl(fileOrBlob);
     if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
@@ -719,8 +719,8 @@ export async function uploadChatMediaFile(params: {
     (kind === 'vid' ? 'video/mp4' : kind === 'aud' ? 'audio/webm' : 'application/octet-stream');
   const storagePath = `chat_media/${uid}/${kind}_${Date.now()}.${ext}`;
 
-  // Storage-free fast path: small voice notes, images, and attachments (<= 240 KB) persist directly via Realtime Database
-  if (blobOrFile.size <= 240 * 1024) {
+  // Storage-free fast path: small voice notes, images, and attachments (< 250 KB base64) persist directly via Realtime Database
+  if (blobOrFile.size <= 185 * 1024) {
     onProgress?.(30);
     const dataUrl = await readAsDataUrl(blobOrFile);
     if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {

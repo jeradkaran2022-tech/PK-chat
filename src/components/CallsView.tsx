@@ -2568,10 +2568,10 @@ export function CallsView() {
                 {callPhase === 'ringing' && (
                   <span
                     aria-hidden="true"
-                    className="absolute inset-[-10px] rounded-full border-2 border-[#25D366]/50 animate-ping"
+                    className="absolute inset-[-10px] rounded-full border-2 border-[#38BDF8]/60 animate-ping"
                   />
                 )}
-                <div className="w-28 h-28 rounded-full bg-[#1F2C34] border-2 border-[#25D366]/50 flex items-center justify-center text-3xl font-bold shadow-2xl backdrop-blur-md">
+                <div className="w-28 h-28 rounded-full bg-[#0C2D48]/85 border-2 border-[#38BDF8]/65 flex items-center justify-center text-3xl font-bold shadow-[0_0_28px_rgba(56,189,248,0.35)] backdrop-blur-md">
                   {activeDialedTarget?.initials || 'PK'}
                 </div>
               </div>
@@ -2985,7 +2985,7 @@ export function CallsView() {
                   })
                 );
               }}
-              className="px-3 py-2 rounded-full bg-white dark:bg-[#202C33] hover:bg-slate-100 dark:hover:bg-[#2A3942] border border-slate-200 dark:border-[#2A3942] text-[#008069] dark:text-[#00A884] text-xs font-semibold flex items-center gap-1.5 shadow-xs"
+              className="px-3 py-2 rounded-full bg-white/90 dark:bg-[#202C33] hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200 dark:border-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 shadow-xs"
             >
               <BellPlus className="w-3.5 h-3.5" />
               <span>Remember Call</span>
@@ -2999,20 +2999,20 @@ export function CallsView() {
               }}
               className={`px-3.5 py-2 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
                 showDialPad
-                  ? 'bg-[#00A884] text-white border-[#00A884]'
-                  : 'bg-white dark:bg-[#202C33] border-slate-200 dark:border-[#2A3942] text-[#111B21] dark:text-[#E9EDEF] hover:bg-slate-50'
+                  ? 'pk-sky-glass-btn'
+                  : 'bg-white/90 dark:bg-[#202C33] border-sky-200 dark:border-[#2A3942] text-[#111B21] dark:text-[#E9EDEF] hover:bg-sky-50'
               }`}
             >
               <Grid className="w-3.5 h-3.5" />
               <span>Dial Pad</span>
             </button>
 
-            <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#202C33] rounded-full">
+            <div className="inline-flex items-center gap-1 p-1 bg-sky-100/80 dark:bg-[#202C33] rounded-full border border-sky-200/70 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => setActiveScreen('audio_call')}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                  !isVideo ? 'bg-[#00A884] text-white shadow-xs' : 'text-[#54656F] dark:text-[#AEBAC1]'
+                  !isVideo ? 'pk-sky-glass-btn' : 'text-[#54656F] dark:text-[#AEBAC1]'
                 }`}
               >
                 {t('calls.audioCall', 'Audio')}
@@ -3021,7 +3021,7 @@ export function CallsView() {
                 type="button"
                 onClick={() => setActiveScreen('video_call')}
                 className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                  isVideo ? 'bg-[#00A884] text-white shadow-xs' : 'text-[#54656F] dark:text-[#AEBAC1]'
+                  isVideo ? 'pk-sky-glass-btn' : 'text-[#54656F] dark:text-[#AEBAC1]'
                 }`}
               >
                 {t('calls.videoCall', 'Video')}
@@ -3065,7 +3065,7 @@ export function CallsView() {
             }}
             className="w-full px-4 py-3.5 flex items-center gap-3.5 text-left hover:bg-slate-50 dark:hover:bg-[#202C33]/70 transition-colors"
           >
-            <span className="w-12 h-12 rounded-full bg-[#00A884] text-white flex items-center justify-center shrink-0 shadow-xs">
+            <span className="w-12 h-12 rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0">
               <Link2 className="w-5 h-5 -rotate-45" />
             </span>
             <div className="min-w-0 flex-1">
@@ -3079,7 +3079,7 @@ export function CallsView() {
           </button>
 
           {callLinkNotice && (
-            <div className="px-4 py-2 bg-[#DCF8C6] dark:bg-[#005C4B]/70 border-t border-[#25D366]/30 flex items-center justify-between gap-2 text-xs text-[#111B21] dark:text-[#E9EDEF]">
+            <div className="px-4 py-2 bg-sky-100/85 dark:bg-sky-950/70 border-t border-[#38BDF8]/40 flex items-center justify-between gap-2 text-xs text-[#0C4A6E] dark:text-[#E0F2FE]">
               <span className="truncate font-medium">{callLinkNotice}</span>
               <button
                 type="button"
@@ -3104,7 +3104,7 @@ export function CallsView() {
           {callRecords.length === 0 ? (
             <div className="px-4 py-6 text-center space-y-2">
               <p className="text-xs text-[#667781] dark:text-[#8696A0]">
-                No recent calls yet. Tap the green call button below to pick a contact or open the Dial Pad.
+                No recent calls yet. Tap the sky-blue call button below to pick a contact or open the Dial Pad.
               </p>
             </div>
           ) : (
@@ -3150,11 +3150,11 @@ export function CallsView() {
                         </p>
                         <p className="text-[13px] text-[#667781] dark:text-[#8696A0] flex items-center gap-1 leading-snug">
                           {isOutgoing ? (
-                            <ArrowUpRight className="w-4 h-4 text-[#25D366] shrink-0" />
+                            <ArrowUpRight className="w-4 h-4 text-[#0EA5E9] shrink-0" />
                           ) : (
                             <ArrowDownLeft
                               className={`w-4 h-4 shrink-0 ${
-                                isMissed ? 'text-[#EA0038]' : 'text-[#25D366]'
+                                isMissed ? 'text-[#EA0038]' : 'text-[#0EA5E9]'
                               }`}
                             />
                           )}
@@ -3184,7 +3184,7 @@ export function CallsView() {
                         }}
                         aria-label={`Audio call ${displayName}`}
                         title="Audio Call"
-                        className="w-[44px] h-[44px] rounded-full hover:bg-[#DCF8C6] dark:hover:bg-[#2A3942] text-[#00A884] flex items-center justify-center transition-colors"
+                        className="w-[44px] h-[44px] rounded-full hover:bg-sky-100 dark:hover:bg-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
                       >
                         <Phone className="w-[22px] h-[22px]" />
                       </button>
@@ -3203,7 +3203,7 @@ export function CallsView() {
                         }}
                         aria-label={`Video call ${displayName}`}
                         title="Video Call"
-                        className="w-[44px] h-[44px] rounded-full hover:bg-[#DCF8C6] dark:hover:bg-[#2A3942] text-[#00A884] flex items-center justify-center transition-colors"
+                        className="w-[44px] h-[44px] rounded-full hover:bg-sky-100 dark:hover:bg-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
                       >
                         <Video className="w-[22px] h-[22px]" />
                       </button>
@@ -3216,7 +3216,7 @@ export function CallsView() {
         </section>
       </div>
 
-      {/* WhatsApp Floating Green New Call / Dialer FAB (56px x 56px, 16px Radius, 16px from Bottom-Right) */}
+      {/* WhatsApp Floating Sky-Blue Glass New Call / Dialer FAB (56px x 56px, 16px Radius, 16px from Bottom-Right) */}
       {!showCallOverlay && (
         <button
           type="button"
@@ -3229,7 +3229,7 @@ export function CallsView() {
           aria-label="New Call or Dial Pad"
           title="Select Contact or Open Dial Pad"
           style={{ bottom: 'calc(64px + 16px + env(safe-area-inset-bottom, 0px))' }}
-          className="fixed right-4 z-40 w-[56px] h-[56px] rounded-[16px] bg-[#00A884] hover:bg-[#008F72] text-white shadow-[0_6px_20px_rgba(0,168,132,0.45)] flex items-center justify-center transition-transform active:scale-95"
+          className="fixed right-4 z-40 w-[56px] h-[56px] rounded-[16px] pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95"
         >
           <span className="relative flex items-center justify-center">
             <PhoneCall className="w-6 h-6" />
@@ -3350,13 +3350,13 @@ export function CallsView() {
           <div className="relative z-10 space-y-3.5">
           {/* WhatsApp Mode Switcher: Numeric Dial Pad vs PK Chat Contact Picker */}
           <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-[#F0F2F5] dark:bg-[#202C33]">
+            <div className="inline-flex items-center gap-1 p-1 rounded-full bg-sky-100/80 dark:bg-[#202C33]">
               <button
                 type="button"
                 onClick={() => setDialerPickerTab('keypad')}
                 className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
                   dialerPickerTab === 'keypad'
-                    ? 'bg-[#00A884] text-white shadow-xs'
+                    ? 'pk-sky-glass-btn'
                     : 'text-[#54656F] dark:text-[#AEBAC1]'
                 }`}
               >
@@ -3367,7 +3367,7 @@ export function CallsView() {
                 onClick={() => setDialerPickerTab('contacts')}
                 className={`px-3 py-1 rounded-full text-xs font-semibold transition-colors ${
                   dialerPickerTab === 'contacts'
-                    ? 'bg-[#00A884] text-white shadow-xs'
+                    ? 'pk-sky-glass-btn'
                     : 'text-[#54656F] dark:text-[#AEBAC1]'
                 }`}
               >
@@ -3388,7 +3388,7 @@ export function CallsView() {
                     })
                   );
                 }}
-                className="text-[11px] font-bold text-[#008069] dark:text-[#00A884] hover:underline inline-flex items-center gap-1"
+                className="text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline inline-flex items-center gap-1"
               >
                 <BellPlus className="w-3.5 h-3.5" />
                 <span>Remember</span>
@@ -3404,7 +3404,7 @@ export function CallsView() {
                   setSaveContactNotice(null);
                   setShowSaveContactForm((v) => !v);
                 }}
-                className="text-[11px] font-bold text-[#008069] dark:text-[#00A884] hover:underline inline-flex items-center gap-1"
+                className="text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline inline-flex items-center gap-1"
               >
                 <UserPlus className="w-3.5 h-3.5" />
                 <span>Save Contact</span>
@@ -3427,7 +3427,7 @@ export function CallsView() {
 
           {/* Compact WhatsApp-Sized Number Display at Top */}
           <div className="max-w-[300px] mx-auto space-y-2.5">
-            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] border border-slate-200/80 dark:border-[#2A3942]">
+            <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-sky-50/80 dark:bg-[#202C33] border border-sky-200/80 dark:border-[#2A3942]">
               <input
                 type="tel"
                 value={dialNumber}
@@ -3439,7 +3439,7 @@ export function CallsView() {
                 <button
                   type="button"
                   onClick={() => setDialNumber((n) => n.slice(0, -1))}
-                  className="w-9 h-9 rounded-full hover:bg-slate-200 dark:hover:bg-[#2A3942] text-[#54656F] dark:text-[#E9EDEF] flex items-center justify-center shrink-0"
+                  className="w-9 h-9 rounded-full hover:bg-sky-100 dark:hover:bg-[#2A3942] text-[#54656F] dark:text-[#E9EDEF] flex items-center justify-center shrink-0"
                   aria-label="Backspace digit"
                 >
                   <Delete className="w-4 h-4" />
@@ -3456,7 +3456,7 @@ export function CallsView() {
                 onChange={(e) => setDialSearchQuery(e.target.value)}
                 placeholder="Search contacts or numbers..."
                 aria-label="Search contacts or phone numbers"
-                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] border border-slate-200/80 dark:border-[#2A3942] text-xs font-medium text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none focus:ring-2 focus:ring-[#00A884]"
+                className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-sky-50/80 dark:bg-[#202C33] border border-sky-200/80 dark:border-[#2A3942] text-xs font-medium text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none focus:ring-2 focus:ring-[#0EA5E9]"
               />
             </div>
           </div>
@@ -3529,7 +3529,7 @@ export function CallsView() {
                 />
                 <button
                   type="submit"
-                  className="px-3 py-1.5 rounded-xl bg-[#00A884] hover:bg-[#008F72] text-white text-xs font-semibold shrink-0"
+                  className="px-3 py-1.5 rounded-xl pk-sky-glass-btn text-xs font-semibold shrink-0"
                 >
                   Save
                 </button>
@@ -3545,7 +3545,7 @@ export function CallsView() {
           )}
 
           {saveContactNotice && (
-            <div className="max-w-[300px] mx-auto px-3 py-1.5 rounded-xl bg-[#DCF8C6] dark:bg-[#005C4B]/70 border border-[#25D366]/40 flex items-center justify-between gap-2 text-[11px] text-[#111B21] dark:text-[#E9EDEF] font-semibold">
+            <div className="max-w-[300px] mx-auto px-3 py-1.5 rounded-xl bg-sky-100/85 dark:bg-sky-950/70 border border-[#38BDF8]/50 flex items-center justify-between gap-2 text-[11px] text-[#0C4A6E] dark:text-[#E0F2FE] font-semibold">
               <span>{saveContactNotice}</span>
               <button
                 type="button"
@@ -3596,7 +3596,7 @@ export function CallsView() {
             ))}
           </div>
 
-          {/* Centered 60px x 60px WhatsApp Green Call Button flanked by Video Call & Message */}
+          {/* Centered 60px x 60px Sky-Blue Glass Call Button flanked by Video Call & Message */}
           <div className="max-w-[280px] mx-auto grid grid-cols-3 items-center justify-items-center pt-1">
             <button
               type="button"
@@ -3611,7 +3611,7 @@ export function CallsView() {
               }}
               aria-label="Start Video Call"
               title="Video Call"
-              className="w-12 h-12 rounded-full bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#00A884] flex items-center justify-center shadow-xs transition-transform active:scale-95"
+              className="w-12 h-12 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 border border-sky-200/70 dark:border-white/10 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-xs transition-transform active:scale-95"
             >
               <Video className="w-[22px] h-[22px]" />
             </button>
@@ -3630,7 +3630,7 @@ export function CallsView() {
               }}
               aria-label="Start Voice Call"
               title="Call"
-              className="w-[60px] h-[60px] rounded-full bg-[#25D366] hover:bg-[#1EBE5D] text-white flex items-center justify-center shadow-[0_8px_24px_rgba(37,211,102,0.45)] transition-transform active:scale-95"
+              className="w-[60px] h-[60px] rounded-full pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95"
             >
               <Phone className="w-7 h-7" />
             </button>
@@ -3676,7 +3676,7 @@ export function CallsView() {
               }}
               aria-label="Message Phone Number"
               title="Message"
-              className="w-12 h-12 rounded-full bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-[#DCF8C6] text-[#00A884] flex items-center justify-center shadow-xs transition-transform active:scale-95"
+              className="w-12 h-12 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 border border-sky-200/70 dark:border-white/10 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-xs transition-transform active:scale-95"
             >
               <MessageSquare className="w-5 h-5" />
             </button>
@@ -3685,8 +3685,8 @@ export function CallsView() {
           )}
 
           {dialerPickerTab === 'contacts' && savedDialContacts.length === 0 && contacts.length === 0 && (
-            <div className="py-6 px-4 text-center rounded-2xl bg-[#F0F2F5] dark:bg-[#202C33] text-xs text-[#667781] dark:text-[#8696A0]">
-              No PK Chat contacts saved yet. Switch to <span className="font-semibold text-[#008069] dark:text-[#00A884]">Dial Pad</span> to dial or save a phone number.
+            <div className="py-6 px-4 text-center rounded-2xl bg-sky-50/70 dark:bg-[#202C33] text-xs text-[#667781] dark:text-[#8696A0]">
+              No PK Chat contacts saved yet. Switch to <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">Dial Pad</span> to dial or save a phone number.
             </div>
           )}
 
@@ -3733,7 +3733,7 @@ export function CallsView() {
                           setShowDialPad(false);
                           void handleStartLiveCall({ label: contact.name, number: contact.phone }, 'audio');
                         }}
-                        className="p-2 rounded-full bg-[#00A884] hover:bg-[#008F72] text-white"
+                        className="p-2 rounded-full pk-sky-glass-btn"
                         aria-label={`Voice call ${contact.name}`}
                         title="Voice Call"
                       >
@@ -3747,7 +3747,7 @@ export function CallsView() {
                           setShowDialPad(false);
                           void handleStartLiveCall({ label: contact.name, number: contact.phone }, 'video');
                         }}
-                        className="p-2 rounded-full bg-[#008069] hover:bg-[#006B58] text-white"
+                        className="p-2 rounded-full bg-[#0284C7] hover:bg-[#0369A1] text-white"
                         aria-label={`Video call ${contact.name}`}
                         title="Video Call"
                       >

@@ -29,7 +29,7 @@ export function PkUnityEmblemSvg({ size = 56, className = '' }: PkUnityEmblemPro
         </linearGradient>
         <linearGradient id="pkQrRingGrad" x1="6" y1="6" x2="114" y2="114" gradientUnits="userSpaceOnUse">
           <stop offset="0%" stopColor="#38BDF8" />
-          <stop offset="100%" stopColor="#128C7E" />
+          <stop offset="100%" stopColor="#0284C7" />
         </linearGradient>
       </defs>
 
@@ -51,7 +51,7 @@ export function PkUnityEmblemSvg({ size = 56, className = '' }: PkUnityEmblemPro
         fill="#FFFFFF"
       />
       {/* Olive leaf carried by the dove */}
-      <path d="M87 44 C91 41, 95 40, 98 41 C95 44, 91 46, 87 44 Z" fill="#86EFAC" />
+      <path d="M87 44 C91 41, 95 40, 98 41 C95 44, 91 46, 87 44 Z" fill="#BAE6FD" />
 
       {/* Three Unity Human Figures holding hands along the lower globe arc */}
       {/* Left figure */}

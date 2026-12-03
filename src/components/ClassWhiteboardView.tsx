@@ -86,7 +86,7 @@ import {
 import { auth, db } from '../lib/firebase';
 import { isStaticHostedWithoutApi, resolveApiUrl } from '../lib/api';
 
-const BOARD_COLORS = ['#0F172A', '#0284C7', '#059669', '#DC2626', '#D97706', '#7C3AED'];
+const BOARD_COLORS = ['#0F172A', '#0284C7', '#38BDF8', '#DC2626', '#D97706', '#7C3AED'];
 
 interface ClassRoomChatMessage {
   id: string;

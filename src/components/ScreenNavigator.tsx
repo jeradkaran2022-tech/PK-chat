@@ -118,6 +118,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
     getActivePendingRemindersCount(userProfile?.uid)
   );
   const [dialPadModeActive, setDialPadModeActive] = useState<boolean>(false);
+  const [groupsTabActive, setGroupsTabActive] = useState<boolean>(false);
   const [sosHoldProgress, setSosHoldProgress] = useState(0);
   const [sosFeedbackToast, setSosFeedbackToast] = useState<string | null>(null);
   const sosPressTimerRef = useRef<number | null>(null);
@@ -868,87 +869,77 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height + 24px Icons in 64x32 Active Pills + 12px Labels + Safe-Area Bottom) */}
+      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height · 4 Tabs: Chats | Updates | Groups | Calls · 24px Icons + Light Sky-Blue Glass Active Pills) */}
       <nav
         aria-label="Mobile Bottom Navigation"
-        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-white/10 shadow-[0_-4px_18px_rgba(2,132,199,0.12)]"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-sky-400/15 shadow-[0_-4px_18px_rgba(14,165,233,0.14)]"
       >
-        <div className="h-[64px] min-h-[64px] grid grid-cols-5 items-center px-1">
+        <div className="h-[64px] min-h-[64px] grid grid-cols-4 items-center px-1.5">
         {[
           {
             key: 'chats',
             label: t('nav.chats', 'Chats'),
             icon: MessageSquare,
-            isLiveClass: false,
             hasBadge: false,
             isActive:
-              activeScreen === 'chat_list' ||
-              activeScreen === 'individual_chat' ||
-              activeScreen === 'group_chat' ||
-              activeScreen === 'home',
+              !groupsTabActive &&
+              (activeScreen === 'chat_list' ||
+                activeScreen === 'individual_chat' ||
+                activeScreen === 'home'),
             onSelect: () => {
               setDialPadModeActive(false);
+              setGroupsTabActive(false);
               setActiveScreen('chat_list');
+              window.setTimeout(
+                () => window.dispatchEvent(new CustomEvent('pkchat-set-chat-filter', { detail: 'all' })),
+                40
+              );
             },
           },
           {
             key: 'updates',
             label: t('nav.updates', 'Updates'),
             icon: CircleDot,
-            isLiveClass: false,
             hasBadge: unseenStatusCount > 0,
             isActive: activeScreen === 'status_updates',
             onSelect: () => {
               setDialPadModeActive(false);
+              setGroupsTabActive(false);
               setActiveScreen('status_updates');
+            },
+          },
+          {
+            key: 'groups',
+            label: 'Groups',
+            icon: Users,
+            hasBadge: false,
+            isActive:
+              activeScreen === 'group_chat' ||
+              (groupsTabActive && activeScreen === 'chat_list'),
+            onSelect: () => {
+              setDialPadModeActive(false);
+              setGroupsTabActive(true);
+              setActiveScreen('chat_list');
+              window.setTimeout(
+                () => window.dispatchEvent(new CustomEvent('pkchat-set-chat-filter', { detail: 'groups' })),
+                40
+              );
             },
           },
           {
             key: 'calls',
             label: t('nav.calls', 'Calls'),
             icon: Phone,
-            isLiveClass: false,
             hasBadge: false,
             isActive: activeScreen === 'audio_call' || activeScreen === 'video_call',
             onSelect: () => {
               setDialPadModeActive(false);
+              setGroupsTabActive(false);
               setActiveScreen('audio_call');
               window.setTimeout(
                 () => window.dispatchEvent(new CustomEvent('pkchat-calls-mode', { detail: 'calls' })),
                 50
               );
-            },
-          },
-          {
-            key: 'pk_live_class',
-            label: 'Live Class',
-            icon: PkLiveClassIcon,
-            isLiveClass: true,
-            hasBadge: false,
-            isActive: activeScreen === 'class_room',
-            onSelect: () => {
-              setDialPadModeActive(false);
-              setActiveScreen('class_room');
-            },
-          },
-          {
-            key: 'settings',
-            label: 'Settings',
-            icon: User,
-            isLiveClass: false,
-            hasBadge: false,
-            isActive:
-              activeScreen === 'profile' ||
-              activeScreen === 'wallpaper_gallery' ||
-              activeScreen === 'translation_settings' ||
-              activeScreen === 'privacy_security' ||
-              activeScreen === 'app_lock' ||
-              activeScreen === 'subscription' ||
-              activeScreen === 'payment_status' ||
-              activeScreen === 'help_support',
-            onSelect: () => {
-              setDialPadModeActive(false);
-              setActiveScreen('profile');
             },
           },
         ].map((tab) => {
@@ -959,28 +950,22 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               type="button"
               onClick={tab.onSelect}
               className={`relative h-[64px] flex flex-col items-center justify-center text-[12px] font-medium transition-colors ${
-                tab.isLiveClass
-                  ? 'text-[#0284c7] dark:text-[#38bdf8] font-bold'
-                  : tab.isActive
-                    ? 'text-[#0284c7] dark:text-[#38bdf8] font-bold'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                tab.isActive
+                  ? 'text-[#0284C7] dark:text-[#38BDF8] font-bold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <div
                 className={`w-[64px] max-w-[92%] h-[32px] rounded-full flex items-center justify-center transition-all ${
-                  tab.isLiveClass
-                    ? tab.isActive
-                      ? 'bg-gradient-to-r from-[#0284c7] to-[#00b4d8] text-white shadow-[0_2px_12px_rgba(2,132,199,0.45)]'
-                      : 'bg-sky-100/80 dark:bg-sky-900/40 ring-1 ring-[#38bdf8]/60 text-[#0284c7] dark:text-[#38bdf8]'
-                    : tab.isActive
-                      ? 'bg-sky-100/90 dark:bg-[#0284c7]/25'
-                      : ''
+                  tab.isActive
+                    ? 'pk-sky-glass-pill text-[#0284C7] dark:text-[#38BDF8]'
+                    : ''
                 }`}
               >
                 <Icon className="w-[24px] h-[24px]" />
               </div>
               {tab.hasBadge && (
-                <span className="absolute top-1.5 right-3.5 w-2 h-2 rounded-full bg-[#0284c7] dark:bg-[#38bdf8]" />
+                <span className="absolute top-1.5 right-6 w-2 h-2 rounded-full bg-[#0EA5E9] dark:bg-[#38BDF8]" />
               )}
               <span className="mt-0.5 text-[12px] truncate max-w-full px-0.5 leading-tight">{tab.label}</span>
             </button>
