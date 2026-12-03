@@ -3504,35 +3504,28 @@ async function main() {
     assert.equal(settingsSrc.includes('Preview Marimba Ring'), false);
   });
 
-  await runCase('WhatsAppStatusSection & StatusUpdatesView: 24h Grouping, Auto-View Recording, Private Reply & Slide-Up Viewed-By Bottom Sheet', () => {
-    const waStatusPath = path.join(process.cwd(), 'src/components/WhatsAppStatusSection.tsx');
+  await runCase('StatusUpdatesView: 24h Grouping, Auto-View Recording, Private Reply & Slide-Up Viewed-By Bottom Sheet', () => {
     const statusViewPath = path.join(process.cwd(), 'src/components/StatusUpdatesView.tsx');
-    assert.equal(fs.existsSync(waStatusPath), true);
+    assert.equal(fs.existsSync(statusViewPath), true);
+    assert.equal(fs.existsSync(path.join(process.cwd(), 'src/components/WhatsAppStatusSection.tsx')), false);
+    assert.equal(fs.existsSync(path.join(process.cwd(), 'src/components/PeaceUnityWatermark.tsx')), false);
 
-    const waSrc = fs.readFileSync(waStatusPath, 'utf8');
     const statusViewSrc = fs.readFileSync(statusViewPath, 'utf8');
 
-    // Verify named + default export and real-time context wiring
-    assert.ok(waSrc.includes('export function WhatsAppStatusSection'));
-    assert.ok(waSrc.includes('export default WhatsAppStatusSection'));
-    assert.ok(waSrc.includes('markStatusViewed'));
-    assert.ok(waSrc.includes('replyToStatus'));
-    assert.ok(waSrc.includes('reactToStatus'));
+    // Verify real-time context wiring
+    assert.ok(statusViewSrc.includes('markStatusViewed'));
+    assert.ok(statusViewSrc.includes('replyToStatus'));
+    assert.ok(statusViewSrc.includes('reactToStatus'));
 
     // Verify Light-Blue Frosted Glass & small circular avatars + slide-up Viewed by sheet
-    for (const src of [waSrc, statusViewSrc]) {
-      assert.ok(src.includes('#e3f3ff'));
-      assert.ok(src.includes('#7dd3fc'));
-      assert.ok(src.includes('#0284c7'));
-      assert.ok(src.includes('fixed inset-x-0 bottom-0'));
-      assert.ok(src.includes('Viewed by'));
-      assert.ok(src.includes('<UserAvatar'));
-      assert.equal(src.includes('/default-avatar.png'), false);
-      assert.equal(src.includes('& Wife'), false);
-    }
-
-    assert.ok(waSrc.includes('w-12 h-12'));
-    assert.ok(waSrc.includes('No views yet'));
+    assert.ok(statusViewSrc.includes('#e3f3ff'));
+    assert.ok(statusViewSrc.includes('#7dd3fc'));
+    assert.ok(statusViewSrc.includes('#0284c7'));
+    assert.ok(statusViewSrc.includes('fixed inset-x-0 bottom-0'));
+    assert.ok(statusViewSrc.includes('Viewed by'));
+    assert.ok(statusViewSrc.includes('<UserAvatar'));
+    assert.equal(statusViewSrc.includes('/default-avatar.png'), false);
+    assert.equal(statusViewSrc.includes('& Wife'), false);
     assert.ok(statusViewSrc.includes('No views yet'));
 
     // Functional check: 24-hour window, viewer count & unseen vs viewed grouping
@@ -4136,10 +4129,10 @@ async function main() {
       path.join(process.cwd(), 'functions/src/index.ts'),
       'utf8'
     );
-    assert.ok(chatSrc.includes("label: 'Take Care'"));
+    assert.ok(chatSrc.includes("id: 'takecare'"));
     assert.ok(chatSrc.includes("id: '3d_take_care'"));
     assert.ok(chatSrc.includes("id: '3d_wedding'"));
-    assert.ok(chatSrc.includes("label: 'Wedding'"));
+    assert.ok(chatSrc.includes("id: 'wedding'"));
 
     // 2. 1-minute scheduled_posts dispatcher in functions/src/index.ts
     assert.ok(functionsSrc.includes('export const dispatchScheduledPosts = onSchedule('));
@@ -4623,11 +4616,11 @@ async function main() {
     assert.ok(cssSrc.includes('.animate-pk-confetti-fall'));
     assert.ok(cssSrc.includes('.animate-pk-heart-rise'));
 
-    // 3. Verify 4-Tab Bottom Navigation ([Chats] | [Updates] | [Groups] | [Calls])
+    // 3. Verify 4-Tab Bottom Navigation ([Chats] | [Updates] | [PK Chat Live] | [Calls])
     const navSrc = fs.readFileSync(path.resolve('src/components/ScreenNavigator.tsx'), 'utf8');
     assert.ok(navSrc.includes("label: t('nav.chats', 'Chats')"));
     assert.ok(navSrc.includes("label: t('nav.updates', 'Updates')"));
-    assert.ok(navSrc.includes("label: 'Groups'"));
+    assert.ok(navSrc.includes("label: 'PK Chat Live'"));
     assert.ok(navSrc.includes("label: t('nav.calls', 'Calls')"));
     assert.ok(navSrc.includes('pk-sky-glass-pill'));
 
@@ -4681,6 +4674,184 @@ async function main() {
     assert.ok(chatSrc.includes('Tonight 12:00 AM'));
     assert.ok(statusSrc.includes('Tonight 12:00 AM'));
     assert.ok(statusSrc.includes('handleScheduleStatus'));
+  });
+
+  await runCase('Exact WhatsApp Clone Structure: PK Chat Live in Communities Slot, Slide-Up-to-Lock + Pause/Resume Voice Recorder, 9-Row WhatsApp Settings Hub & Preserved Classic Dial Pad', () => {
+    const navSrc = fs.readFileSync(path.resolve('src/components/ScreenNavigator.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const classSrc = fs.readFileSync(path.resolve('src/components/ClassWhiteboardView.tsx'), 'utf8');
+    const settingsSrc = fs.readFileSync(path.resolve('src/components/SettingsAndBillingView.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+
+    // 1. Dedicated PK Chat Live in WhatsApp Communities slot 3 + Full-screen mobile chat without overlapping chrome
+    assert.ok(navSrc.includes("key: 'pk_chat_live'"));
+    assert.ok(navSrc.includes("label: 'PK Chat Live'"));
+    assert.ok(navSrc.includes("setActiveScreen('class_room')"));
+    assert.ok(navSrc.includes('isFullScreenMobileChat'));
+    assert.ok(classSrc.includes('PK Chat Live'));
+
+    // 2. Full WhatsApp Voice Recorder: Hold, Slide-left-to-cancel, Slide-up-to-lock, Pause/Resume, Delete & Send
+    assert.ok(chatSrc.includes('micDragOffsetY'));
+    assert.ok(chatSrc.includes('recordingPaused'));
+    assert.ok(chatSrc.includes('handleTogglePauseRecording'));
+    assert.ok(chatSrc.includes('Slide up to lock'));
+    assert.ok(chatSrc.includes('Delete voice recording'));
+    assert.ok(chatSrc.includes('Pause voice recording'));
+    assert.ok(chatSrc.includes('h-[100dvh] lg:h-[calc(100dvh-3.5rem)]'));
+
+    // 3. Exact 9 Official WhatsApp Settings Rows in Order + Top Profile Card with QR Code Icon
+    const requiredSettingsOrder = [
+      "title: 'Account'",
+      "title: 'Privacy'",
+      "title: 'Avatar'",
+      "title: 'Chats'",
+      "title: 'Notifications'",
+      "title: 'Storage and data'",
+      "title: 'App language'",
+      "title: 'Help'",
+      "title: 'Invite a friend'",
+    ];
+    let lastIdx = -1;
+    for (const token of requiredSettingsOrder) {
+      const idx = settingsSrc.indexOf(token);
+      assert.ok(idx > lastIdx, `Expected WhatsApp Settings row ${token} in exact order`);
+      lastIdx = idx;
+    }
+    assert.ok(settingsSrc.includes('Open my PK Chat QR code'));
+    assert.ok(settingsSrc.includes('min-h-[64px]'));
+
+    // 4. Classic Dial Pad preserved intact in CallsView
+    assert.ok(callsSrc.includes('w-[68px] h-[68px]'));
+    assert.ok(callsSrc.includes('w-[60px] h-[60px]'));
+    assert.ok(callsSrc.includes('pk-sky-glass-btn'));
+  });
+
+  await runCase('Box-Free Standalone Emojis, Middle Finger (🖕), Per-Emoji Skin Tones & Synced Rain/Good-Night/Mood Ambient Effects', async () => {
+    const soundmojisMod = await import('../src/lib/soundmojis');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
+
+    // 1. Standalone emoji detection including 😂, 🖕, and skin-toned 🖕🏽
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('😂'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('🖕'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('🖕🏽'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('🌧️'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('🌙'), true);
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('Regular text'), false);
+
+    // 2. Per-emoji skin-tone eligibility (eligible gestures like 🖕 👍 get 6 tones; ineligible like 😂 🌧️ stay untouched)
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('🖕'), true);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('👍'), true);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('🙏'), true);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('😂'), false);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('🌧️'), false);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('🌙'), false);
+    assert.equal(soundmojisMod.applySkinToneToEmoji('🖕', '\u{1F3FD}'), '🖕🏽');
+    assert.equal(soundmojisMod.applySkinToneToEmoji('😂', '\u{1F3FD}'), '😂');
+    assert.equal(soundmojisMod.getSkinToneVariants('🖕').length, 6);
+    assert.equal(soundmojisMod.getSkinToneVariants('😂').length, 1);
+
+    // 3. Synchronized Ambient Effects strictly for matching emojis (regular emojis return null)
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🌧️'), 'rain');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🌦️'), 'rain');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('⛈️'), 'rain');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🌙'), 'night');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('😴'), 'night');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🌟'), 'night');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('✨'), 'night');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('❤️'), 'hearts');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🎉'), 'confetti');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🔥'), 'sparks');
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('😂'), null);
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🖕'), null);
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('🖕🏽'), null);
+    assert.equal(soundmojisMod.detectFullScreenEmojiEffect('👍'), null);
+
+    // 4. Box-free standalone rendering, middle finger picker inclusion, skin-tone popover & synced rain/night overlays
+    const emojiCatalogMod = await import('../src/lib/whatsappEmojis');
+    const allCatalogEmojis = emojiCatalogMod.WHATSAPP_EMOJI_CATEGORIES.flatMap((c) => [...c.emojis]);
+    assert.ok(allCatalogEmojis.includes('🖕'));
+    assert.ok(chatSrc.includes('isStandaloneEmojiBubble'));
+    assert.ok(chatSrc.includes('bg-transparent border-0 shadow-none'));
+    assert.ok(chatSrc.includes('Choose emoji skin tone'));
+    assert.ok(chatSrc.includes('animate-pk-raindrop-fall'));
+    assert.ok(chatSrc.includes('animate-pk-rain-trickle'));
+    assert.ok(chatSrc.includes('animate-pk-moon-glow'));
+    assert.ok(chatSrc.includes('animate-pk-star-twinkle'));
+    assert.ok(cssSrc.includes('.pk-emoji-glyph'));
+    assert.ok(cssSrc.includes('.animate-pk-ambient-veil'));
+    assert.ok(rtdbSrc.includes("'rain' | 'night'"));
+  });
+
+  await runCase('Full 8-Category WhatsApp Emoji Set, Zero-Tofu Rendering, Search/Recents, Flag Support & Translation Relay Permission Guard', async () => {
+    const emojiCatalogMod = await import('../src/lib/whatsappEmojis');
+    const soundmojisMod = await import('../src/lib/soundmojis');
+    const indexHtml = fs.readFileSync(path.resolve('index.html'), 'utf8');
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+
+    // 1. All 8 official WhatsApp categories present and richly populated
+    const categoryIds = emojiCatalogMod.WHATSAPP_EMOJI_CATEGORIES.map((c) => c.id);
+    assert.deepEqual(categoryIds, [
+      'smileys',
+      'animals',
+      'food',
+      'travel',
+      'activities',
+      'objects',
+      'symbols',
+      'flags',
+    ]);
+    const allEmojis = emojiCatalogMod.WHATSAPP_EMOJI_CATEGORIES.flatMap((c) => [...c.emojis]);
+    assert.ok(allEmojis.length >= 600, `Expected >= 600 categorized emojis, got ${allEmojis.length}`);
+    for (const required of ['😂', '🖕', '🌧️', '🌦️', '⛈️', '🌙', '😴', '🌟', '✨', '🇮🇳', '🇺🇸']) {
+      assert.ok(allEmojis.includes(required), `Missing required WhatsApp emoji ${required}`);
+    }
+
+    // 2. Fast emoji search & standalone flag box-free detection
+    assert.ok(emojiCatalogMod.searchWhatsAppEmojis('middle').includes('🖕'));
+    assert.ok(emojiCatalogMod.searchWhatsAppEmojis('rain').includes('🌧️'));
+    assert.ok(emojiCatalogMod.searchWhatsAppEmojis('night').includes('🌙'));
+    assert.ok(emojiCatalogMod.searchWhatsAppEmojis('india').includes('🇮🇳'));
+    assert.equal(soundmojisMod.isLarge3DEmojiMessage('🇮🇳'), true);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('💃'), true);
+    assert.equal(soundmojisMod.isSkinToneEligibleEmoji('🇮🇳'), false);
+
+    // 3. Zero-tofu full-color emoji font stack + immediate composer clearing + backspace
+    assert.ok(indexHtml.includes('Noto+Color+Emoji'));
+    assert.ok(cssSrc.includes('Noto Color Emoji'));
+    assert.ok(chatSrc.includes('WHATSAPP_EMOJI_CATEGORIES'));
+    assert.ok(chatSrc.includes('handleBackspaceMessageInput'));
+    assert.ok(chatSrc.includes('Search emojis'));
+
+    // 4. Translation relay permission error guard in PkChatContext
+    assert.ok(ctxSrc.includes('firestoreMessageCreated'));
+    assert.ok(ctxSrc.includes('persistTranslationSafe'));
+  });
+
+  await runCase('Chats List Sky-Blue Status Ring on Active Status Avatars & Tap-to-View Status Flow', async () => {
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const statusSrc = fs.readFileSync(path.resolve('src/components/StatusUpdatesView.tsx'), 'utf8');
+
+    // 1. Sky-Blue Status Ring component & active-status lookup map present in ChatWorkspace
+    assert.ok(chatSrc.includes('function ChatListAvatarWithStatusRing'));
+    assert.ok(chatSrc.includes('const activeStatusByUid = useMemo'));
+    assert.ok(chatSrc.includes('const openAuthorStatusViewer = useCallback'));
+    assert.ok(chatSrc.includes("stroke={isUnseen ? '#0EA5E9' : '#7DD3FC'}"));
+    assert.ok(chatSrc.includes('data-status-ring={statusInfo?.hasUnseen ? \'unseen\' : \'viewed\'}'));
+
+    // 2. Clean tap separation: tapping ringed avatar stops propagation & opens status viewer; tapping row opens chat
+    assert.ok(chatSrc.includes('ev.stopPropagation();\n        onOpenStatus?.();'));
+    assert.ok(chatSrc.includes('pkchat_pending_status_author_uid'));
+    assert.ok(chatSrc.includes('pkchat-open-status-author'));
+
+    // 3. StatusUpdatesView consumes pending author UID, opens viewer directly (marking viewed), and returns cleanly on close
+    assert.ok(statusSrc.includes('pkchat_pending_status_author_uid'));
+    assert.ok(statusSrc.includes('pkchat-open-status-author'));
+    assert.ok(statusSrc.includes('returnScreenAfterViewerRef'));
+    assert.ok(statusSrc.includes('markStatusViewed(activeStory.statusId)'));
   });
 
   const passedCount = results.filter((r) => r.passed).length;

@@ -67718,7 +67718,7 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor-firebase/authentication/dist/esm/index.js
-var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-DfDBRWYE.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
+var FirebaseAuthentication = registerPlugin("FirebaseAuthentication", { web: () => __vitePreload(() => import("./web-BhvLviE-.js").then((m) => new m.FirebaseAuthenticationWeb()), []) });
 // src/lib/nativeGoogleAuth.ts
 /**
 * Returns true when running inside a native Android/iOS Capacitor shell
@@ -70322,7 +70322,7 @@ function startOutgoingRingbackLoop(options) {
 	stopOutgoingRingbackLoop();
 	if (typeof window === "undefined") return;
 	installAudioGestureUnlock();
-	Boolean(options?.speakerOn);
+	setRingbackSpeakerMode(Boolean(options?.speakerOn));
 	ringbackActive = true;
 }
 function stopOutgoingRingbackLoop() {
@@ -76505,8 +76505,10 @@ function PkChatProvider({ children }) {
 			burnAfterSeconds,
 			expiresAtMs
 		});
+		let firestoreMessageCreated = false;
 		try {
 			await setDoc(doc(db, "messages", messageId), msgDoc);
+			firestoreMessageCreated = true;
 		} catch (err) {
 			if (!await rtdbMsgPromise) {
 				if (isTransientFirestoreError(err)) {
@@ -76516,34 +76518,81 @@ function PkChatProvider({ children }) {
 				handleFirestoreError(err, OperationType.CREATE, `messages/${messageId}`);
 			}
 		}
-		try {
+		if (firestoreMessageCreated) try {
 			await updateDoc(doc(db, params.chatType === "group" ? "group_chats" : "chats", params.chatId), {
 				lastMessage: params.text.slice(0, 120),
 				lastSenderId: senderId,
 				updatedAt: serverTimestamp()
 			});
 		} catch {}
-		const recipientTargets = [];
+		const trimmedText = params.text.trim();
+		const isEmojiOnlyText = trimmedText.length > 0 && trimmedText.length <= 36 && !/[A-Za-z0-9]/.test(trimmedText) && /\p{Extended_Pictographic}/u.test(trimmedText);
+		const recipientTargetMap = /* @__PURE__ */ new Map();
 		for (const pid of params.participantIds) {
+			if (!pid || !/^[a-zA-Z0-9_-]{1,128}$/.test(pid)) continue;
 			const prof = directoryProfiles.find((p) => p.uid === pid);
 			const code = pid === uid ? userProfile?.preferredLanguage || "en" : prof?.preferredLanguage || "en";
 			const name = pid === uid ? userProfile?.preferredLanguageName || "English" : prof?.preferredLanguageName || "English";
-			recipientTargets.push({
+			recipientTargetMap.set(pid, {
 				userId: pid,
 				code,
 				name
 			});
 		}
-		if (params.simulateIncomingReplyFrom) recipientTargets.push({
+		if (params.simulateIncomingReplyFrom && /^[a-zA-Z0-9_-]{1,128}$/.test(uid)) recipientTargetMap.set(uid, {
 			userId: uid,
 			code: userProfile?.preferredLanguage || "en",
 			name: userProfile?.preferredLanguageName || "English"
 		});
+		const recipientTargets = Array.from(recipientTargetMap.values());
 		const uniqueLangs = Array.from(new Map(recipientTargets.map((t) => [t.code, {
 			code: t.code,
 			name: t.name
 		}])).values());
-		if (uniqueLangs.length > 0 && params.text.trim()) try {
+		const needsCrossLanguageTranslation = Boolean(params.simulateIncomingReplyFrom) || uniqueLangs.some((l) => l.code !== senderLanguage);
+		const normalizeLangCode = (code, fallback) => {
+			const cleaned = (code || "").trim().slice(0, 16);
+			return cleaned.length >= 2 ? cleaned : fallback.slice(0, 16).length >= 2 ? fallback.slice(0, 16) : "en";
+		};
+		const persistTranslationSafe = async (entry) => {
+			const safeSource = normalizeLangCode(entry.sourceLanguage, senderLanguage);
+			const safeTarget = normalizeLangCode(entry.targetLanguage, "en");
+			const safeEngine = (entry.engine || "pkc-translate").trim().slice(0, 64) || "pkc-translate";
+			const safeText = (entry.translatedText || params.text).slice(0, 12e3);
+			const trId = `tr_${messageId}_${entry.targetUserId}_${safeTarget}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
+			const localEntry = {
+				id: trId,
+				messageId,
+				chatId: params.chatId,
+				targetUserId: entry.targetUserId,
+				participantIds: params.participantIds,
+				sourceLanguage: safeSource,
+				targetLanguage: safeTarget,
+				translatedText: safeText,
+				engine: safeEngine,
+				createdAt: (/* @__PURE__ */ new Date()).toISOString()
+			};
+			if (!firestoreMessageCreated || !/^[a-zA-Z0-9_-]{1,128}$/.test(params.chatId) || !params.participantIds.includes(uid)) {
+				setTranslations((prev) => [...prev.filter((item) => item.id !== trId), localEntry]);
+				return;
+			}
+			try {
+				await setDoc(doc(db, "translated_messages", trId), {
+					messageId,
+					chatId: params.chatId,
+					targetUserId: entry.targetUserId,
+					participantIds: params.participantIds,
+					sourceLanguage: safeSource,
+					targetLanguage: safeTarget,
+					translatedText: safeText,
+					engine: safeEngine,
+					createdAt: serverTimestamp()
+				});
+			} catch {
+				setTranslations((prev) => [...prev.filter((item) => item.id !== trId), localEntry]);
+			}
+		};
+		if (uniqueLangs.length > 0 && trimmedText && params.messageType !== "sticker" && !isEmojiOnlyText && needsCrossLanguageTranslation) try {
 			if (uniqueLangs.length === 1) {
 				const res = await translateText({
 					text: params.text,
@@ -76551,16 +76600,12 @@ function PkChatProvider({ children }) {
 					targetLanguageName: uniqueLangs[0].name,
 					sourceLanguage: senderLanguage
 				});
-				for (const target of recipientTargets) await setDoc(doc(db, "translated_messages", `tr_${messageId}_${target.userId}_${target.code}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120)), {
-					messageId,
-					chatId: params.chatId,
+				for (const target of recipientTargets) await persistTranslationSafe({
 					targetUserId: target.userId,
-					participantIds: params.participantIds,
 					sourceLanguage: res.detectedLanguageCode || senderLanguage,
 					targetLanguage: target.code,
 					translatedText: res.supported ? res.translatedText : res.unsupportedReason || params.text,
-					engine: res.engine,
-					createdAt: serverTimestamp()
+					engine: res.engine
 				});
 			} else {
 				const batch = await translateBatch({
@@ -76569,35 +76614,16 @@ function PkChatProvider({ children }) {
 				});
 				for (const target of recipientTargets) {
 					const match = batch.translations?.find((t) => t.targetLanguage === target.code);
-					await setDoc(doc(db, "translated_messages", `tr_${messageId}_${target.userId}_${target.code}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120)), {
-						messageId,
-						chatId: params.chatId,
+					await persistTranslationSafe({
 						targetUserId: target.userId,
-						participantIds: params.participantIds,
 						sourceLanguage: batch.detectedLanguageCode || senderLanguage,
 						targetLanguage: target.code,
 						translatedText: match?.translatedText || params.text,
-						engine: batch.engine,
-						createdAt: serverTimestamp()
+						engine: batch.engine
 					});
 				}
 			}
-		} catch (err) {
-			console.error("Translation relay error:", err);
-			try {
-				await setDoc(doc(db, "translated_messages", `tr_${messageId}_${uid}_fallback`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120)), {
-					messageId,
-					chatId: params.chatId,
-					targetUserId: uid,
-					participantIds: params.participantIds,
-					sourceLanguage: senderLanguage,
-					targetLanguage: senderLanguage,
-					translatedText: params.text,
-					engine: "original-text-fallback",
-					createdAt: serverTimestamp()
-				});
-			} catch {}
-		}
+		} catch {}
 	}, [
 		directoryProfiles,
 		globalSecurityState.status,
@@ -78671,6 +78697,16 @@ var ChevronLeft = createLucideIcon("chevron-left", [["path", {
 var ChevronRight = createLucideIcon("chevron-right", [["path", {
 	d: "m9 18 6-6-6-6",
 	key: "mthhwq"
+}]]);
+/**
+* @license lucide-react v0.546.0 - ISC
+*
+* This source code is licensed under the ISC license.
+* See the LICENSE file in the root directory of this source tree.
+*/
+var ChevronUp = createLucideIcon("chevron-up", [["path", {
+	d: "m18 15-6-6-6 6",
+	key: "153udz"
 }]]);
 /**
 * @license lucide-react v0.546.0 - ISC
@@ -100559,7 +100595,6 @@ function ScreenNavigator({ children }) {
 	const [rememberDraft, setRememberDraft] = (0, import_react.useState)(null);
 	const [pendingRemindersCount, setPendingRemindersCount] = (0, import_react.useState)(() => getActivePendingRemindersCount(userProfile?.uid));
 	const [dialPadModeActive, setDialPadModeActive] = (0, import_react.useState)(false);
-	const [groupsTabActive, setGroupsTabActive] = (0, import_react.useState)(false);
 	const [sosHoldProgress, setSosHoldProgress] = (0, import_react.useState)(0);
 	const [sosFeedbackToast, setSosFeedbackToast] = (0, import_react.useState)(null);
 	const sosPressTimerRef = (0, import_react.useRef)(null);
@@ -100572,9 +100607,10 @@ function ScreenNavigator({ children }) {
 	const SWIPEABLE_SCREENS = [
 		"chat_list",
 		"status_updates",
-		"audio_call",
-		"class_room"
+		"class_room",
+		"audio_call"
 	];
+	const isFullScreenMobileChat = activeScreen === "individual_chat" || activeScreen === "group_chat";
 	const handleMainTouchStart = (e) => {
 		if (e.touches.length !== 1) return;
 		if (e.target?.closest("input, textarea, select, canvas, [data-no-swipe=\"true\"], .stories-container, .overflow-x-auto")) {
@@ -100748,7 +100784,7 @@ function ScreenNavigator({ children }) {
 				]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", {
-				className: "sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)]",
+				className: `${isFullScreenMobileChat ? "hidden lg:block " : ""}sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)]`,
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "h-[56px] min-h-[56px] px-4 lg:px-6 flex items-center justify-between gap-2",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -100902,7 +100938,7 @@ function ScreenNavigator({ children }) {
 												setActiveScreen("class_room");
 											},
 											className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-bold text-[#0284c7] dark:text-[#38bdf8]",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkLiveClassIcon, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PK Live Class & Class Settings" })]
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkLiveClassIcon, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PK Chat Live · PK Live Class" })]
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
@@ -100912,7 +100948,7 @@ function ScreenNavigator({ children }) {
 												setActiveScreen("profile");
 											},
 											className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "⚙️" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Settings · Profile, DND & Data" })]
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "⚙️" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Settings" })]
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
@@ -100961,10 +100997,7 @@ function ScreenNavigator({ children }) {
 												setQuickMenuOpen(false);
 												setActiveScreen("profile");
 												window.setTimeout(() => {
-													document.getElementById("audio-tone-settings-section")?.scrollIntoView({
-														behavior: "smooth",
-														block: "start"
-													});
+													window.dispatchEvent(new CustomEvent("pkchat-open-settings-section", { detail: "audio-tone-settings-section" }));
 												}, 80);
 											},
 											className: "w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium",
@@ -101212,11 +101245,11 @@ function ScreenNavigator({ children }) {
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("main", {
 					onTouchStart: handleMainTouchStart,
 					onTouchEnd: handleMainTouchEnd,
-					className: "flex-1 min-w-0 pb-[calc(5rem+var(--pk-safe-bottom,env(safe-area-inset-bottom,0px)))] lg:pb-8",
+					className: `flex-1 min-w-0 ${isFullScreenMobileChat ? "pb-0 lg:pb-0" : "pb-[calc(5rem+var(--pk-safe-bottom,env(safe-area-inset-bottom,0px)))] lg:pb-8"}`,
 					children
 				})]
 			}),
-			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", {
+			!isFullScreenMobileChat && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("nav", {
 				"aria-label": "Mobile Bottom Navigation",
 				className: "lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-sky-400/15 shadow-[0_-4px_18px_rgba(14,165,233,0.14)]",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -101227,12 +101260,10 @@ function ScreenNavigator({ children }) {
 							label: t("nav.chats", "Chats"),
 							icon: MessageSquare,
 							hasBadge: false,
-							isActive: !groupsTabActive && (activeScreen === "chat_list" || activeScreen === "individual_chat" || activeScreen === "home"),
+							isActive: activeScreen === "chat_list" || activeScreen === "home",
 							onSelect: () => {
 								setDialPadModeActive(false);
-								setGroupsTabActive(false);
 								setActiveScreen("chat_list");
-								window.setTimeout(() => window.dispatchEvent(new CustomEvent("pkchat-set-chat-filter", { detail: "all" })), 40);
 							}
 						},
 						{
@@ -101243,21 +101274,18 @@ function ScreenNavigator({ children }) {
 							isActive: activeScreen === "status_updates",
 							onSelect: () => {
 								setDialPadModeActive(false);
-								setGroupsTabActive(false);
 								setActiveScreen("status_updates");
 							}
 						},
 						{
-							key: "groups",
-							label: "Groups",
-							icon: Users,
+							key: "pk_chat_live",
+							label: "PK Chat Live",
+							icon: PkLiveClassIcon,
 							hasBadge: false,
-							isActive: activeScreen === "group_chat" || groupsTabActive && activeScreen === "chat_list",
+							isActive: activeScreen === "class_room",
 							onSelect: () => {
 								setDialPadModeActive(false);
-								setGroupsTabActive(true);
-								setActiveScreen("chat_list");
-								window.setTimeout(() => window.dispatchEvent(new CustomEvent("pkchat-set-chat-filter", { detail: "groups" })), 40);
+								setActiveScreen("class_room");
 							}
 						},
 						{
@@ -101268,7 +101296,6 @@ function ScreenNavigator({ children }) {
 							isActive: activeScreen === "audio_call" || activeScreen === "video_call",
 							onSelect: () => {
 								setDialPadModeActive(false);
-								setGroupsTabActive(false);
 								setActiveScreen("audio_call");
 								window.setTimeout(() => window.dispatchEvent(new CustomEvent("pkchat-calls-mode", { detail: "calls" })), 50);
 							}
@@ -102450,7 +102477,7 @@ function WazeNavigationModal({ open, onClose, initialLat, initialLng, initialDes
 						className: "flex items-center justify-between gap-2 text-xs",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 							className: "font-bold text-slate-900 dark:text-white flex items-center gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "w-4 h-4 text-[#0284c7]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "WhatsApp-Style Location Sharing" })]
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MapPin, { className: "w-4 h-4 text-[#0284c7]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "PK Chat Location Sharing" })]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 							className: "font-mono text-[11px] text-slate-500 dark:text-[#8696a0] tabular-nums",
 							children: loadingGps ? "Acquiring GPS..." : originCoords ? `${originCoords.lat.toFixed(4)}, ${originCoords.lng.toFixed(4)}` : "GPS Idle"
@@ -103129,6 +103156,1421 @@ function triggerMediaDownload(dataUrl, fileName) {
 		document.body.removeChild(a);
 	} catch {}
 }
+// src/lib/whatsappEmojis.ts
+var WHATSAPP_EMOJI_CATEGORIES = [
+	{
+		id: "smileys",
+		label: "Smileys & People",
+		icon: "😀",
+		emojis: [
+			"😀",
+			"😃",
+			"😄",
+			"😁",
+			"😆",
+			"😅",
+			"🤣",
+			"😂",
+			"🙂",
+			"🙃",
+			"😉",
+			"😊",
+			"😇",
+			"🥰",
+			"😍",
+			"🤩",
+			"😘",
+			"😗",
+			"☺️",
+			"😚",
+			"😙",
+			"😋",
+			"😛",
+			"😜",
+			"🤪",
+			"😝",
+			"🤑",
+			"🤗",
+			"🤭",
+			"🤫",
+			"🤔",
+			"🤐",
+			"🤨",
+			"😐",
+			"😑",
+			"😶",
+			"😏",
+			"😒",
+			"🙄",
+			"😬",
+			"🤥",
+			"😌",
+			"😔",
+			"😪",
+			"🤤",
+			"😴",
+			"😷",
+			"🤒",
+			"🤕",
+			"🤢",
+			"🤮",
+			"🤧",
+			"🥵",
+			"🥶",
+			"🥴",
+			"😵",
+			"🤯",
+			"🤠",
+			"🥳",
+			"😎",
+			"🤓",
+			"🧐",
+			"😕",
+			"😟",
+			"🙁",
+			"☹️",
+			"😮",
+			"😯",
+			"😲",
+			"😳",
+			"🥺",
+			"😦",
+			"😧",
+			"😨",
+			"😰",
+			"😥",
+			"😢",
+			"😭",
+			"😱",
+			"😖",
+			"😣",
+			"😞",
+			"😓",
+			"😩",
+			"😫",
+			"🥱",
+			"😤",
+			"😡",
+			"😠",
+			"🤬",
+			"😈",
+			"👿",
+			"💀",
+			"☠️",
+			"💩",
+			"🤡",
+			"👹",
+			"👺",
+			"👻",
+			"👽",
+			"👾",
+			"🤖",
+			"😺",
+			"😸",
+			"😹",
+			"😻",
+			"😼",
+			"😽",
+			"🙀",
+			"😿",
+			"😾",
+			"🙈",
+			"🙉",
+			"🙊",
+			"💋",
+			"💌",
+			"💘",
+			"👋",
+			"🤚",
+			"🖐️",
+			"✋",
+			"🖖",
+			"👌",
+			"🤏",
+			"✌️",
+			"🤞",
+			"🤟",
+			"🤘",
+			"🤙",
+			"👈",
+			"👉",
+			"👆",
+			"🖕",
+			"👇",
+			"☝️",
+			"👍",
+			"👎",
+			"✊",
+			"👊",
+			"🤛",
+			"🤜",
+			"👏",
+			"🙌",
+			"👐",
+			"🤲",
+			"🤝",
+			"🙏",
+			"✍️",
+			"💅",
+			"🤳",
+			"💪",
+			"🦵",
+			"🦶",
+			"👂",
+			"👃",
+			"🧠",
+			"👀",
+			"👁️",
+			"👅",
+			"👄",
+			"👶",
+			"👧",
+			"🧒",
+			"👦",
+			"👩",
+			"🧑",
+			"👨",
+			"👵",
+			"🧓",
+			"👴",
+			"👮",
+			"👷",
+			"💂",
+			"🕵️",
+			"👩‍⚕️",
+			"👨‍⚕️",
+			"👩‍🎓",
+			"👨‍🎓",
+			"👩‍🏫",
+			"👨‍🏫",
+			"👩‍💻",
+			"👨‍💻",
+			"👸",
+			"🤴",
+			"👼",
+			"🎅",
+			"🤶",
+			"🦸",
+			"🦹",
+			"🧙",
+			"🧚",
+			"💁",
+			"🙆",
+			"🙅",
+			"🙋",
+			"🤦",
+			"🤷",
+			"🙇",
+			"🚶",
+			"🏃",
+			"💃",
+			"🕺",
+			"🧘",
+			"💑",
+			"👪",
+			"👨‍👩‍👧‍👦",
+			"🗣️",
+			"👤",
+			"👥"
+		]
+	},
+	{
+		id: "animals",
+		label: "Animals & Nature",
+		icon: "🐻",
+		emojis: [
+			"🐶",
+			"🐱",
+			"🐭",
+			"🐹",
+			"🐰",
+			"🦊",
+			"🐻",
+			"🐼",
+			"🐨",
+			"🐯",
+			"🦁",
+			"🐮",
+			"🐷",
+			"🐽",
+			"🐸",
+			"🐵",
+			"🐔",
+			"🐧",
+			"🐦",
+			"🐤",
+			"🐣",
+			"🐥",
+			"🦆",
+			"🦅",
+			"🦉",
+			"🦇",
+			"🐺",
+			"🐗",
+			"🐴",
+			"🦄",
+			"🐝",
+			"🐛",
+			"🦋",
+			"🐌",
+			"🐞",
+			"🐜",
+			"🦟",
+			"🦗",
+			"🕷️",
+			"🦂",
+			"🐢",
+			"🐍",
+			"🦎",
+			"🦖",
+			"🦕",
+			"🐙",
+			"🦑",
+			"🦐",
+			"🦞",
+			"🦀",
+			"🐡",
+			"🐠",
+			"🐟",
+			"🐬",
+			"🐳",
+			"🐋",
+			"🦈",
+			"🐊",
+			"🐅",
+			"🐆",
+			"🦓",
+			"🦍",
+			"🐘",
+			"🦛",
+			"🦏",
+			"🐪",
+			"🐫",
+			"🦒",
+			"🦘",
+			"🐃",
+			"🐂",
+			"🐄",
+			"🐎",
+			"🐖",
+			"🐏",
+			"🐑",
+			"🦙",
+			"🐐",
+			"🦌",
+			"🐕",
+			"🐩",
+			"🐈",
+			"🐓",
+			"🦃",
+			"🦚",
+			"🦜",
+			"🦢",
+			"🕊️",
+			"🐇",
+			"🦝",
+			"🦔",
+			"💐",
+			"🌸",
+			"💮",
+			"🏵️",
+			"🌹",
+			"🥀",
+			"🌺",
+			"🌻",
+			"🌼",
+			"🌷",
+			"🌱",
+			"🌲",
+			"🌳",
+			"🌴",
+			"🌵",
+			"🌾",
+			"🌿",
+			"☘️",
+			"🍀",
+			"🍁",
+			"🍂",
+			"🍃",
+			"🍄",
+			"🌍",
+			"🌎",
+			"🌏",
+			"🌑",
+			"🌒",
+			"🌓",
+			"🌔",
+			"🌕",
+			"🌖",
+			"🌗",
+			"🌘",
+			"🌙",
+			"🌚",
+			"🌛",
+			"🌜",
+			"☀️",
+			"🌝",
+			"🌞",
+			"⭐",
+			"🌟",
+			"🌠",
+			"☁️",
+			"⛅",
+			"⛈️",
+			"🌤️",
+			"🌥️",
+			"🌦️",
+			"🌧️",
+			"🌨️",
+			"🌩️",
+			"🌪️",
+			"🌫️",
+			"🌬️",
+			"🌈",
+			"☂️",
+			"☔",
+			"⚡",
+			"❄️",
+			"☃️",
+			"⛄",
+			"☄️",
+			"🔥",
+			"💧",
+			"🌊",
+			"✨",
+			"🌌"
+		]
+	},
+	{
+		id: "food",
+		label: "Food & Drink",
+		icon: "🍕",
+		emojis: [
+			"🍇",
+			"🍈",
+			"🍉",
+			"🍊",
+			"🍋",
+			"🍌",
+			"🍍",
+			"🥭",
+			"🍎",
+			"🍏",
+			"🍐",
+			"🍑",
+			"🍒",
+			"🍓",
+			"🥝",
+			"🍅",
+			"🥥",
+			"🥑",
+			"🍆",
+			"🥔",
+			"🥕",
+			"🌽",
+			"🌶️",
+			"🥒",
+			"🥬",
+			"🥦",
+			"🧄",
+			"🧅",
+			"🥜",
+			"🌰",
+			"🍞",
+			"🥐",
+			"🥖",
+			"🥨",
+			"🥯",
+			"🥞",
+			"🧇",
+			"🧀",
+			"🍖",
+			"🍗",
+			"🥩",
+			"🥓",
+			"🍔",
+			"🍟",
+			"🍕",
+			"🌭",
+			"🥪",
+			"🌮",
+			"🌯",
+			"🥙",
+			"🧆",
+			"🥚",
+			"🍳",
+			"🥘",
+			"🍲",
+			"🥣",
+			"🥗",
+			"🍿",
+			"🧈",
+			"🧂",
+			"🥫",
+			"🍱",
+			"🍘",
+			"🍙",
+			"🍚",
+			"🍛",
+			"🍜",
+			"🍝",
+			"🍠",
+			"🍢",
+			"🍣",
+			"🍤",
+			"🍥",
+			"🥮",
+			"🍡",
+			"🥟",
+			"🥠",
+			"🥡",
+			"🍦",
+			"🍧",
+			"🍨",
+			"🍩",
+			"🍪",
+			"🎂",
+			"🍰",
+			"🧁",
+			"🥧",
+			"🍫",
+			"🍬",
+			"🍭",
+			"🍮",
+			"🍯",
+			"🍼",
+			"🥛",
+			"☕",
+			"🍵",
+			"🍶",
+			"🍾",
+			"🍷",
+			"🍸",
+			"🍹",
+			"🍺",
+			"🍻",
+			"🥂",
+			"🥃",
+			"🥤",
+			"🧃",
+			"🧉",
+			"🧊",
+			"🥢",
+			"🍽️",
+			"🍴",
+			"🥄"
+		]
+	},
+	{
+		id: "travel",
+		label: "Travel & Places",
+		icon: "✈️",
+		emojis: [
+			"🚗",
+			"🚕",
+			"🚙",
+			"🚌",
+			"🚎",
+			"🏎️",
+			"🚓",
+			"🚑",
+			"🚒",
+			"🚐",
+			"🚚",
+			"🚛",
+			"🚜",
+			"🏍️",
+			"🛵",
+			"🚲",
+			"🛴",
+			"🚨",
+			"🚔",
+			"🚍",
+			"🚘",
+			"🚖",
+			"🚡",
+			"🚠",
+			"🚟",
+			"🚃",
+			"🚋",
+			"🚞",
+			"🚝",
+			"🚄",
+			"🚅",
+			"🚈",
+			"🚂",
+			"🚆",
+			"🚇",
+			"🚊",
+			"🚉",
+			"✈️",
+			"🛫",
+			"🛬",
+			"🛩️",
+			"💺",
+			"🛰️",
+			"🚀",
+			"🛸",
+			"🚁",
+			"🛶",
+			"⛵",
+			"🚤",
+			"🛥️",
+			"🛳️",
+			"⛴️",
+			"🚢",
+			"⚓",
+			"⛽",
+			"🚧",
+			"🚦",
+			"🚥",
+			"🚏",
+			"🗺️",
+			"🗿",
+			"🗽",
+			"🗼",
+			"🏰",
+			"🏯",
+			"🏟️",
+			"🎡",
+			"🎢",
+			"🎠",
+			"⛲",
+			"⛱️",
+			"🏖️",
+			"🏝️",
+			"🏜️",
+			"🌋",
+			"⛰️",
+			"🏔️",
+			"🗻",
+			"🏕️",
+			"⛺",
+			"🏠",
+			"🏡",
+			"🏘️",
+			"🏚️",
+			"🏗️",
+			"🏢",
+			"🏬",
+			"🏣",
+			"🏤",
+			"🏥",
+			"🏦",
+			"🏨",
+			"🏪",
+			"🏫",
+			"🏩",
+			"💒",
+			"🏛️",
+			"⛪",
+			"🕌",
+			"🕍",
+			"🛕",
+			"🕋",
+			"⛩️",
+			"🌅",
+			"🌄",
+			"🌠",
+			"🎇",
+			"🎆",
+			"🌇",
+			"🌆",
+			"🏙️",
+			"🌃",
+			"🌉",
+			"🌁"
+		]
+	},
+	{
+		id: "activities",
+		label: "Activities",
+		icon: "⚽",
+		emojis: [
+			"🎃",
+			"🎄",
+			"🎆",
+			"🎇",
+			"🧨",
+			"✨",
+			"🎈",
+			"🎉",
+			"🎊",
+			"🎋",
+			"🎍",
+			"🎎",
+			"🎏",
+			"🎐",
+			"🎑",
+			"🧧",
+			"🎀",
+			"🎁",
+			"🎗️",
+			"🎟️",
+			"🎫",
+			"🎖️",
+			"🏆",
+			"🏅",
+			"🥇",
+			"🥈",
+			"🥉",
+			"⚽",
+			"⚾",
+			"🥎",
+			"🏀",
+			"🏐",
+			"🏈",
+			"🏉",
+			"🎾",
+			"🥏",
+			"🎳",
+			"🏏",
+			"🏑",
+			"🏒",
+			"🥍",
+			"🏓",
+			"🏸",
+			"🥊",
+			"🥋",
+			"🥅",
+			"⛳",
+			"⛸️",
+			"🎣",
+			"🤿",
+			"🎽",
+			"🎿",
+			"🛷",
+			"🥌",
+			"🎯",
+			"🪀",
+			"🪁",
+			"🎱",
+			"🔮",
+			"🎮",
+			"🕹️",
+			"🎰",
+			"🎲",
+			"🧩",
+			"🧸",
+			"♠️",
+			"♥️",
+			"♦️",
+			"♣️",
+			"♟️",
+			"🃏",
+			"🀄",
+			"🎴",
+			"🎭",
+			"🖼️",
+			"🎨",
+			"🧵",
+			"🧶",
+			"🎼",
+			"🎤",
+			"🎧",
+			"🎷",
+			"🎸",
+			"🎹",
+			"🎺",
+			"🎻",
+			"🥁",
+			"🎬",
+			"🏹"
+		]
+	},
+	{
+		id: "objects",
+		label: "Objects",
+		icon: "💡",
+		emojis: [
+			"👓",
+			"🕶️",
+			"🥽",
+			"🥼",
+			"🦺",
+			"👔",
+			"👕",
+			"👖",
+			"🧣",
+			"🧤",
+			"🧥",
+			"🧦",
+			"👗",
+			"👘",
+			"🥻",
+			"👙",
+			"👚",
+			"👛",
+			"👜",
+			"👝",
+			"🛍️",
+			"🎒",
+			"👞",
+			"👟",
+			"🥾",
+			"🥿",
+			"👠",
+			"👡",
+			"🩰",
+			"👢",
+			"👑",
+			"👒",
+			"🎩",
+			"🎓",
+			"🧢",
+			"⛑️",
+			"💄",
+			"💍",
+			"💎",
+			"🔇",
+			"🔈",
+			"🔉",
+			"🔊",
+			"📢",
+			"📣",
+			"📯",
+			"🔔",
+			"🔕",
+			"📱",
+			"📲",
+			"☎️",
+			"📞",
+			"📟",
+			"📠",
+			"🔋",
+			"🔌",
+			"💻",
+			"🖥️",
+			"🖨️",
+			"⌨️",
+			"🖱️",
+			"💽",
+			"💾",
+			"💿",
+			"📀",
+			"🧮",
+			"🎥",
+			"🎞️",
+			"📽️",
+			"📺",
+			"📷",
+			"📸",
+			"📹",
+			"📼",
+			"🔍",
+			"🔎",
+			"🕯️",
+			"💡",
+			"🔦",
+			"🏮",
+			"📔",
+			"📕",
+			"📖",
+			"📗",
+			"📘",
+			"📙",
+			"📚",
+			"📓",
+			"📒",
+			"📃",
+			"📜",
+			"📄",
+			"📰",
+			"🗞️",
+			"📑",
+			"🔖",
+			"🏷️",
+			"💰",
+			"💴",
+			"💵",
+			"💶",
+			"💷",
+			"💸",
+			"💳",
+			"🧾",
+			"✉️",
+			"📧",
+			"📨",
+			"📩",
+			"📤",
+			"📥",
+			"📦",
+			"📫",
+			"📬",
+			"📮",
+			"✏️",
+			"✒️",
+			"🖋️",
+			"🖊️",
+			"🖌️",
+			"🖍️",
+			"📝",
+			"💼",
+			"📁",
+			"📂",
+			"📅",
+			"📆",
+			"🗓️",
+			"📋",
+			"📌",
+			"📍",
+			"📎",
+			"🖇️",
+			"📏",
+			"📐",
+			"✂️",
+			"🗑️",
+			"🔒",
+			"🔓",
+			"🔏",
+			"🔐",
+			"🔑",
+			"🗝️",
+			"🔨",
+			"🪓",
+			"⛏️",
+			"⚒️",
+			"🛠️",
+			"🗡️",
+			"⚔️",
+			"🔫",
+			"🛡️",
+			"🔧",
+			"🔩",
+			"⚙️",
+			"⚖️",
+			"🔗",
+			"⛓️",
+			"🧰",
+			"🧲",
+			"🧪",
+			"🧫",
+			"🧬",
+			"🔬",
+			"🔭",
+			"📡",
+			"💉",
+			"🩸",
+			"💊",
+			"🩹",
+			"🩺",
+			"🚪",
+			"🛏️",
+			"🛋️",
+			"🪑",
+			"🚽",
+			"🚿",
+			"🛁",
+			"🪒",
+			"🧴",
+			"🧷",
+			"🧹",
+			"🧺",
+			"🧻",
+			"🧼",
+			"🧽",
+			"🧯",
+			"🛒",
+			"⏰",
+			"⏱️",
+			"⏲️",
+			"🕰️",
+			"⌛",
+			"⏳",
+			"🧭"
+		]
+	},
+	{
+		id: "symbols",
+		label: "Symbols",
+		icon: "❤️",
+		emojis: [
+			"❤️",
+			"🧡",
+			"💛",
+			"💚",
+			"💙",
+			"💜",
+			"🖤",
+			"🤍",
+			"🤎",
+			"💔",
+			"❣️",
+			"💕",
+			"💞",
+			"💓",
+			"💗",
+			"💖",
+			"💘",
+			"💝",
+			"💟",
+			"☮️",
+			"✝️",
+			"☪️",
+			"🕉️",
+			"☸️",
+			"✡️",
+			"🔯",
+			"🕎",
+			"☯️",
+			"☦️",
+			"🛐",
+			"⛎",
+			"♈",
+			"♉",
+			"♊",
+			"♋",
+			"♌",
+			"♍",
+			"♎",
+			"♏",
+			"♐",
+			"♑",
+			"♒",
+			"♓",
+			"🆔",
+			"⚛️",
+			"🉑",
+			"☢️",
+			"☣️",
+			"📴",
+			"📳",
+			"🆚",
+			"💮",
+			"🉐",
+			"㊙️",
+			"㊗️",
+			"🈴",
+			"🈵",
+			"🈹",
+			"🈲",
+			"🅰️",
+			"🅱️",
+			"🆎",
+			"🆑",
+			"🅾️",
+			"🆘",
+			"❌",
+			"⭕",
+			"🛑",
+			"⛔",
+			"📛",
+			"🚫",
+			"💯",
+			"💢",
+			"♨️",
+			"🚷",
+			"🚯",
+			"🚳",
+			"🚱",
+			"🔞",
+			"📵",
+			"🚭",
+			"❗",
+			"❕",
+			"❓",
+			"❔",
+			"‼️",
+			"⁉️",
+			"🔅",
+			"🔆",
+			"〽️",
+			"⚠️",
+			"🚸",
+			"🔱",
+			"⚜️",
+			"🔰",
+			"♻️",
+			"✅",
+			"🈯",
+			"💹",
+			"❇️",
+			"✳️",
+			"❎",
+			"🌐",
+			"💠",
+			"Ⓜ️",
+			"🌀",
+			"💤",
+			"🏧",
+			"🚾",
+			"♿",
+			"🅿️",
+			"🛂",
+			"🛃",
+			"🛄",
+			"🛅",
+			"🚹",
+			"🚺",
+			"🚼",
+			"🚻",
+			"🚮",
+			"🎦",
+			"📶",
+			"🈁",
+			"🔣",
+			"ℹ️",
+			"🔤",
+			"🔡",
+			"🔠",
+			"🆖",
+			"🆗",
+			"🆙",
+			"🆒",
+			"🆕",
+			"🆓",
+			"0️⃣",
+			"1️⃣",
+			"2️⃣",
+			"3️⃣",
+			"4️⃣",
+			"5️⃣",
+			"6️⃣",
+			"7️⃣",
+			"8️⃣",
+			"9️⃣",
+			"🔟",
+			"🔢",
+			"#️⃣",
+			"*️⃣",
+			"⏏️",
+			"▶️",
+			"⏸️",
+			"⏯️",
+			"⏹️",
+			"⏺️",
+			"⏭️",
+			"⏮️",
+			"⏩",
+			"⏪",
+			"⏫",
+			"⏬",
+			"◀️",
+			"🔼",
+			"🔽",
+			"➡️",
+			"⬅️",
+			"⬆️",
+			"⬇️",
+			"↗️",
+			"↘️",
+			"↙️",
+			"↖️",
+			"↕️",
+			"↔️",
+			"↪️",
+			"↩️",
+			"⤴️",
+			"⤵️",
+			"🔀",
+			"🔁",
+			"🔂",
+			"🔄",
+			"🔃",
+			"🎵",
+			"🎶",
+			"➕",
+			"➖",
+			"➗",
+			"✖️",
+			"♾️",
+			"💲",
+			"💱",
+			"™️",
+			"©️",
+			"®️",
+			"〰️",
+			"➰",
+			"➿",
+			"🔚",
+			"🔙",
+			"🔛",
+			"🔝",
+			"🔜",
+			"✔️",
+			"☑️",
+			"🔘",
+			"🔴",
+			"🟠",
+			"🟡",
+			"🔵",
+			"🟣",
+			"⚫",
+			"⚪",
+			"🟤",
+			"🔺",
+			"🔻",
+			"🔸",
+			"🔹",
+			"🔶",
+			"🔷",
+			"🔳",
+			"🔲",
+			"▪️",
+			"▫️",
+			"◾",
+			"◽",
+			"◼️",
+			"◻️",
+			"🟥",
+			"🟧",
+			"🟨",
+			"🟦",
+			"🟪",
+			"⬛",
+			"⬜",
+			"🟫",
+			"🔇",
+			"💬",
+			"👁️‍🗨️",
+			"🗨️",
+			"🗯️",
+			"💭",
+			"🕐",
+			"🕑",
+			"🕒",
+			"🕓",
+			"🕔",
+			"🕕"
+		]
+	},
+	{
+		id: "flags",
+		label: "Flags",
+		icon: "🏳️",
+		emojis: [
+			"🏳️",
+			"🏴",
+			"🏁",
+			"🚩",
+			"🏳️‍🌈",
+			"🏴‍☠️",
+			"🇺🇳",
+			"🇮🇳",
+			"🇺🇸",
+			"🇬🇧",
+			"🇨🇦",
+			"🇦🇺",
+			"🇸🇬",
+			"🇲🇾",
+			"🇦🇪",
+			"🇸🇦",
+			"🇶🇦",
+			"🇰🇼",
+			"🇴🇲",
+			"🇧🇭",
+			"🇱🇰",
+			"🇵🇰",
+			"🇧🇩",
+			"🇳🇵",
+			"🇧🇹",
+			"🇲🇻",
+			"🇵🇭",
+			"🇮🇩",
+			"🇹🇭",
+			"🇻🇳",
+			"🇯🇵",
+			"🇰🇷",
+			"🇨🇳",
+			"🇹🇼",
+			"🇭🇰",
+			"🇩🇪",
+			"🇫🇷",
+			"🇮🇹",
+			"🇪🇸",
+			"🇵🇹",
+			"🇳🇱",
+			"🇧🇪",
+			"🇨🇭",
+			"🇦🇹",
+			"🇸🇪",
+			"🇳🇴",
+			"🇩🇰",
+			"🇫🇮",
+			"🇮🇪",
+			"🇵🇱",
+			"🇨🇿",
+			"🇭🇺",
+			"🇬🇷",
+			"🇹🇷",
+			"🇷🇺",
+			"🇺🇦",
+			"🇷🇴",
+			"🇧🇷",
+			"🇲🇽",
+			"🇦🇷",
+			"🇨🇴",
+			"🇨🇱",
+			"🇵🇪",
+			"🇻🇪",
+			"🇪🇨",
+			"🇿🇦",
+			"🇳🇬",
+			"🇰🇪",
+			"🇪🇬",
+			"🇲🇦",
+			"🇬🇭",
+			"🇪🇹",
+			"🇹🇿",
+			"🇺🇬",
+			"🇳🇿",
+			"🇮🇱",
+			"🇯🇴",
+			"🇱🇧",
+			"🇮🇶",
+			"🇮🇷",
+			"🇦🇫",
+			"🇰🇿",
+			"🇺🇿",
+			"🇲🇲",
+			"🇰🇭"
+		]
+	}
+];
+/**
+* Curated keyword tags for instant WhatsApp-style emoji search across all 8 categories.
+*/
+var EMOJI_SEARCH_KEYWORDS = {
+	"😂": "joy laugh tears funny lol haha",
+	"🤣": "rofl laugh rolling floor funny",
+	"😀": "grin smile happy face",
+	"😊": "smile blush happy warm",
+	"😍": "love heart eyes crush",
+	"🥰": "love hearts adore smiling",
+	"😘": "kiss blow love",
+	"😴": "sleep good night zzz tired dream",
+	"😭": "cry sob tears sad",
+	"😢": "sad tear cry",
+	"😡": "angry mad rage",
+	"🤬": "swear curse mad angry",
+	"🥳": "party celebrate birthday",
+	"😎": "cool sunglasses swag",
+	"🥺": "pleading cute puppy eyes",
+	"🤔": "think hmm wonder",
+	"🙏": "pray thanks please namaste vanakkam",
+	"👍": "thumbs up ok yes like good",
+	"👎": "thumbs down no dislike bad",
+	"🖕": "middle finger rude fuck gesture hand",
+	"👏": "clap applause bravo hands",
+	"🙌": "raise hands celebrate hooray",
+	"👋": "wave hello hi bye",
+	"👌": "ok hand perfect",
+	"✌️": "peace victory two fingers",
+	"🤞": "fingers crossed luck",
+	"💪": "muscle strong gym flex",
+	"🤝": "handshake deal agree",
+	"❤️": "red heart love romance",
+	"💙": "blue heart love sky",
+	"💔": "broken heart sad",
+	"💖": "sparkling heart love",
+	"🌧️": "rain cloud shower weather wet",
+	"🌦️": "sun rain shower weather cloud",
+	"⛈️": "thunder storm rain lightning cloud",
+	"🌙": "moon crescent good night sleep evening",
+	"🌟": "glowing star good night shine",
+	"✨": "sparkles stars magic good night shine",
+	"⭐": "star night sky",
+	"🌠": "shooting star night wish",
+	"🌌": "milky way night sky stars",
+	"❄️": "snow snowflake winter cold",
+	"🌨️": "snow cloud snowfall winter",
+	"☀️": "sun sunny morning bright",
+	"🌈": "rainbow weather color",
+	"🔥": "fire hot lit flame",
+	"🎉": "party popper confetti celebrate",
+	"🎊": "confetti ball celebrate",
+	"🎂": "birthday cake celebrate",
+	"🚀": "rocket space launch fast",
+	"⚡": "lightning bolt electric fast",
+	"🥁": "drum drumroll music",
+	"🌹": "rose flower love",
+	"🕊️": "dove peace bird white",
+	"🍕": "pizza food",
+	"🍔": "burger food",
+	"☕": "coffee tea morning drink",
+	"🇮🇳": "india flag bharat indian",
+	"🇺🇸": "usa united states america flag",
+	"🇬🇧": "uk united kingdom britain flag",
+	"🇨🇦": "canada flag",
+	"🇦🇺": "australia flag",
+	"🇸🇬": "singapore flag",
+	"🇲🇾": "malaysia flag",
+	"🇦🇪": "uae dubai emirates flag",
+	"🇸🇦": "saudi arabia flag",
+	"🇱🇰": "sri lanka flag",
+	"🇯🇵": "japan flag",
+	"🇰🇷": "korea south korea flag",
+	"🇩🇪": "germany flag",
+	"🇫🇷": "france flag",
+	"🇧🇷": "brazil flag",
+	"🇺🇳": "united nations world peace flag",
+	"🆘": "sos emergency help alert",
+	"💯": "100 hundred perfect score",
+	"☮️": "peace symbol world"
+};
+var RECENT_EMOJIS_STORAGE_KEY = "pkchat_recent_emojis_v1";
+var DEFAULT_RECENT_EMOJIS = [
+	"😂",
+	"❤️",
+	"🙏",
+	"👍",
+	"🖕",
+	"🌧️",
+	"🌙",
+	"😍",
+	"🔥",
+	"🎉",
+	"👏",
+	"😊",
+	"😴",
+	"✨",
+	"🥳",
+	"🇮🇳"
+];
+function loadRecentEmojis() {
+	if (typeof window === "undefined") return [...DEFAULT_RECENT_EMOJIS];
+	try {
+		const raw = window.localStorage.getItem(RECENT_EMOJIS_STORAGE_KEY);
+		if (!raw) return [...DEFAULT_RECENT_EMOJIS];
+		const parsed = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [...DEFAULT_RECENT_EMOJIS];
+		const cleaned = parsed.filter((item) => typeof item === "string" && item.trim().length > 0);
+		return cleaned.length > 0 ? cleaned.slice(0, 32) : [...DEFAULT_RECENT_EMOJIS];
+	} catch {
+		return [...DEFAULT_RECENT_EMOJIS];
+	}
+}
+function recordRecentEmoji(emoji) {
+	const trimmed = (emoji || "").trim();
+	if (!trimmed) return loadRecentEmojis();
+	const next = [trimmed, ...loadRecentEmojis().filter((e) => e !== trimmed)].slice(0, 32);
+	if (typeof window !== "undefined") try {
+		window.localStorage.setItem(RECENT_EMOJIS_STORAGE_KEY, JSON.stringify(next));
+	} catch {}
+	return next;
+}
+/**
+* Fast client-side search across all 8 WhatsApp emoji categories (matches direct emoji glyph,
+* category label, or curated keyword aliases like "middle", "rain", "night", "india", "laugh").
+*/
+function searchWhatsAppEmojis(query) {
+	const q = (query || "").trim().toLowerCase();
+	if (!q) return [];
+	const seen = /* @__PURE__ */ new Set();
+	const matches = [];
+	for (const cat of WHATSAPP_EMOJI_CATEGORIES) {
+		const catMatches = cat.label.toLowerCase().includes(q) || cat.id.toLowerCase().includes(q);
+		for (const em of cat.emojis) {
+			if (seen.has(em)) continue;
+			const kw = EMOJI_SEARCH_KEYWORDS[em] || "";
+			if (catMatches || em.includes(q) || kw.includes(q)) {
+				seen.add(em);
+				matches.push(em);
+			}
+		}
+	}
+	return matches.slice(0, 96);
+}
 // src/lib/soundmojis.ts
 var SOUNDMOJIS = [
 	{
@@ -103159,6 +104601,175 @@ var SOUNDMOJIS = [
 		effect: "hearts"
 	}
 ];
+var EMOJI_SKIN_TONE_MODIFIERS = [
+	{
+		id: "default",
+		label: "Default",
+		modifier: "",
+		swatch: "#FACC15"
+	},
+	{
+		id: "light",
+		label: "Light",
+		modifier: "🏻",
+		swatch: "#FADAC1"
+	},
+	{
+		id: "medium_light",
+		label: "Medium-Light",
+		modifier: "🏼",
+		swatch: "#E2B996"
+	},
+	{
+		id: "medium",
+		label: "Medium",
+		modifier: "🏽",
+		swatch: "#C68F65"
+	},
+	{
+		id: "medium_dark",
+		label: "Medium-Dark",
+		modifier: "🏾",
+		swatch: "#9A633C"
+	},
+	{
+		id: "dark",
+		label: "Dark",
+		modifier: "🏿",
+		swatch: "#5B3A26"
+	}
+];
+var SKIN_TONE_ELIGIBLE_EMOJIS = /* @__PURE__ */ new Set([
+	"🖕",
+	"👍",
+	"👎",
+	"👏",
+	"🙌",
+	"🙏",
+	"🫶",
+	"👋",
+	"🤚",
+	"🖐️",
+	"🖐",
+	"✋",
+	"🖖",
+	"👌",
+	"🤏",
+	"✌️",
+	"✌",
+	"🤞",
+	"🤟",
+	"🤘",
+	"🤙",
+	"💪",
+	"👆",
+	"👇",
+	"👈",
+	"👉",
+	"☝️",
+	"☝",
+	"👊",
+	"✊",
+	"🤛",
+	"🤜",
+	"👐",
+	"🤲",
+	"✍️",
+	"✍",
+	"💅",
+	"🤳",
+	"🦵",
+	"🦶",
+	"👂",
+	"👃",
+	"👶",
+	"👧",
+	"🧒",
+	"👦",
+	"👩",
+	"🧑",
+	"👨",
+	"👵",
+	"🧓",
+	"👴",
+	"👮",
+	"👷",
+	"💂",
+	"🕵️",
+	"🕵",
+	"👸",
+	"🤴",
+	"👼",
+	"🎅",
+	"🤶",
+	"🦸",
+	"🦹",
+	"🧙",
+	"🧚",
+	"💁",
+	"🙆",
+	"🙅",
+	"🙋",
+	"🤦",
+	"🤷",
+	"🙇",
+	"🚶",
+	"🏃",
+	"💃",
+	"🕺",
+	"🧘"
+]);
+var SKIN_TONE_STORAGE_KEY = "pkchat_emoji_skin_tones_v1";
+/**
+* Strips any Fitzpatrick skin-tone modifier (U+1F3FB..U+1F3FF) from an emoji to identify its base glyph.
+*/
+function stripSkinToneModifier(emoji) {
+	return (emoji || "").replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "");
+}
+/**
+* Returns true strictly for hand/gesture emojis that legitimately support Fitzpatrick skin tones
+* (e.g. 🖕, 👍, 👏, 🙏) and false for faces/symbols/weather (e.g. 😂, ❤️, 🌧️, 🌙).
+*/
+function isSkinToneEligibleEmoji(emoji) {
+	const base = stripSkinToneModifier(emoji).trim();
+	if (!base) return false;
+	return SKIN_TONE_ELIGIBLE_EMOJIS.has(base) || SKIN_TONE_ELIGIBLE_EMOJIS.has(base.replace(/\uFE0F/g, ""));
+}
+/**
+* Applies a Fitzpatrick skin-tone modifier ONLY to eligible emojis without breaking variation selectors.
+* Non-eligible emojis (like 😂) are returned completely unchanged.
+*/
+function applySkinToneToEmoji(emoji, modifier) {
+	const base = stripSkinToneModifier(emoji).trim();
+	if (!isSkinToneEligibleEmoji(base)) return emoji;
+	if (!modifier) return base;
+	return `${base.replace(/\uFE0F$/u, "")}${modifier}`;
+}
+function loadSavedEmojiSkinTones() {
+	if (typeof window === "undefined") return {};
+	try {
+		const raw = window.localStorage.getItem(SKIN_TONE_STORAGE_KEY);
+		if (!raw) return {};
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object") return {};
+		const out = {};
+		for (const [k, v] of Object.entries(parsed)) if (typeof v === "string" && isSkinToneEligibleEmoji(k)) out[stripSkinToneModifier(k)] = v;
+		return out;
+	} catch {
+		return {};
+	}
+}
+function saveEmojiSkinTone(emoji, modifier) {
+	const current = loadSavedEmojiSkinTones();
+	const base = stripSkinToneModifier(emoji).trim();
+	if (!isSkinToneEligibleEmoji(base)) return current;
+	if (!modifier) delete current[base];
+	else current[base] = modifier;
+	if (typeof window !== "undefined") try {
+		window.localStorage.setItem(SKIN_TONE_STORAGE_KEY, JSON.stringify(current));
+	} catch {}
+	return current;
+}
 var THREE_D_LIVE_EMOJIS = [
 	{
 		emoji: "❤️",
@@ -103196,23 +104807,52 @@ var THREE_D_LIVE_EMOJIS = [
 		effect: "sparks"
 	},
 	{
+		emoji: "🌧️",
+		label: "Rain Shower",
+		effect: "rain"
+	},
+	{
+		emoji: "🌦️",
+		label: "Sun Rain",
+		effect: "rain"
+	},
+	{
+		emoji: "⛈️",
+		label: "Thunder Rain",
+		effect: "rain"
+	},
+	{
+		emoji: "🌙",
+		label: "Good Night",
+		effect: "night"
+	},
+	{
+		emoji: "😴",
+		label: "Sweet Dreams",
+		effect: "night"
+	},
+	{
+		emoji: "🌟",
+		label: "Starlight",
+		effect: "night"
+	},
+	{
+		emoji: "✨",
+		label: "Night Sparkle",
+		effect: "night"
+	},
+	{
 		emoji: "❄️",
 		label: "Snowfall",
 		effect: "weather"
 	},
 	{
-		emoji: "🌧️",
-		label: "Rain Shower",
-		effect: "weather"
-	},
-	{
-		emoji: "😍",
-		label: "Heart Eyes",
-		effect: "hearts"
-	},
-	{
 		emoji: "😂",
 		label: "Joy Laugh"
+	},
+	{
+		emoji: "🖕",
+		label: "Middle Finger"
 	},
 	{
 		emoji: "🙏",
@@ -103223,16 +104863,30 @@ var THREE_D_LIVE_EMOJIS = [
 		label: "Bravo Clap"
 	},
 	{
-		emoji: "🌟",
-		label: "Sparkle Star",
-		effect: "sparks"
-	},
-	{
-		emoji: "💎",
-		label: "Sky Diamond"
+		emoji: "👍",
+		label: "Thumbs Up"
 	}
 ];
 var FULL_SCREEN_EFFECT_CONFIG = {
+	rain: {
+		title: "Ambient Rain Shower",
+		particles: ["💧", "🌧️"],
+		animationClass: "animate-pk-confetti-fall",
+		accentGradient: "from-sky-900/24 via-sky-500/12 to-sky-900/20",
+		durationMs: 4200
+	},
+	night: {
+		title: "Good Night Starlight",
+		particles: [
+			"🌙",
+			"✨",
+			"🌟",
+			"⭐"
+		],
+		animationClass: "animate-pk-heart-rise",
+		accentGradient: "from-[#06122c]/52 via-[#0c2654]/30 to-[#0284c7]/14",
+		durationMs: 4400
+	},
 	hearts: {
 		title: "Hearts Burst",
 		particles: [
@@ -103243,7 +104897,8 @@ var FULL_SCREEN_EFFECT_CONFIG = {
 			"🩵"
 		],
 		animationClass: "animate-pk-heart-rise",
-		accentGradient: "from-rose-500/20 via-sky-400/15 to-pink-500/20"
+		accentGradient: "from-rose-500/16 via-sky-400/10 to-pink-500/16",
+		durationMs: 3600
 	},
 	confetti: {
 		title: "Celebration Confetti",
@@ -103256,7 +104911,8 @@ var FULL_SCREEN_EFFECT_CONFIG = {
 			"🎈"
 		],
 		animationClass: "animate-pk-confetti-fall",
-		accentGradient: "from-sky-400/20 via-amber-400/15 to-cyan-400/20"
+		accentGradient: "from-sky-400/16 via-amber-400/12 to-cyan-400/16",
+		durationMs: 3600
 	},
 	sparks: {
 		title: "Fire & Rocket Sparks",
@@ -103268,19 +104924,20 @@ var FULL_SCREEN_EFFECT_CONFIG = {
 			"💫"
 		],
 		animationClass: "animate-pk-heart-rise",
-		accentGradient: "from-amber-500/20 via-orange-500/15 to-sky-400/20"
+		accentGradient: "from-amber-500/16 via-orange-500/12 to-sky-400/14",
+		durationMs: 3600
 	},
 	weather: {
-		title: "Sky Weather Magic",
+		title: "Sky Snowfall",
 		particles: [
 			"❄️",
-			"🌧️",
-			"💧",
+			"🌨️",
 			"✨",
-			"🌨️"
+			"❄️"
 		],
 		animationClass: "animate-pk-confetti-fall",
-		accentGradient: "from-sky-400/25 via-cyan-300/20 to-blue-500/20"
+		accentGradient: "from-sky-400/20 via-cyan-300/14 to-blue-500/16",
+		durationMs: 3800
 	}
 };
 var QUICK_REACTION_EMOJIS = [
@@ -103432,7 +105089,7 @@ function playSoundmojiAudio(idOrEmoji) {
 	} catch {}
 }
 /**
-* Splits a string into grapheme clusters (falling back to codepoint regex when Intl.Segmenter is unavailable).
+* Splits a string into grapheme clusters (falling back to codepoint array when Intl.Segmenter is unavailable).
 */
 function splitEmojiGraphemes(text) {
 	const trimmed = text.trim();
@@ -103445,30 +105102,35 @@ function splitEmojiGraphemes(text) {
 	return Array.from(noSpaces);
 }
 /**
-* Returns true if the message consists exclusively of 1 to 3 emojis (renders as Large Animated 3D Emojis).
+* Returns true if the message consists exclusively of 1 to 3 emojis (including skin-toned gestures like 🖕🏽 or 😂).
+* Used to render clean, box-free standalone emojis directly on the chat canvas just like official WhatsApp.
 */
 function isLarge3DEmojiMessage(text) {
 	const trimmed = (text || "").trim();
-	if (!trimmed || trimmed.length > 28) return false;
+	if (!trimmed || trimmed.length > 36) return false;
 	if (/[A-Za-z0-9]/.test(trimmed)) return false;
 	const graphemes = splitEmojiGraphemes(trimmed);
 	if (graphemes.length < 1 || graphemes.length > 3) return false;
-	const emojiPattern = /\p{Extended_Pictographic}/u;
+	const emojiPattern = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2})/u;
 	return graphemes.every((g) => emojiPattern.test(g));
 }
 /**
-* Detects full-screen emoji effects for special emojis:
-* - ❤️ / 😘 -> hearts
-* - 🎂 / 🎉 / 🥳 -> confetti
-* - 🔥 / 🚀 -> sparks
-* - ❄️ / 🌧️ -> weather
+* Detects synchronized ambient chat effects strictly for matching emojis (returns null for regular emojis like 😂, 🖕, 👍):
+* - 🌧️ / 🌦️ / ⛈️ -> 'rain' (falling raindrops + water trickles)
+* - 🌙 / 😴 / 🌟 / ✨ -> 'night' (moon + starlight ambient sky)
+* - ❤️ / 😘 / 💖 / 😍 -> 'hearts'
+* - 🎂 / 🎉 / 🥳 / 🎊 -> 'confetti'
+* - 🔥 / 🚀 / ⚡ -> 'sparks'
+* - ❄️ / 🌨️ -> 'weather' (snowfall)
 */
 function detectFullScreenEmojiEffect(text) {
 	const t = text || "";
-	if (t.includes("❤️") || t.includes("❤") || t.includes("😘")) return "hearts";
-	if (t.includes("🎂") || t.includes("🎉") || t.includes("🥳")) return "confetti";
-	if (t.includes("🔥") || t.includes("🚀")) return "sparks";
-	if (t.includes("❄️") || t.includes("❄") || t.includes("🌧️") || t.includes("🌧")) return "weather";
+	if (t.includes("🌧️") || t.includes("🌧") || t.includes("🌦️") || t.includes("🌦") || t.includes("⛈️") || t.includes("⛈")) return "rain";
+	if (t.includes("🌙") || t.includes("😴") || t.includes("🌟") || t.includes("✨") || t.includes("🌌") || t.includes("🌠")) return "night";
+	if (t.includes("❤️") || t.includes("❤") || t.includes("😘") || t.includes("💖") || t.includes("😍")) return "hearts";
+	if (t.includes("🎂") || t.includes("🎉") || t.includes("🥳") || t.includes("🎊")) return "confetti";
+	if (t.includes("🔥") || t.includes("🚀") || t.includes("⚡")) return "sparks";
+	if (t.includes("❄️") || t.includes("❄") || t.includes("🌨️") || t.includes("🌨")) return "weather";
 	return null;
 }
 /**
@@ -103697,60 +105359,6 @@ var TANGLISH_GREETING_CARDS = [
 		meaning: "Warm Wedding wishes for a lifetime of joy!",
 		gradient: "from-blue-600 to-indigo-700"
 	}
-];
-var WHATSAPP_STANDARD_EMOJIS = [
-	"😀",
-	"😁",
-	"😂",
-	"🤣",
-	"😊",
-	"😇",
-	"🙂",
-	"😉",
-	"😌",
-	"😍",
-	"🥰",
-	"😘",
-	"😋",
-	"😜",
-	"🤩",
-	"🥳",
-	"😎",
-	"🤔",
-	"🤗",
-	"🫂",
-	"😮",
-	"😢",
-	"😭",
-	"😤",
-	"🙏",
-	"👍",
-	"👎",
-	"👏",
-	"🙌",
-	"🤝",
-	"❤️",
-	"🧡",
-	"💛",
-	"💚",
-	"💙",
-	"💜",
-	"🤍",
-	"💖",
-	"🌹",
-	"💐",
-	"🌸",
-	"🎂",
-	"💍",
-	"💒",
-	"🎁",
-	"🎈",
-	"🎉",
-	"🎊",
-	"🔥",
-	"✨",
-	"⭐",
-	"🕊️"
 ];
 var THREE_D_EMOJI_CARDS = [
 	{
@@ -104099,16 +105707,86 @@ function PkReadReceiptTick({ isSeen }) {
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CheckCheck, { className: "w-[15px] h-[15px] stroke-[2.1]" })
 	});
 }
+function ChatListAvatarWithStatusRing({ src, name, blocked = false, isOnline = false, statusInfo, size = "md", onOpenStatus }) {
+	const hasActiveStatus = Boolean(!blocked && statusInfo && statusInfo.totalCount > 0);
+	const count = hasActiveStatus ? Math.min(statusInfo.totalCount, 12) : 0;
+	const unseenCount = hasActiveStatus ? Math.min(statusInfo.unseenCount, count) : 0;
+	const boxSize = size === "sm" ? 40 : 52;
+	const center = boxSize / 2;
+	const radius = size === "sm" ? 18.75 : 24.5;
+	const strokeWidth = size === "sm" ? 2.1 : 2.5;
+	const circumference = 2 * Math.PI * radius;
+	const gap = count > 1 ? size === "sm" ? 3.5 : 4.5 : 0;
+	const segLen = count > 0 ? Math.max(5, (circumference - gap * count) / count) : circumference;
+	const avatarEl = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+		src,
+		name,
+		blocked,
+		size,
+		className: size === "sm" ? hasActiveStatus ? "!w-[32px] !h-[32px] ring-[1.5px] ring-white dark:ring-[#111B21]" : "!w-[36px] !h-[36px]" : hasActiveStatus ? "!w-[42px] !h-[42px] ring-[2px] ring-white dark:ring-[#111B21]" : "!w-[48px] !h-[48px]"
+	});
+	const onlineDot = isOnline ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+		"aria-label": "Online",
+		className: `pointer-events-none absolute ${size === "sm" ? "bottom-0 right-0 w-2.5 h-2.5" : "bottom-0.5 right-0.5 w-3 h-3"} rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]`
+	}) : null;
+	if (!hasActiveStatus) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `relative flex items-center justify-center shrink-0 ${size === "sm" ? "w-[40px] h-[40px]" : "w-[52px] h-[52px]"}`,
+		children: [avatarEl, onlineDot]
+	});
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+		type: "button",
+		"data-status-ring": statusInfo?.hasUnseen ? "unseen" : "viewed",
+		onClick: (ev) => {
+			ev.stopPropagation();
+			onOpenStatus?.();
+		},
+		onKeyDown: (ev) => {
+			if (ev.key === "Enter" || ev.key === " ") ev.stopPropagation();
+		},
+		"aria-label": `View ${name}'s active status`,
+		title: `View ${name}'s active status`,
+		className: `relative rounded-full flex items-center justify-center shrink-0 transition-transform hover:scale-[1.04] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] ${size === "sm" ? "w-[40px] h-[40px]" : "w-[52px] h-[52px]"}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
+				className: `pointer-events-none absolute inset-0 -rotate-90 ${statusInfo?.hasUnseen ? "drop-shadow-[0_0_4px_rgba(14,165,233,0.45)]" : ""}`,
+				width: boxSize,
+				height: boxSize,
+				viewBox: `0 0 ${boxSize} ${boxSize}`,
+				"aria-hidden": "true",
+				children: Array.from({ length: count }).map((_, idx) => {
+					const isUnseen = idx >= count - unseenCount;
+					const offset = -(idx * (segLen + gap));
+					return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+						cx: center,
+						cy: center,
+						r: radius,
+						fill: "none",
+						stroke: isUnseen ? "#0EA5E9" : "#7DD3FC",
+						strokeOpacity: isUnseen ? 1 : .78,
+						strokeWidth,
+						strokeLinecap: "round",
+						strokeDasharray: `${segLen} ${circumference}`,
+						strokeDashoffset: offset
+					}, idx);
+				})
+			}),
+			avatarEl,
+			onlineDot
+		]
+	});
+}
 function ChatWorkspace() {
-	const { activeScreen, setActiveScreen, userAccount, userProfile, profileMedia, profileMediaCache, linkPhoneForDiscovery, blockUserByUid, unblockUserByUid, directoryProfiles, contacts, directChats, groupChats, messages, translations, activeChatId, activeChatType, setActiveChat, addContact, toggleBlockContact, reportContact, incomingContactRequests, outgoingContactRequests, lookupUserByPhone, sendContactRequest, respondToContactRequest, selectedCountry, startDirectChat, createGroupChat, sendMessage, deleteMessage, deleteMessageForMe, deletedForMeIds, markMessageRead, setTypingStatus, offlineOutboxCount, flushOfflineOutbox, userSettings, updateUserSettings, wallpapers, languagePref, disasterAlerts, consentedLocation, sosAlerts, emergencyContacts, subscription, notifications, markNotificationRead, scheduledPosts, schedulePKPost, cancelScheduledPost, statuses, weatherSnapshot, sharePhotoToManyContacts, intentionalDataOff, appLanguage } = usePkChat();
+	const { activeScreen, setActiveScreen, userAccount, userProfile, profileMedia, profileMediaCache, linkPhoneForDiscovery, blockUserByUid, unblockUserByUid, directoryProfiles, contacts, directChats, groupChats, messages, translations, activeChatId, setActiveChat, addContact, toggleBlockContact, reportContact, incomingContactRequests, outgoingContactRequests, lookupUserByPhone, sendContactRequest, respondToContactRequest, selectedCountry, startDirectChat, createGroupChat, sendMessage, deleteMessage, deleteMessageForMe, deletedForMeIds, markMessageRead, setTypingStatus, offlineOutboxCount, flushOfflineOutbox, userSettings, wallpapers, languagePref, disasterAlerts, consentedLocation, sosAlerts, emergencyContacts, subscription, notifications, markNotificationRead, scheduledPosts, schedulePKPost, cancelScheduledPost, statuses, sharePhotoToManyContacts, intentionalDataOff, appLanguage } = usePkChat();
 	const [lightBrandTheme, setLightBrandThemeState] = (0, import_react.useState)(() => getLightBrandTheme());
-	const [wallpaperFit, setWallpaperFitState] = (0, import_react.useState)(() => getWallpaperFitMode());
+	const [, setWallpaperFitState] = (0, import_react.useState)(() => getWallpaperFitMode());
 	const [showChatHeaderMenu, setShowChatHeaderMenu] = (0, import_react.useState)(false);
 	const chatHeaderMenuRef = (0, import_react.useRef)(null);
 	const [rtdbPartnerTyping, setRtdbPartnerTyping] = (0, import_react.useState)(false);
 	const [rtdbPartnerPresence, setRtdbPartnerPresence] = (0, import_react.useState)(null);
 	const [micDragOffsetX, setMicDragOffsetX] = (0, import_react.useState)(0);
+	const [micDragOffsetY, setMicDragOffsetY] = (0, import_react.useState)(0);
 	const micPointerStartXRef = (0, import_react.useRef)(null);
+	const micPointerStartYRef = (0, import_react.useRef)(null);
 	const micPointerDownAtRef = (0, import_react.useRef)(0);
 	const micHoldActiveRef = (0, import_react.useRef)(false);
 	const [showScheduleModal, setShowScheduleModal] = (0, import_react.useState)(false);
@@ -104130,15 +105808,71 @@ function ChatWorkspace() {
 	const broadcastPresets = (0, import_react.useMemo)(() => getUniversalBroadcastPresets(), []);
 	const statusGroups = (0, import_react.useMemo)(() => groupStatusesByAuthor(statuses || [], userProfile?.uid || ""), [statuses, userProfile?.uid]);
 	const totalMyStatusViews = (0, import_react.useMemo)(() => statusGroups.myStatuses.reduce((sum, st) => sum + (st.viewedByUids?.filter((id) => id !== userProfile?.uid).length || 0), 0), [statusGroups.myStatuses, userProfile?.uid]);
+	const activeStatusByUid = (0, import_react.useMemo)(() => {
+		const map = /* @__PURE__ */ new Map();
+		const myUid = userProfile?.uid || "";
+		if (myUid && statusGroups.myStatuses.length > 0) map.set(myUid, {
+			authorUid: myUid,
+			totalCount: statusGroups.myStatuses.length,
+			unseenCount: statusGroups.myStatuses.length,
+			hasUnseen: true
+		});
+		for (const grp of statusGroups.recentGroups) map.set(grp.userId, {
+			authorUid: grp.userId,
+			totalCount: grp.statuses.length,
+			unseenCount: grp.unseenCount,
+			hasUnseen: grp.hasUnseen
+		});
+		for (const grp of statusGroups.viewedGroups) if (!map.has(grp.userId)) map.set(grp.userId, {
+			authorUid: grp.userId,
+			totalCount: grp.statuses.length,
+			unseenCount: 0,
+			hasUnseen: false
+		});
+		return map;
+	}, [statusGroups, userProfile?.uid]);
+	const openAuthorStatusViewer = (0, import_react.useCallback)((authorUid, returnScreen = "chat_list") => {
+		if (!authorUid) return;
+		try {
+			window.sessionStorage.setItem("pkchat_pending_status_author_uid", authorUid);
+			window.sessionStorage.setItem("pkchat_status_return_screen", returnScreen);
+		} catch {}
+		window.dispatchEvent(new CustomEvent("pkchat-open-status-author", { detail: {
+			authorUid,
+			returnScreen
+		} }));
+		setActiveScreen("status_updates");
+	}, [setActiveScreen]);
 	const [chatFilter, setChatFilter] = (0, import_react.useState)("all");
 	const [chatSearchQuery, setChatSearchQuery] = (0, import_react.useState)("");
 	const [searchQuery, setSearchQuery] = (0, import_react.useState)("");
 	const [messageInput, setMessageInput] = (0, import_react.useState)("");
-	const { t } = useAppI18n();
+	useAppI18n();
 	const [showOriginalMap, setShowOriginalMap] = (0, import_react.useState)({});
 	const [globalShowOriginal, setGlobalShowOriginal] = (0, import_react.useState)(languagePref?.defaultViewMode === "original");
 	const [showStickers, setShowStickers] = (0, import_react.useState)(false);
-	const [emojiPickerTab, setEmojiPickerTab] = (0, import_react.useState)("3d");
+	const [emojiPickerTab, setEmojiPickerTab] = (0, import_react.useState)("emojis");
+	const [activeEmojiCategory, setActiveEmojiCategory] = (0, import_react.useState)("smileys");
+	const [emojiSearchQuery, setEmojiSearchQuery] = (0, import_react.useState)("");
+	const [recentEmojis, setRecentEmojis] = (0, import_react.useState)(() => loadRecentEmojis());
+	const [savedEmojiSkinTones, setSavedEmojiSkinTones] = (0, import_react.useState)(() => loadSavedEmojiSkinTones());
+	const [skinTonePickerTarget, setSkinTonePickerTarget] = (0, import_react.useState)(null);
+	const emojiHoldTimerRef = (0, import_react.useRef)(null);
+	const emojiHoldTriggeredRef = (0, import_react.useRef)(false);
+	const handleBackspaceMessageInput = (0, import_react.useCallback)(() => {
+		setMessageInput((prev) => {
+			if (!prev) return "";
+			if (typeof Intl !== "undefined" && "Segmenter" in Intl) try {
+				const seg = new Intl.Segmenter(void 0, { granularity: "grapheme" });
+				const parts = Array.from(seg.segment(prev), (s) => s.segment);
+				parts.pop();
+				return parts.join("");
+			} catch {}
+			const chars = Array.from(prev);
+			chars.pop();
+			return chars.join("");
+		});
+	}, []);
 	const [sharedChatTheme, setSharedChatTheme] = (0, import_react.useState)(null);
 	const [localChatThemes, setLocalChatThemes] = (0, import_react.useState)(() => loadLocalChatThemes());
 	const [messageMetaMap, setMessageMetaMap] = (0, import_react.useState)({});
@@ -104188,6 +105922,7 @@ function ChatWorkspace() {
 	const [homePhoneStatus, setHomePhoneStatus] = (0, import_react.useState)(null);
 	const [recording, setRecording] = (0, import_react.useState)(false);
 	const [recordLocked, setRecordLocked] = (0, import_react.useState)(false);
+	const [recordingPaused, setRecordingPaused] = (0, import_react.useState)(false);
 	const [recordElapsedSec, setRecordElapsedSec] = (0, import_react.useState)(0);
 	const [pendingVoiceNote, setPendingVoiceNote] = (0, import_react.useState)(null);
 	const recordElapsedRef = (0, import_react.useRef)(0);
@@ -104206,15 +105941,17 @@ function ChatWorkspace() {
 	(0, import_react.useEffect)(() => {
 		if (!recording) {
 			setRecordElapsedSec(0);
+			setRecordingPaused(false);
 			recordElapsedRef.current = 0;
 			return;
 		}
+		if (recordingPaused) return;
 		const id = window.setInterval(() => {
 			recordElapsedRef.current += 1;
 			setRecordElapsedSec(recordElapsedRef.current);
 		}, 1e3);
 		return () => window.clearInterval(id);
-	}, [recording]);
+	}, [recording, recordingPaused]);
 	(0, import_react.useEffect)(() => {
 		if (voicePreviewAudioRef.current) voicePreviewAudioRef.current.playbackRate = voicePlaybackSpeed;
 	}, [voicePlaybackSpeed, pendingVoiceNote]);
@@ -104360,10 +106097,6 @@ function ChatWorkspace() {
 		officialReadVersion,
 		userProfile?.uid
 	]);
-	(0, import_react.useMemo)(() => {
-		const topGreeting = officialGreetings.find((g) => g.activeToday) || officialGreetings[0];
-		return topGreeting ? `${topGreeting.emoji} ${topGreeting.title} — ${topGreeting.body}` : "🎉 அனைத்து PK Chat பயனர்களுக்கும் அன்பான இனிய வாழ்த்துகள்! Connected cleanly worldwide.";
-	}, [officialGreetings]);
 	const openOfficialInboxAndMarkRead = (0, import_react.useCallback)(() => {
 		setOfficialInboxOpen(true);
 		const idsToMark = [
@@ -104553,9 +106286,6 @@ function ChatWorkspace() {
 		userSettings?.wallpaperId,
 		wallpapers
 	]);
-	(0, import_react.useMemo)(() => {
-		return BUBBLE_COLOR_OPTIONS.find((b) => b.id === userSettings?.bubbleColor)?.bgClass || BUBBLE_COLOR_OPTIONS[0].bgClass;
-	}, [userSettings?.bubbleColor]);
 	const resolveDirectChatPartner = (chat) => {
 		if (!chat) return {
 			uid: "",
@@ -104635,10 +106365,11 @@ function ChatWorkspace() {
 			emoji
 		});
 		if (effectOverlayTimerRef.current !== null) window.clearTimeout(effectOverlayTimerRef.current);
+		const durationMs = FULL_SCREEN_EFFECT_CONFIG[type]?.durationMs ?? 3800;
 		effectOverlayTimerRef.current = window.setTimeout(() => {
 			setActiveEffectOverlay(null);
 			effectOverlayTimerRef.current = null;
-		}, 3200);
+		}, durationMs);
 	}, []);
 	(0, import_react.useEffect)(() => {
 		if (!currentChatId) {
@@ -104756,6 +106487,10 @@ function ChatWorkspace() {
 		setMessageInput("");
 		setPendingAttachment(null);
 		setShowAttachMenu(false);
+		setShowStickers(false);
+		setSkinTonePickerTarget(null);
+		setEmojiSearchQuery("");
+		if (rawText && isLarge3DEmojiMessage(rawText)) setRecentEmojis(recordRecentEmoji(rawText.trim()));
 		if (activeScreen === "individual_chat") setTypingStatus(currentChatId, false);
 		if (rawText) {
 			triggerAnimationEffect(rawText);
@@ -104800,6 +106535,10 @@ function ChatWorkspace() {
 		setChatActionError(null);
 		const participantIds = activeScreen === "group_chat" ? activeGroupChat?.memberIds || [userProfile?.uid || ""] : activeDirectChat?.participantIds || [userProfile?.uid || ""];
 		setShowStickers(false);
+		setSkinTonePickerTarget(null);
+		setEmojiSearchQuery("");
+		setMessageInput((prev) => prev.trim() === sticker.trim() ? "" : prev);
+		if (isLarge3DEmojiMessage(sticker)) setRecentEmojis(recordRecentEmoji(sticker.trim()));
 		const detectedEffect = detectFullScreenEmojiEffect(sticker);
 		if (soundmojiId) playSoundmojiAudio(soundmojiId);
 		if (detectedEffect && userProfile?.uid) {
@@ -104810,12 +106549,7 @@ function ChatWorkspace() {
 				soundmojiId,
 				senderUid: userProfile.uid
 			});
-		} else if (soundmojiId && userProfile?.uid) triggerChatEffectInRtdb(currentChatId, {
-			effectType: "sparks",
-			emoji: sticker,
-			soundmojiId,
-			senderUid: userProfile.uid
-		});
+		}
 		try {
 			await sendMessage({
 				chatId: currentChatId,
@@ -105288,8 +107022,12 @@ function ChatWorkspace() {
 		recordCancelledRef.current = true;
 		recordAutoSendRef.current = false;
 		micHoldActiveRef.current = false;
+		micPointerStartXRef.current = null;
+		micPointerStartYRef.current = null;
 		setMicDragOffsetX(0);
+		setMicDragOffsetY(0);
 		setRecordLocked(false);
+		setRecordingPaused(false);
 		setRecording(false);
 		mediaRecorderRef.current.stop();
 	};
@@ -105298,10 +107036,29 @@ function ChatWorkspace() {
 		recordCancelledRef.current = false;
 		recordAutoSendRef.current = true;
 		micHoldActiveRef.current = false;
+		micPointerStartXRef.current = null;
+		micPointerStartYRef.current = null;
 		setMicDragOffsetX(0);
+		setMicDragOffsetY(0);
 		setRecordLocked(false);
+		setRecordingPaused(false);
 		setRecording(false);
 		mediaRecorderRef.current.stop();
+	};
+	const handleTogglePauseRecording = () => {
+		const rec = mediaRecorderRef.current;
+		if (!recording || !rec) return;
+		try {
+			if (rec.state === "recording" && typeof rec.pause === "function") {
+				rec.pause();
+				setRecordingPaused(true);
+			} else if (rec.state === "paused" && typeof rec.resume === "function") {
+				rec.resume();
+				setRecordingPaused(false);
+			} else setRecordingPaused((prev) => !prev);
+		} catch {
+			setRecordingPaused((prev) => !prev);
+		}
 	};
 	const startVoiceRecordingSession = async () => {
 		if (!currentChatId || recording) return;
@@ -105377,23 +107134,41 @@ function ChatWorkspace() {
 		if (voiceBusy || !currentChatId) return;
 		e.currentTarget.setPointerCapture?.(e.pointerId);
 		micPointerStartXRef.current = e.clientX;
+		micPointerStartYRef.current = e.clientY;
 		micPointerDownAtRef.current = Date.now();
 		micHoldActiveRef.current = true;
 		setMicDragOffsetX(0);
+		setMicDragOffsetY(0);
+		setRecordingPaused(false);
 		if (!recording) startVoiceRecordingSession();
 	};
 	const handleMicPointerMove = (e) => {
 		if (!micHoldActiveRef.current || micPointerStartXRef.current === null || !recording) return;
 		const dx = Math.min(0, e.clientX - micPointerStartXRef.current);
+		const dy = micPointerStartYRef.current !== null ? Math.min(0, e.clientY - micPointerStartYRef.current) : 0;
 		setMicDragOffsetX(dx);
-		if (dx <= -80) handleCancelActiveRecording();
+		setMicDragOffsetY(dy);
+		if (dx <= -80) {
+			handleCancelActiveRecording();
+			return;
+		}
+		if (dy <= -55 && !recordLocked) {
+			micHoldActiveRef.current = false;
+			micPointerStartXRef.current = null;
+			micPointerStartYRef.current = null;
+			setMicDragOffsetX(0);
+			setMicDragOffsetY(0);
+			setRecordLocked(true);
+		}
 	};
 	const handleMicPointerUp = () => {
 		if (!micHoldActiveRef.current) return;
 		const heldMs = Date.now() - micPointerDownAtRef.current;
 		micHoldActiveRef.current = false;
 		micPointerStartXRef.current = null;
+		micPointerStartYRef.current = null;
 		setMicDragOffsetX(0);
+		setMicDragOffsetY(0);
 		if (heldMs >= 320 && recording && !recordLocked) handleSendActiveRecordingNow();
 		else setRecordLocked(true);
 	};
@@ -106588,10 +108363,13 @@ function ChatWorkspace() {
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
-							onClick: () => setActiveScreen("status_updates"),
+							onClick: () => {
+								if (userProfile?.uid && statusGroups.myStatuses.length > 0) openAuthorStatusViewer(userProfile.uid, "chat_list");
+								else setActiveScreen("status_updates");
+							},
 							className: "flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "relative p-[2px] rounded-full bg-gradient-to-tr from-[#00c6ff] to-[#0284c7] group-hover:scale-105 transition-transform",
+								className: `relative p-[2px] rounded-full group-hover:scale-105 transition-transform ${statusGroups.myStatuses.length > 0 ? "bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]" : "bg-sky-200/70 dark:bg-slate-700"}`,
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "rounded-full border-2 border-white dark:border-[#0b132b]",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
@@ -106610,10 +108388,10 @@ function ChatWorkspace() {
 						}),
 						[...statusGroups.recentGroups, ...statusGroups.viewedGroups].map((grp) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
-							onClick: () => setActiveScreen("status_updates"),
+							onClick: () => openAuthorStatusViewer(grp.userId, "chat_list"),
 							className: "flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: `p-[2px] rounded-full transition-transform group-hover:scale-105 ${grp.hasUnseen ? "bg-gradient-to-tr from-[#00c6ff] to-[#0284c7]" : "bg-slate-300 dark:bg-slate-700"}`,
+								className: `p-[2px] rounded-full transition-transform group-hover:scale-105 ${grp.hasUnseen ? "bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]" : "bg-[#7DD3FC]/80 dark:bg-sky-800/70"}`,
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									className: "rounded-full border-2 border-white dark:border-[#0b132b]",
 									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
@@ -106627,35 +108405,6 @@ function ChatWorkspace() {
 								children: grp.authorName.split(" ")[0]
 							})]
 						}, grp.userId)),
-						statusGroups.recentGroups.length === 0 && statusGroups.viewedGroups.length === 0 && directChats.slice(0, 4).map((chat) => {
-							const partner = resolveDirectChatPartner(chat);
-							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => {
-									setActiveChat(chat.chatId, "direct");
-									setActiveScreen("individual_chat");
-								},
-								className: "flex flex-col items-center gap-1.5 min-w-[70px] shrink-0 group text-center",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "relative p-[3px] rounded-full bg-gradient-to-tr from-[#00c6ff]/60 to-[#0072ff]/60 group-hover:scale-105 transition-transform",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "rounded-full border-2 border-white dark:border-[#0b132b]",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
-											src: partner.avatar,
-											name: partner.name,
-											blocked: partner.blocked,
-											size: "md"
-										})
-									}), partner.isOnline && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										"aria-hidden": "true",
-										className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38bdf8] border-2 border-white dark:border-[#0b132b]"
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[70px]",
-									children: partner.name.split(" ")[0]
-								})]
-							}, `story-chat-${chat.chatId}`);
-						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: () => setActiveScreen("status_updates"),
@@ -106984,26 +108733,32 @@ function ChatWorkspace() {
 							const isSensitiveLastMessage = Boolean(chat.lastMessage?.includes(CONSENT_BLUR_PREFIX)) || Boolean(latestChatMessage?.originalText?.includes(CONSENT_BLUR_PREFIX));
 							const isSafeScannedMedia = !isSensitiveLastMessage && Boolean(latestChatMessage) && (latestChatMessage.messageType === "image" || latestChatMessage.messageType === "video" || latestChatMessage.messageType === "document" || latestChatMessage.messageType === "voice");
 							const previewSeen = Boolean(latestOutgoing?.readBy?.some((id) => id !== latestOutgoing.senderId));
-							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								onClick: () => {
-									setActiveChat(chat.chatId, "direct");
-									setActiveScreen("individual_chat");
+							const partnerStatus = partner.uid ? activeStatusByUid.get(partner.uid) || null : null;
+							const openChatRow = () => {
+								setActiveChat(chat.chatId, "direct");
+								setActiveScreen("individual_chat");
+							};
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								role: "button",
+								tabIndex: 0,
+								onClick: openChatRow,
+								onKeyDown: (ev) => {
+									if (ev.key === "Enter" || ev.key === " ") {
+										ev.preventDefault();
+										openChatRow();
+									}
 								},
-								className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors",
+								className: "w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-3.5 min-w-0 flex-1",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "relative shrink-0",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
-											src: partner.avatar,
-											name: partner.name,
-											blocked: partner.blocked,
-											size: "md",
-											className: "!w-[48px] !h-[48px]"
-										}), partner.isOnline && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											"aria-label": "Online",
-											className: "absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]"
-										})]
+									className: "flex items-center gap-3 min-w-0 flex-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatListAvatarWithStatusRing, {
+										src: partner.avatar,
+										name: partner.name,
+										blocked: partner.blocked,
+										isOnline: partner.isOnline,
+										statusInfo: partnerStatus,
+										size: "md",
+										onOpenStatus: partnerStatus ? () => openAuthorStatusViewer(partnerStatus.authorUid, "chat_list") : void 0
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "min-w-0 flex-1",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
@@ -107364,7 +109119,7 @@ function ChatWorkspace() {
 		})]
 	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-		className: "flex h-[calc(100dvh-7.5rem)] lg:h-[calc(100dvh-3.5rem)] overflow-hidden",
+		className: "flex h-[100dvh] lg:h-[calc(100dvh-3.5rem)] overflow-hidden",
 		children: [
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", {
 				className: "hidden lg:flex flex-col w-72 xl:w-80 shrink-0 border-r border-slate-200 dark:border-[#222E35] bg-white dark:bg-[#111B21]",
@@ -107399,18 +109154,30 @@ function ChatWorkspace() {
 						children: [directChats.filter((c) => (c.title || "Direct Conversation").toLowerCase().includes(searchQuery.toLowerCase())).map((chat) => {
 							const p = resolveDirectChatPartner(chat);
 							const selected = !isGroup && chat.chatId === currentChatId;
-							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => {
-									setActiveChat(chat.chatId, "direct");
-									setActiveScreen("individual_chat");
+							const pStatus = p.uid ? activeStatusByUid.get(p.uid) || null : null;
+							const openSidebarChat = () => {
+								setActiveChat(chat.chatId, "direct");
+								setActiveScreen("individual_chat");
+							};
+							return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								role: "button",
+								tabIndex: 0,
+								onClick: openSidebarChat,
+								onKeyDown: (ev) => {
+									if (ev.key === "Enter" || ev.key === " ") {
+										ev.preventDefault();
+										openSidebarChat();
+									}
 								},
-								className: `w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors ${selected ? "bg-sky-50/90 dark:bg-[#2A3942]" : "hover:bg-sky-50/40 dark:hover:bg-[#202C33]"}`,
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+								className: `w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${selected ? "bg-sky-50/90 dark:bg-[#2A3942]" : "hover:bg-sky-50/40 dark:hover:bg-[#202C33]"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatListAvatarWithStatusRing, {
 									src: p.avatar,
 									name: p.name,
 									blocked: p.blocked,
-									size: "sm"
+									isOnline: p.isOnline,
+									statusInfo: pStatus,
+									size: "sm",
+									onOpenStatus: pStatus ? () => openAuthorStatusViewer(pStatus.authorUid, "individual_chat") : void 0
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "min-w-0 flex-1",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
@@ -107460,274 +109227,277 @@ function ChatWorkspace() {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "flex-1 min-w-0 flex flex-col",
 				children: [
-					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "h-[56px] min-h-[56px] px-2 lg:px-4 pk-sky-glass-header text-white flex items-center justify-between gap-2 shadow-sm shrink-0",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-2.5 min-w-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: () => setActiveScreen("chat_list"),
-								className: "lg:hidden w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 shrink-0",
-								"aria-label": "Back to Chat List",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-								type: "button",
-								onClick: () => setShowContactInfoModal(true),
-								className: "flex items-center gap-2.5 min-w-0 text-left rounded-xl py-0.5 pr-1 hover:bg-white/10 transition-colors",
-								"aria-label": "View contact info",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
-									src: activePartner?.avatar,
-									name: currentTitle,
-									isGroup,
-									blocked: activePartner?.blocked,
-									size: "sm",
-									className: "!w-[40px] !h-[40px] border-white/40"
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "min-w-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center gap-1.5",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-												className: "text-[16px] font-semibold text-white truncate leading-tight",
-												children: currentTitle
-											}),
-											!isGroup && activeDirectChat?.e2eeEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												title: "End-to-End Encrypted",
-												className: "inline-flex shrink-0",
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-white/85" })
-											}),
-											currentChatId && mutedChatIds.includes(currentChatId) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-white/85 shrink-0" })
-										]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-										className: "text-[12px] truncate flex items-center gap-1.5 leading-tight mt-0.5",
-										children: (() => {
-											if (rtdbPartnerTyping || Boolean(!isGroup && activeDirectChat?.typingUserId && activeDirectChat.typingUserId !== userProfile?.uid)) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "font-semibold text-[#E0F2FE] animate-pulse",
-												children: "typing..."
-											});
-											if (isGroup) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/85 truncate",
-												children: `${activeGroupChat?.memberIds.length || 1} participants · Auto-translate`
-											});
-											if (intentionalDataOff) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/75",
-												children: "offline"
-											});
-											if (rtdbPartnerPresence !== null ? rtdbPartnerPresence.online : Boolean(activePartner?.isOnline)) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/95",
-												children: "online"
-											});
-											if (rtdbPartnerPresence?.lastSeenMs) {
-												const timeStr = new Date(rtdbPartnerPresence.lastSeenMs).toLocaleTimeString([], {
-													hour: "2-digit",
-													minute: "2-digit"
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "pt-[env(safe-area-inset-top,0px)] lg:pt-0 pk-sky-glass-header text-white shadow-sm shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "h-[56px] min-h-[56px] px-2 lg:px-4 flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-2.5 min-w-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => setActiveScreen("chat_list"),
+									className: "lg:hidden w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 shrink-0",
+									"aria-label": "Back to Chat List",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => setShowContactInfoModal(true),
+									className: "flex items-center gap-2.5 min-w-0 text-left rounded-xl py-0.5 pr-1 hover:bg-white/10 transition-colors",
+									"aria-label": "View contact info",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+										src: activePartner?.avatar,
+										name: currentTitle,
+										isGroup,
+										blocked: activePartner?.blocked,
+										size: "sm",
+										className: "!w-[40px] !h-[40px] border-white/40"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center gap-1.5",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+													className: "text-[16px] font-semibold text-white truncate leading-tight",
+													children: currentTitle
+												}),
+												!isGroup && activeDirectChat?.e2eeEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													title: "End-to-End Encrypted",
+													className: "inline-flex shrink-0",
+													children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-white/85" })
+												}),
+												currentChatId && mutedChatIds.includes(currentChatId) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-white/85 shrink-0" })
+											]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+											className: "text-[12px] truncate flex items-center gap-1.5 leading-tight mt-0.5",
+											children: (() => {
+												if (rtdbPartnerTyping || Boolean(!isGroup && activeDirectChat?.typingUserId && activeDirectChat.typingUserId !== userProfile?.uid)) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "font-semibold text-[#E0F2FE] animate-pulse",
+													children: "typing..."
 												});
-												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "text-white/80",
-													children: ["last seen today at ", timeStr]
+												if (isGroup) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-white/85 truncate",
+													children: `${activeGroupChat?.memberIds.length || 1} participants · Auto-translate`
 												});
-											}
-											return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: "text-white/85 truncate",
-												children: (activePartner?.presenceLabel || "online").toLowerCase()
-											});
-										})()
+												if (intentionalDataOff) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-white/75",
+													children: "offline"
+												});
+												if (rtdbPartnerPresence !== null ? rtdbPartnerPresence.online : Boolean(activePartner?.isOnline)) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-white/95",
+													children: "online"
+												});
+												if (rtdbPartnerPresence?.lastSeenMs) {
+													const timeStr = new Date(rtdbPartnerPresence.lastSeenMs).toLocaleTimeString([], {
+														hour: "2-digit",
+														minute: "2-digit"
+													});
+													return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "text-white/80",
+														children: ["last seen today at ", timeStr]
+													});
+												}
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-white/85 truncate",
+													children: (activePartner?.presenceLabel || "online").toLowerCase()
+												});
+											})()
+										})]
 									})]
 								})]
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-0.5 shrink-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => {
-										const peerUid = !isGroup ? activeDirectChat?.participantIds.find((id) => id !== userProfile?.uid) : void 0;
-										launchOutgoingCall({
-											targetUid: peerUid,
-											participantIds: isGroup ? activeGroupChat?.memberIds || [] : activeDirectChat?.participantIds || [],
-											callType: "video",
-											targetName: currentTitle.includes("@") ? "PK Chat Contact" : currentTitle,
-											targetPhone: isGroup ? void 0 : activePartner?.phone || void 0
-										});
-									},
-									className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors",
-									"aria-label": "Start Video Call",
-									title: "Video Call",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-[22px] h-[22px]" })
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => {
-										const peerUid = !isGroup ? activeDirectChat?.participantIds.find((id) => id !== userProfile?.uid) : void 0;
-										launchOutgoingCall({
-											targetUid: peerUid,
-											participantIds: isGroup ? activeGroupChat?.memberIds || [] : activeDirectChat?.participantIds || [],
-											callType: "audio",
-											targetName: currentTitle.includes("@") ? "PK Chat Contact" : currentTitle,
-											targetPhone: isGroup ? void 0 : activePartner?.phone || void 0
-										});
-									},
-									className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors",
-									"aria-label": "Start Audio Call",
-									title: "Audio Call",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-[22px] h-[22px]" })
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									ref: chatHeaderMenuRef,
-									className: "relative",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-0.5 shrink-0",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
-										onClick: () => setShowChatHeaderMenu((v) => !v),
-										"aria-label": "Chat room options",
-										"aria-expanded": showChatHeaderMenu,
-										className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-[22px] h-[22px]" })
-									}), showChatHeaderMenu && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										role: "menu",
-										"aria-label": "Chat room options menu",
-										className: "absolute right-0 mt-2 w-64 rounded-2xl bg-white/95 dark:bg-[#1B2A34]/95 backdrop-blur-xl border border-sky-200/80 dark:border-sky-800/60 shadow-2xl py-1.5 z-50 text-xs text-slate-800 dark:text-[#e9edef]",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowContactInfoModal(true);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(User, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "View contact" })]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setMediaDocsTab("media");
-													setShowMediaDocsModal(true);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Media, links, and docs" })]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowInChatSearch((v) => !v);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Search" })]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													if (currentChatId) {
-														const next = toggleMutedChatId(currentChatId);
-														setMutedChatIds(next);
-														setChatSecurityToast(next.includes(currentChatId) ? "🔕 Notifications muted for this chat." : "🔔 Notifications unmuted for this chat.");
-													}
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "flex items-center gap-2.5",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Mute notifications" })]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
-													children: currentChatId && mutedChatIds.includes(currentChatId) ? "Muted" : "On"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowDisappearingModal(true);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "flex items-center gap-2.5",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Disappearing messages" })]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8] uppercase",
-													children: chatSettings.disappearingTimer || "Off"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowChatThemeModal(true);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-semibold text-[#0284C7] dark:text-[#38BDF8]",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat theme" })]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													if (currentChatId) {
-														const next = toggleLockedChatId(currentChatId);
-														setLockedChatIds(next);
-														setChatSecurityToast(next.includes(currentChatId) ? "🔒 Chat moved to Locked chats folder." : "🔓 Chat removed from Locked chats folder.");
-													}
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "flex items-center gap-2.5",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat lock" })]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
-													children: currentChatId && lockedChatIds.includes(currentChatId) ? "Locked" : "Off"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "my-1 border-t border-sky-100 dark:border-sky-900/50" }),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setGlobalShowOriginal((v) => !v);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Message Translation" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
-													children: globalShowOriginal ? "Original" : "Translated"
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowChatHeaderMenu(false);
-													window.dispatchEvent(new CustomEvent("pkchat-open-remember", { detail: {
-														category: "message",
-														title: `Chat Reminder · ${currentTitle}`,
-														note: messageInput.trim() || "",
-														targetId: currentChatId || void 0
-													} }));
-												},
-												className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Set Remember Alert" })]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												role: "menuitem",
-												onClick: () => {
-													setShowPartnerTester((v) => !v);
-													setShowChatHeaderMenu(false);
-												},
-												className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageSquarePlus, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: showPartnerTester ? "Hide Foreign Reply Tester" : "Test Foreign Reply" })]
-											})
-										]
-									})]
-								})
-							]
-						})]
+										onClick: () => {
+											const peerUid = !isGroup ? activeDirectChat?.participantIds.find((id) => id !== userProfile?.uid) : void 0;
+											launchOutgoingCall({
+												targetUid: peerUid,
+												participantIds: isGroup ? activeGroupChat?.memberIds || [] : activeDirectChat?.participantIds || [],
+												callType: "video",
+												targetName: currentTitle.includes("@") ? "PK Chat Contact" : currentTitle,
+												targetPhone: isGroup ? void 0 : activePartner?.phone || void 0
+											});
+										},
+										className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors",
+										"aria-label": "Start Video Call",
+										title: "Video Call",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-[22px] h-[22px]" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => {
+											const peerUid = !isGroup ? activeDirectChat?.participantIds.find((id) => id !== userProfile?.uid) : void 0;
+											launchOutgoingCall({
+												targetUid: peerUid,
+												participantIds: isGroup ? activeGroupChat?.memberIds || [] : activeDirectChat?.participantIds || [],
+												callType: "audio",
+												targetName: currentTitle.includes("@") ? "PK Chat Contact" : currentTitle,
+												targetPhone: isGroup ? void 0 : activePartner?.phone || void 0
+											});
+										},
+										className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors",
+										"aria-label": "Start Audio Call",
+										title: "Audio Call",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phone, { className: "w-[22px] h-[22px]" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										ref: chatHeaderMenuRef,
+										className: "relative",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => setShowChatHeaderMenu((v) => !v),
+											"aria-label": "Chat room options",
+											"aria-expanded": showChatHeaderMenu,
+											className: "w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EllipsisVertical, { className: "w-[22px] h-[22px]" })
+										}), showChatHeaderMenu && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											role: "menu",
+											"aria-label": "Chat room options menu",
+											className: "absolute right-0 mt-2 w-64 rounded-2xl bg-white/95 dark:bg-[#1B2A34]/95 backdrop-blur-xl border border-sky-200/80 dark:border-sky-800/60 shadow-2xl py-1.5 z-50 text-xs text-slate-800 dark:text-[#e9edef]",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setShowContactInfoModal(true);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(User, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "View contact" })]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setMediaDocsTab("media");
+														setShowMediaDocsModal(true);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Image$1, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Media, links, and docs" })]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setShowInChatSearch((v) => !v);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Search" })]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														if (currentChatId) {
+															const next = toggleMutedChatId(currentChatId);
+															setMutedChatIds(next);
+															setChatSecurityToast(next.includes(currentChatId) ? "🔕 Notifications muted for this chat." : "🔔 Notifications unmuted for this chat.");
+														}
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "flex items-center gap-2.5",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellOff, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Mute notifications" })]
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+														children: currentChatId && mutedChatIds.includes(currentChatId) ? "Muted" : "On"
+													})]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setShowDisappearingModal(true);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "flex items-center gap-2.5",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Disappearing messages" })]
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8] uppercase",
+														children: chatSettings.disappearingTimer || "Off"
+													})]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setShowChatThemeModal(true);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-semibold text-[#0284C7] dark:text-[#38BDF8]",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Palette, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat theme" })]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														if (currentChatId) {
+															const next = toggleLockedChatId(currentChatId);
+															setLockedChatIds(next);
+															setChatSecurityToast(next.includes(currentChatId) ? "🔒 Chat moved to Locked chats folder." : "🔓 Chat removed from Locked chats folder.");
+														}
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+														className: "flex items-center gap-2.5",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Chat lock" })]
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "text-[10px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+														children: currentChatId && lockedChatIds.includes(currentChatId) ? "Locked" : "Off"
+													})]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "my-1 border-t border-sky-100 dark:border-sky-900/50" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setGlobalShowOriginal((v) => !v);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center justify-between gap-2 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Message Translation" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "text-[11px] font-bold text-[#0284C7] dark:text-[#38BDF8]",
+														children: globalShowOriginal ? "Original" : "Translated"
+													})]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setShowChatHeaderMenu(false);
+														window.dispatchEvent(new CustomEvent("pkchat-open-remember", { detail: {
+															category: "message",
+															title: `Chat Reminder · ${currentTitle}`,
+															note: messageInput.trim() || "",
+															targetId: currentChatId || void 0
+														} }));
+													},
+													className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BellPlus, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Set Remember Alert" })]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													role: "menuitem",
+													onClick: () => {
+														setShowPartnerTester((v) => !v);
+														setShowChatHeaderMenu(false);
+													},
+													className: "w-full px-4 py-2 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageSquarePlus, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: showPartnerTester ? "Hide Foreign Reply Tester" : "Test Foreign Reply" })]
+												})
+											]
+										})]
+									})
+								]
+							})]
+						})
 					}),
 					showInChatSearch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "px-3 py-2 bg-sky-50/95 dark:bg-[#111B21] border-b border-sky-200/80 dark:border-sky-900/50 flex items-center gap-2 shrink-0",
@@ -107854,7 +109624,7 @@ function ChatWorkspace() {
 								type: "button",
 								onClick: () => setActiveScreen("profile"),
 								className: `px-2.5 py-1.5 rounded-lg text-[11px] font-semibold border ${autoReplyEnabled ? "bg-sky-100 dark:bg-sky-950/60 border-[#38bdf8] dark:border-sky-700 text-[#0284c7] dark:text-[#38bdf8]" : "bg-[#eef8ff]/90 dark:bg-slate-900 border-[#7dd3fc]/75 dark:border-blue-800 text-slate-700 dark:text-slate-300"}`,
-								title: "Configure WhatsApp Business Auto-Reply in Profile",
+								title: "Configure PK Chat Auto-Reply in Profile",
 								children: ["💬 Auto-Reply: ", autoReplyEnabled ? "ON" : "OFF"]
 							})
 						]
@@ -107889,14 +109659,91 @@ function ChatWorkspace() {
 								}),
 								activeEffectOverlay && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									"aria-hidden": "true",
-									className: `pointer-events-none fixed inset-0 z-[68] overflow-hidden bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`,
-									children: Array.from({ length: 18 }).map((_, idx) => {
+									"data-ambient-effect": activeEffectOverlay.type,
+									className: `pointer-events-none fixed inset-0 z-[68] overflow-hidden animate-pk-ambient-veil bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`,
+									children: activeEffectOverlay.type === "rain" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [Array.from({ length: 38 }).map((_, idx) => {
+										const leftPct = (idx * 13 + idx % 5 * 4) % 100;
+										const durationSec = .62 + idx % 6 * .1;
+										const delaySec = idx * 19 % 14 * .12;
+										const heightPx = 18 + idx % 4 * 7;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "animate-pk-raindrop-fall absolute -top-10 rounded-full bg-gradient-to-b from-white/10 via-[#bae6fd]/85 to-[#38bdf8]/95 shadow-[0_0_6px_rgba(56,189,248,0.45)]",
+											style: {
+												left: `${leftPct}%`,
+												width: idx % 3 === 0 ? "2.5px" : "1.5px",
+												height: `${heightPx}px`,
+												animationDuration: `${durationSec}s`,
+												animationDelay: `${delaySec}s`
+											}
+										}, `${activeEffectOverlay.id}_drop_${idx}`);
+									}), Array.from({ length: 10 }).map((_, idx) => {
+										const edgeLeftPct = idx < 5 ? 2 + idx * 5.5 : 72 + (idx - 5) * 5.5;
+										const trickleSec = 2.6 + idx % 4 * .45;
+										const delaySec = idx % 5 * .25;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "animate-pk-rain-trickle absolute top-4 rounded-full bg-gradient-to-b from-white/5 via-sky-200/70 to-white/95 shadow-[0_2px_8px_rgba(14,165,233,0.45)]",
+											style: {
+												left: `${edgeLeftPct}%`,
+												width: "4px",
+												height: `${28 + idx % 3 * 14}px`,
+												animationDuration: `${trickleSec}s`,
+												animationDelay: `${delaySec}s`
+											}
+										}, `${activeEffectOverlay.id}_trickle_${idx}`);
+									})] }) : activeEffectOverlay.type === "night" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "animate-pk-moon-glow absolute top-16 right-8 sm:right-14 flex items-center justify-center",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "w-24 h-24 rounded-full bg-[#38bdf8]/20 blur-2xl absolute" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "pk-emoji-glyph text-5xl sm:text-6xl drop-shadow-[0_0_24px_rgba(186,230,253,0.9)] select-none",
+												children: "🌙"
+											})]
+										}),
+										Array.from({ length: 28 }).map((_, idx) => {
+											const leftPct = 3 + (idx * 19 + idx % 3 * 7) % 94;
+											const topPct = 6 + (idx * 13 + idx % 4 * 9) % 72;
+											const sizePx = idx % 4 === 0 ? 5 : idx % 2 === 0 ? 3.5 : 2.5;
+											return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "animate-pk-star-twinkle absolute rounded-full bg-white shadow-[0_0_10px_rgba(186,230,253,0.95)]",
+												style: {
+													left: `${leftPct}%`,
+													top: `${topPct}%`,
+													width: `${sizePx}px`,
+													height: `${sizePx}px`,
+													animationDelay: `${idx % 8 * 190}ms`
+												}
+											}, `${activeEffectOverlay.id}_star_${idx}`);
+										}),
+										[
+											{
+												top: "18%",
+												right: "14%",
+												delay: "0.35s"
+											},
+											{
+												top: "34%",
+												right: "28%",
+												delay: "1.35s"
+											},
+											{
+												top: "24%",
+												right: "42%",
+												delay: "2.25s"
+											}
+										].map((s, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "animate-pk-shooting-star absolute h-[2px] w-24 rounded-full bg-gradient-to-r from-white via-[#bae6fd] to-transparent",
+											style: {
+												top: s.top,
+												right: s.right,
+												animationDelay: s.delay
+											}
+										}, `${activeEffectOverlay.id}_shoot_${idx}`))
+									] }) : Array.from({ length: 18 }).map((_, idx) => {
 										const cfg = FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type];
 										const sym = cfg.particles[idx % cfg.particles.length];
 										const leftPct = 4 + idx * 17 % 90;
 										const delayMs = idx % 6 * 140;
 										return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: `absolute text-3xl sm:text-4xl select-none ${cfg.animationClass} ${cfg.animationClass === "animate-pk-heart-rise" ? "bottom-8" : "top-0"}`,
+											className: `pk-emoji-glyph absolute text-3xl sm:text-4xl select-none ${cfg.animationClass} ${cfg.animationClass === "animate-pk-heart-rise" ? "bottom-8" : "top-0"}`,
 											style: {
 												left: `${leftPct}%`,
 												animationDelay: `${delayMs}ms`
@@ -107904,7 +109751,7 @@ function ChatWorkspace() {
 											children: sym
 										}, `${activeEffectOverlay.id}_${idx}`);
 									})
-								}),
+								}, activeEffectOverlay.id),
 								floatingEmojis.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 									"aria-hidden": "true",
 									className: "pointer-events-none fixed inset-x-0 bottom-20 h-64 z-[65] overflow-hidden",
@@ -108014,6 +109861,7 @@ function ChatWorkspace() {
 													return acc;
 												}, {});
 												const swipeOffset = swipeState?.msgId === msg.messageId ? swipeState.offsetX : 0;
+												const isStandaloneEmojiBubble = !isDeleted && !pollPayload && !msg.mediaPreviewData && msg.messageType !== "voice" && msg.messageType !== "image" && msg.messageType !== "video" && msg.messageType !== "document" && !msg.replyToText && !msg.forwardedFrom && !detectChatKeywordAnimation(baseOriginal) && !parsePkLocationPayload(baseOriginal) && isLarge3DEmojiMessage(displayedText);
 												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 													className: `flex flex-col ${isMine ? "items-end" : "items-start"}`,
 													children: [
@@ -108066,9 +109914,10 @@ function ChatWorkspace() {
 																setSwipeState(null);
 															},
 															style: swipeOffset > 0 ? { transform: `translateX(${swipeOffset}px)` } : void 0,
-															className: `relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] cursor-pointer transition-all ${isMine ? "pk-sent-bubble-glass text-[#0F172A] dark:text-[#E9EDEF] rounded-tr-[3px]" : "bg-[#FFFFFF]/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-100/80 dark:border-white/10 text-[#111B21] dark:text-[#E9EDEF] shadow-[0_1px_2px_rgba(14,165,233,0.08)] rounded-tl-[3px]"} ${longPressMsgId === msg.messageId ? "ring-2 ring-[#0EA5E9] shadow-md" : ""} ${inChatSearchQuery.trim() && displayedText.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase()) ? "ring-2 ring-[#38BDF8]" : ""}`,
+															"data-standalone-emoji": isStandaloneEmojiBubble ? "true" : void 0,
+															className: isStandaloneEmojiBubble ? `relative max-w-[78%] sm:max-w-[68%] bg-transparent border-0 shadow-none px-1 py-0.5 cursor-pointer transition-all ${longPressMsgId === msg.messageId ? "scale-105" : ""}` : `relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] cursor-pointer transition-all ${isMine ? "pk-sent-bubble-glass text-[#0F172A] dark:text-[#E9EDEF] rounded-tr-[3px]" : "bg-[#FFFFFF]/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-100/80 dark:border-white/10 text-[#111B21] dark:text-[#E9EDEF] shadow-[0_1px_2px_rgba(14,165,233,0.08)] rounded-tl-[3px]"} ${longPressMsgId === msg.messageId ? "ring-2 ring-[#0EA5E9] shadow-md" : ""} ${inChatSearchQuery.trim() && displayedText.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase()) ? "ring-2 ring-[#38BDF8]" : ""}`,
 															children: [
-																/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																!isStandaloneEmojiBubble && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 																	"aria-hidden": "true",
 																	className: `pointer-events-none absolute top-0 w-2.5 h-3 ${isMine ? "-right-1.5 text-[#BAE6FD]/85 dark:text-[#0369A1]/75" : "-left-1.5 text-[#FFFFFF] dark:text-[#202C33]"}`,
 																	children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", {
@@ -108080,12 +109929,12 @@ function ChatWorkspace() {
 																		children: isMine ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" })
 																	})
 																}),
-																(!isMine || isGroup) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																(!isMine && !isStandaloneEmojiBubble || isGroup && !isMine) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 																	className: "flex items-center justify-between gap-3 text-[11px] opacity-85 mb-0.5",
 																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 																		className: "font-semibold",
 																		children: msg.senderName
-																	}), msg.senderLanguage !== myTargetLang && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																	}), !isStandaloneEmojiBubble && msg.senderLanguage !== myTargetLang && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 																		className: "text-[10px] opacity-75",
 																		children: [
 																			msg.senderLanguage.toUpperCase(),
@@ -108420,31 +110269,25 @@ function ChatWorkspace() {
 																	}
 																	const isLarge3D = isLarge3DEmojiMessage(displayedText);
 																	const matchingSoundmoji = SOUNDMOJIS.find((sm) => displayedText.trim() === sm.emoji);
-																	if (isLarge3D) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																		className: "py-1 flex items-center gap-2",
-																		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																	const matchingAmbient = detectFullScreenEmojiEffect(displayedText);
+																	if (isLarge3D) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																		className: "py-0.5 flex items-center",
+																		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 																			onClick: () => {
-																				if (matchingSoundmoji) playSoundmojiAudio(matchingSoundmoji.id);
-																				const ef = detectFullScreenEmojiEffect(displayedText);
-																				if (ef) launchFullScreenEffectOverlay(ef, displayedText.trim());
+																				if (matchingAmbient) launchFullScreenEffectOverlay(matchingAmbient, displayedText.trim());
+																				else if (matchingSoundmoji && msg.messageType === "sticker") playSoundmojiAudio(matchingSoundmoji.id);
 																			},
-																			className: "inline-block text-5xl leading-tight animate-pk-3d-emoji select-none cursor-pointer",
-																			title: matchingSoundmoji ? `Tap to replay ${matchingSoundmoji.label} Soundmoji` : "3D Animated Emoji",
+																			className: `pk-emoji-glyph inline-block text-[54px] sm:text-[60px] leading-none select-none cursor-pointer transition-transform active:scale-95 ${matchingAmbient ? "animate-pk-3d-emoji" : ""}`,
+																			title: matchingAmbient ? "Tap to replay ambient effect" : void 0,
 																			children: displayedText.trim()
-																		}), matchingSoundmoji && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-																			type: "button",
-																			onClick: () => playSoundmojiAudio(matchingSoundmoji.id),
-																			className: "p-1.5 rounded-full bg-sky-500/15 text-[#0284C7] dark:text-[#38BDF8] hover:bg-sky-500/25",
-																			"aria-label": `Play ${matchingSoundmoji.label} soundmoji`,
-																			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-3.5 h-3.5" })
-																		})]
+																		})
 																	});
 																	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 																		className: "text-[15px] leading-[1.4] whitespace-pre-wrap break-words",
 																		children: displayedText
 																	});
 																})(),
-																!isDeleted && translatedObj && !pollPayload && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																!isDeleted && !isStandaloneEmojiBubble && translatedObj && !pollPayload && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 																	className: "mt-2 pt-1.5 border-t border-black/10 dark:border-white/15 flex flex-wrap items-center justify-between gap-3 text-[11px]",
 																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 																		type: "button",
@@ -108469,27 +110312,30 @@ function ChatWorkspace() {
 																		})]
 																	})]
 																}),
-																/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-																	className: "mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#526675] dark:text-[#8696A0] tabular-nums",
-																	children: [
-																		isPinned && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pin, { className: "w-3 h-3 text-[#0284C7] dark:text-[#38BDF8]" }),
-																		isStarred && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, { className: "w-3 h-3 fill-amber-400 text-amber-500" }),
-																		!isDeleted && msgMeta?.editedText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																			className: "italic opacity-85 mr-0.5",
-																			children: "edited"
-																		}),
-																		!isDeleted && typeof msg.burnAfterSeconds === "number" && msg.burnAfterSeconds > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-																			className: "inline-flex items-center gap-0.5 font-semibold text-amber-600 dark:text-amber-300",
-																			title: "Auto-shredding burn timer active",
-																			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Flame, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.burnAfterSeconds >= 86400 ? `${Math.round(msg.burnAfterSeconds / 86400)}d` : msg.burnAfterSeconds >= 3600 ? `${Math.round(msg.burnAfterSeconds / 3600)}h` : msg.burnAfterSeconds >= 60 ? `${Math.round(msg.burnAfterSeconds / 60)}m` : `${msg.burnAfterSeconds}s` })]
-																		}),
-																		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatMsgTime(msg.createdAt) }),
-																		isMine && (msg.pendingOfflineSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-																			className: "inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-300 font-semibold",
-																			title: "Queued offline — sends automatically when online",
-																			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3 h-3" })
-																		}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkReadReceiptTick, { isSeen: Boolean(msg.readBy && msg.readBy.some((id) => id !== msg.senderId)) }))
-																	]
+																/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+																	className: isStandaloneEmojiBubble ? `mt-1 flex items-center ${isMine ? "justify-end" : "justify-start"}` : "mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#526675] dark:text-[#8696A0] tabular-nums",
+																	children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																		className: isStandaloneEmojiBubble ? "inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/75 dark:bg-[#0B141A]/75 backdrop-blur-md text-[11px] leading-none text-[#526675] dark:text-[#CBD5E1] tabular-nums shadow-xs" : "inline-flex items-center gap-1",
+																		children: [
+																			isPinned && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pin, { className: "w-3 h-3 text-[#0284C7] dark:text-[#38BDF8]" }),
+																			isStarred && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Star, { className: "w-3 h-3 fill-amber-400 text-amber-500" }),
+																			!isDeleted && msgMeta?.editedText && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																				className: "italic opacity-85 mr-0.5",
+																				children: "edited"
+																			}),
+																			!isDeleted && typeof msg.burnAfterSeconds === "number" && msg.burnAfterSeconds > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+																				className: "inline-flex items-center gap-0.5 font-semibold text-amber-600 dark:text-amber-300",
+																				title: "Auto-shredding burn timer active",
+																				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Flame, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: msg.burnAfterSeconds >= 86400 ? `${Math.round(msg.burnAfterSeconds / 86400)}d` : msg.burnAfterSeconds >= 3600 ? `${Math.round(msg.burnAfterSeconds / 3600)}h` : msg.burnAfterSeconds >= 60 ? `${Math.round(msg.burnAfterSeconds / 60)}m` : `${msg.burnAfterSeconds}s` })]
+																			}),
+																			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatMsgTime(msg.createdAt) }),
+																			isMine && (msg.pendingOfflineSync ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																				className: "inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-300 font-semibold",
+																				title: "Queued offline — sends automatically when online",
+																				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-3 h-3" })
+																			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkReadReceiptTick, { isSeen: Boolean(msg.readBy && msg.readBy.some((id) => id !== msg.senderId)) }))
+																		]
+																	})
 																})
 															]
 														}),
@@ -108625,10 +110471,15 @@ function ChatWorkspace() {
 						});
 					})(),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "bg-[#EDF6FF]/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-t border-sky-200/70 dark:border-white/5 px-2.5 py-2 lg:px-5 shrink-0",
+						className: "relative bg-[#EDF6FF]/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-t border-sky-200/70 dark:border-white/5 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] lg:px-5 shrink-0",
 						children: [
-							recording && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white dark:bg-[#202C33] border border-sky-200/80 dark:border-white/10 shadow-sm flex items-center justify-between gap-2.5 text-xs",
+							recording && !recordLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "pointer-events-none absolute right-3.5 -top-24 z-30 flex flex-col items-center gap-1 px-2.5 py-2.5 rounded-full bg-white/95 dark:bg-[#202C33]/95 border border-sky-200/80 dark:border-sky-400/25 shadow-lg text-[#0284C7] dark:text-[#38BDF8] transition-transform",
+								style: { transform: `translateY(${Math.max(-24, micDragOffsetY * .4)}px)` },
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronUp, { className: "w-3.5 h-3.5 animate-bounce" })]
+							}),
+							recording && !recordLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white/95 dark:bg-[#202C33]/95 border border-sky-200/80 dark:border-white/10 shadow-sm flex items-center justify-between gap-2.5 text-xs",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "flex items-center gap-2.5 min-w-0",
 									children: [
@@ -108647,24 +110498,94 @@ function ChatWorkspace() {
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 											className: "text-xs text-[#667781] dark:text-[#8696A0] truncate transition-transform",
 											style: { transform: `translateX(${Math.max(-60, micDragOffsetX)}px)` },
-											children: "< Slide to cancel"
+											children: "< Slide to cancel · ↑ Slide up to lock"
+										})
+									]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => setRecordLocked(true),
+									className: "min-h-[34px] px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/50 text-[#0284C7] dark:text-[#38BDF8] text-[11px] font-bold flex items-center gap-1 shrink-0",
+									"aria-label": "Lock hands-free recording",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Lock" })]
+								})]
+							}),
+							recording && recordLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "max-w-4xl mx-auto p-3 rounded-3xl bg-white/95 dark:bg-[#202C33]/95 border border-sky-200/80 dark:border-sky-400/20 shadow-md space-y-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-3",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `inline-flex items-center justify-center w-3 h-3 rounded-full shrink-0 ${recordingPaused ? "bg-amber-400" : "bg-[#EA0038] animate-pulse"}` }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "font-mono font-bold tabular-nums text-[15px] text-[#111B21] dark:text-[#E9EDEF] shrink-0",
+											children: [
+												Math.floor(recordElapsedSec / 60),
+												":",
+												String(recordElapsedSec % 60).padStart(2, "0")
+											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "flex-1 flex items-center justify-center gap-[3px] h-7 overflow-hidden",
+											"aria-hidden": "true",
+											children: [
+												12,
+												22,
+												16,
+												26,
+												18,
+												24,
+												14,
+												28,
+												20,
+												15,
+												25,
+												19,
+												27,
+												16,
+												22,
+												13,
+												24,
+												17
+											].map((h, idx) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: `w-[3px] rounded-full transition-all ${recordingPaused ? "bg-slate-300 dark:bg-slate-600" : "bg-[#0EA5E9] dark:bg-[#38BDF8] animate-pulse"}`,
+												style: {
+													height: `${recordingPaused ? Math.max(6, Math.round(h * .45)) : h}px`,
+													animationDelay: `${idx % 6 * 110}ms`
+												}
+											}, idx))
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] shrink-0",
+											children: recordingPaused ? "Paused" : "Hands-free"
 										})
 									]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-2 shrink-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-										type: "button",
-										onClick: handleCancelActiveRecording,
-										className: "min-h-[40px] px-3 py-1.5 rounded-full bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-[#EA0038] text-xs font-semibold flex items-center gap-1",
-										"aria-label": "Cancel voice recording",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Cancel" })]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-										type: "button",
-										onClick: handleSendActiveRecordingNow,
-										className: "min-h-[40px] min-w-[40px] px-3.5 py-1.5 rounded-full pk-sky-glass-btn text-xs font-bold flex items-center gap-1.5",
-										"aria-label": "Send voice note",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Send" })]
-									})]
+									className: "flex items-center justify-between pt-0.5",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: handleCancelActiveRecording,
+											className: "w-[44px] h-[44px] rounded-full bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-[#EA0038] flex items-center justify-center transition-transform active:scale-95",
+											"aria-label": "Delete voice recording",
+											title: "Delete recording",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Trash2, { className: "w-5 h-5" })
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: handleTogglePauseRecording,
+											className: "w-[44px] h-[44px] rounded-full bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 border border-sky-200 dark:border-sky-700 text-[#EA0038] dark:text-[#38BDF8] flex items-center justify-center transition-transform active:scale-95",
+											"aria-label": recordingPaused ? "Resume voice recording" : "Pause voice recording",
+											title: recordingPaused ? "Resume recording" : "Pause recording",
+											children: recordingPaused ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-5 h-5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pause, { className: "w-5 h-5" })
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: handleSendActiveRecordingNow,
+											className: "w-[48px] h-[48px] rounded-full pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95",
+											"aria-label": "Send voice note",
+											title: "Send voice note",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-[22px] h-[22px]" })
+										})
+									]
 								})]
 							}),
 							pendingVoiceNote && !recording && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -109015,30 +110936,113 @@ function ChatWorkspace() {
 											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
 										})]
 									}),
+									skinTonePickerTarget && isSkinToneEligibleEmoji(skinTonePickerTarget.baseEmoji) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										role: "dialog",
+										"aria-label": "Choose emoji skin tone",
+										className: "p-2 rounded-2xl bg-white/95 dark:bg-[#182834]/95 border border-sky-200/90 dark:border-sky-700/70 shadow-lg flex items-center justify-between gap-2",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "flex items-center gap-1.5 overflow-x-auto",
+											children: EMOJI_SKIN_TONE_MODIFIERS.map((tone) => {
+												const variant = applySkinToneToEmoji(skinTonePickerTarget.baseEmoji, tone.modifier);
+												const isSelected = (savedEmojiSkinTones[stripSkinToneModifier(skinTonePickerTarget.baseEmoji)] || "") === tone.modifier;
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+													type: "button",
+													onClick: () => {
+														const updated = saveEmojiSkinTone(skinTonePickerTarget.baseEmoji, tone.modifier);
+														setSavedEmojiSkinTones(updated);
+														setRecentEmojis(recordRecentEmoji(variant));
+														if (skinTonePickerTarget.mode === "send") {
+															spawnViberEmoji(variant);
+															handleSendSticker(variant);
+														} else setMessageInput((prev) => `${prev}${variant}`);
+														setSkinTonePickerTarget(null);
+													},
+													className: `w-[42px] h-[42px] rounded-xl pk-emoji-glyph text-2xl flex items-center justify-center transition-transform hover:scale-110 active:scale-95 ${isSelected ? "pk-sky-glass-pill ring-2 ring-[#0EA5E9]" : "hover:bg-sky-50 dark:hover:bg-slate-800"}`,
+													title: `${tone.label} tone (${variant})`,
+													"aria-label": `Select ${tone.label} skin tone ${variant}`,
+													children: variant
+												}, tone.id);
+											})
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => setSkinTonePickerTarget(null),
+											"aria-label": "Close skin tone selector",
+											className: "p-1.5 rounded-lg text-slate-500 hover:bg-sky-100 dark:hover:bg-slate-800 shrink-0",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
+										})]
+									}),
 									emojiPickerTab === "3d" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 										className: "space-y-2",
 										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 											className: "text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]",
-											children: "Tap a 3D Live Emoji to send large animated 3D effects (❤️ 🎂 🎉 🔥 🚀 ❄️ trigger full-screen effects on both phones!)"
+											children: "Tap to send clean box-free emojis (🌧️ 🌦️ ⛈️ rain · 🌙 😴 🌟 ✨ night · ❤️ 🎉 🔥 sync effects on both phones · Hold gestures like 🖕 for skin tones!)"
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 											className: "grid grid-cols-5 sm:grid-cols-8 gap-2",
-											children: THREE_D_LIVE_EMOJIS.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-												type: "button",
-												onClick: () => {
-													spawnViberEmoji(item.emoji);
-													handleSendSticker(item.emoji);
-												},
-												className: "min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5",
-												"aria-label": `Send 3D ${item.label} emoji`,
-												title: `Send 3D ${item.label}`,
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-2xl animate-pk-3d-emoji",
-													children: item.emoji
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-[9px] font-semibold text-[#0369a1] dark:text-sky-300 truncate max-w-full",
-													children: item.label
-												})]
-											}, item.emoji))
+											children: THREE_D_LIVE_EMOJIS.map((item) => {
+												const eligible = isSkinToneEligibleEmoji(item.emoji);
+												const baseKey = stripSkinToneModifier(item.emoji);
+												const displayEmoji = eligible ? applySkinToneToEmoji(item.emoji, savedEmojiSkinTones[baseKey] || "") : item.emoji;
+												return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+													type: "button",
+													onPointerDown: () => {
+														if (!eligible) return;
+														emojiHoldTriggeredRef.current = false;
+														if (emojiHoldTimerRef.current !== null) window.clearTimeout(emojiHoldTimerRef.current);
+														emojiHoldTimerRef.current = window.setTimeout(() => {
+															emojiHoldTriggeredRef.current = true;
+															setSkinTonePickerTarget({
+																baseEmoji: baseKey,
+																mode: "send"
+															});
+														}, 380);
+													},
+													onPointerUp: () => {
+														if (emojiHoldTimerRef.current !== null) {
+															window.clearTimeout(emojiHoldTimerRef.current);
+															emojiHoldTimerRef.current = null;
+														}
+													},
+													onPointerLeave: () => {
+														if (emojiHoldTimerRef.current !== null) {
+															window.clearTimeout(emojiHoldTimerRef.current);
+															emojiHoldTimerRef.current = null;
+														}
+													},
+													onContextMenu: (ev) => {
+														if (!eligible) return;
+														ev.preventDefault();
+														setSkinTonePickerTarget({
+															baseEmoji: baseKey,
+															mode: "send"
+														});
+													},
+													onClick: () => {
+														if (emojiHoldTriggeredRef.current) {
+															emojiHoldTriggeredRef.current = false;
+															return;
+														}
+														spawnViberEmoji(displayEmoji);
+														handleSendSticker(displayEmoji);
+													},
+													className: "relative min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5 select-none",
+													"aria-label": `Send ${item.label} emoji ${displayEmoji}`,
+													title: eligible ? `${item.label} · Hold or right-click for skin tones` : `Send ${item.label}`,
+													children: [
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "pk-emoji-glyph text-2xl",
+															children: displayEmoji
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															className: "text-[9px] font-semibold text-[#0369a1] dark:text-sky-300 truncate max-w-full",
+															children: item.label
+														}),
+														eligible && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+															"aria-hidden": "true",
+															className: "absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#38BDF8]"
+														})
+													]
+												}, item.emoji);
+											})
 										})]
 									}),
 									emojiPickerTab === "soundmojis" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -109057,7 +111061,7 @@ function ChatWorkspace() {
 												className: "p-2.5 rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0EA5E9] flex flex-col items-center justify-center gap-1 transition-transform hover:scale-105 active:scale-95 shadow-xs",
 												"aria-label": `Send ${sm.label} soundmoji`,
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "text-3xl animate-pk-3d-emoji",
+													className: "pk-emoji-glyph text-3xl animate-pk-3d-emoji",
 													children: sm.emoji
 												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 													className: "text-[11px] font-bold text-[#0369a1] dark:text-[#38BDF8] flex items-center gap-1",
@@ -109066,16 +111070,157 @@ function ChatWorkspace() {
 											}, sm.id))
 										})]
 									}),
-									emojiPickerTab === "emojis" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "grid grid-cols-8 sm:grid-cols-10 gap-1.5 max-h-44 overflow-y-auto pr-1",
-										children: WHATSAPP_STANDARD_EMOJIS.map((em) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											onClick: () => setMessageInput((prev) => `${prev}${em}`),
-											className: "min-h-[38px] rounded-xl hover:bg-white/70 dark:hover:bg-slate-800 text-xl flex items-center justify-center transition-transform active:scale-90",
-											"aria-label": `Insert ${em}`,
-											children: em
-										}, `std_${em}`))
-									}),
+									emojiPickerTab === "emojis" && (() => {
+										const isSearching = emojiSearchQuery.trim().length > 0;
+										const activeCategoryMeta = activeEmojiCategory === "recent" ? {
+											id: "recent",
+											label: "Recently Used",
+											emojis: recentEmojis
+										} : WHATSAPP_EMOJI_CATEGORIES.find((c) => c.id === activeEmojiCategory) || WHATSAPP_EMOJI_CATEGORIES[0];
+										const visibleEmojis = isSearching ? searchWhatsAppEmojis(emojiSearchQuery) : activeCategoryMeta.emojis;
+										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "space-y-2",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex items-center gap-1.5",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "flex-1 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-slate-900/90 border border-sky-200/80 dark:border-slate-700",
+														children: [
+															/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8] shrink-0" }),
+															/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+																type: "text",
+																value: emojiSearchQuery,
+																onChange: (e) => setEmojiSearchQuery(e.target.value),
+																placeholder: "Search emojis (laugh, middle, rain, night, flag)...",
+																"aria-label": "Search emojis",
+																className: "w-full bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+															}),
+															emojiSearchQuery && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+																type: "button",
+																onClick: () => setEmojiSearchQuery(""),
+																"aria-label": "Clear emoji search",
+																className: "text-slate-400 hover:text-slate-600 dark:hover:text-slate-200",
+																children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-3.5 h-3.5" })
+															})
+														]
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														onClick: handleBackspaceMessageInput,
+														disabled: !messageInput,
+														"aria-label": "Delete last character or emoji",
+														title: "Backspace",
+														className: "w-9 h-8 rounded-full bg-white/85 dark:bg-slate-900/85 border border-sky-200/80 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-[#0284C7] disabled:opacity-40 shrink-0 transition-colors",
+														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Delete, { className: "w-4 h-4" })
+													})]
+												}),
+												!isSearching && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													role: "tablist",
+													"aria-label": "Emoji categories",
+													className: "flex items-center justify-between gap-1 pb-1 border-b border-sky-200/70 dark:border-slate-800 overflow-x-auto",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														role: "tab",
+														"aria-selected": activeEmojiCategory === "recent",
+														"aria-label": "Recently Used",
+														title: "Recently Used",
+														onClick: () => {
+															setActiveEmojiCategory("recent");
+															setSkinTonePickerTarget(null);
+														},
+														className: `min-w-[36px] h-[32px] px-1.5 rounded-full flex items-center justify-center transition-colors shrink-0 ${activeEmojiCategory === "recent" ? "pk-sky-glass-pill text-[#0284C7] dark:text-[#38BDF8]" : "text-slate-500 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/70"}`,
+														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4" })
+													}), WHATSAPP_EMOJI_CATEGORIES.map((cat) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+														type: "button",
+														role: "tab",
+														"aria-selected": activeEmojiCategory === cat.id,
+														"aria-label": cat.label,
+														title: cat.label,
+														onClick: () => {
+															setActiveEmojiCategory(cat.id);
+															setSkinTonePickerTarget(null);
+														},
+														className: `min-w-[36px] h-[32px] px-1.5 rounded-full pk-emoji-glyph text-[18px] flex items-center justify-center transition-transform active:scale-95 shrink-0 ${activeEmojiCategory === cat.id ? "pk-sky-glass-pill" : "opacity-75 hover:opacity-100 hover:bg-white/60 dark:hover:bg-slate-800/70"}`,
+														children: cat.icon
+													}, cat.id))]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "flex items-center justify-between gap-2 text-[11px]",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "font-bold text-[#0369a1] dark:text-[#38bdf8]",
+														children: isSearching ? `Search Results (${visibleEmojis.length})` : activeCategoryMeta.label
+													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+														className: "text-[10px] text-slate-500 dark:text-slate-400 truncate",
+														children: "Hold or right-click hand/people emojis (blue dot) for skin tones"
+													})]
+												}),
+												visibleEmojis.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+													className: "py-6 text-center text-xs text-slate-500 dark:text-slate-400",
+													children: [
+														"No matching emojis found for “",
+														emojiSearchQuery,
+														"”."
+													]
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+													className: "grid grid-cols-8 sm:grid-cols-11 gap-1 max-h-52 overflow-y-auto overscroll-contain pr-1",
+													children: visibleEmojis.map((em, idx) => {
+														const eligible = isSkinToneEligibleEmoji(em);
+														const baseKey = stripSkinToneModifier(em);
+														const displayEmoji = eligible ? applySkinToneToEmoji(em, savedEmojiSkinTones[baseKey] || "") : em;
+														return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+															type: "button",
+															onPointerDown: () => {
+																if (!eligible) return;
+																emojiHoldTriggeredRef.current = false;
+																if (emojiHoldTimerRef.current !== null) window.clearTimeout(emojiHoldTimerRef.current);
+																emojiHoldTimerRef.current = window.setTimeout(() => {
+																	emojiHoldTriggeredRef.current = true;
+																	setSkinTonePickerTarget({
+																		baseEmoji: baseKey,
+																		mode: "insert"
+																	});
+																}, 360);
+															},
+															onPointerUp: () => {
+																if (emojiHoldTimerRef.current !== null) {
+																	window.clearTimeout(emojiHoldTimerRef.current);
+																	emojiHoldTimerRef.current = null;
+																}
+															},
+															onPointerLeave: () => {
+																if (emojiHoldTimerRef.current !== null) {
+																	window.clearTimeout(emojiHoldTimerRef.current);
+																	emojiHoldTimerRef.current = null;
+																}
+															},
+															onContextMenu: (ev) => {
+																if (!eligible) return;
+																ev.preventDefault();
+																setSkinTonePickerTarget({
+																	baseEmoji: baseKey,
+																	mode: "insert"
+																});
+															},
+															onClick: () => {
+																if (emojiHoldTriggeredRef.current) {
+																	emojiHoldTriggeredRef.current = false;
+																	return;
+																}
+																setRecentEmojis(recordRecentEmoji(displayEmoji));
+																setMessageInput((prev) => `${prev}${displayEmoji}`);
+															},
+															className: "relative min-h-[40px] rounded-xl hover:bg-white/75 dark:hover:bg-slate-800 pk-emoji-glyph text-[26px] flex items-center justify-center transition-transform active:scale-90 select-none",
+															"aria-label": `Insert ${displayEmoji}`,
+															title: eligible ? "Tap to insert · Hold or right-click for skin tones" : `Insert ${displayEmoji}`,
+															children: [displayEmoji, eligible && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+																"aria-hidden": "true",
+																className: "absolute bottom-1 right-1 w-1.5 h-1.5 rounded-full bg-[#38BDF8]"
+															})]
+														}, `${activeEmojiCategory}_${idx}_${em}`);
+													})
+												})
+											]
+										});
+									})(),
 									emojiPickerTab === "stickers" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										className: "flex flex-wrap gap-2",
 										children: STICKERS.map((s) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
@@ -109379,96 +111524,82 @@ function ChatWorkspace() {
 								onChange: handleVideoSelection,
 								className: "hidden"
 							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+							!(recording && recordLocked) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
 								onSubmit: handleSendText,
 								className: "max-w-4xl mx-auto flex items-center gap-[8px]",
-								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												onClick: () => {
-													setShowAttachMenu(false);
-													setShowTanglishCards(false);
-													setShowStickers((s) => !s);
-												},
-												className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showStickers ? "bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]" : "hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
-												"aria-label": "Open 3D emojis, soundmojis, and stickers",
-												title: "3D Emojis & Soundmojis",
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smile, { className: "w-[22px] h-[22px]" })
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-												type: "text",
-												value: messageInput,
-												onChange: (e) => {
-													setMessageInput(e.target.value);
-													if (currentChatId) setTypingStatus(currentChatId, e.target.value.length > 0);
-												},
-												placeholder: pendingAttachment ? "Add a caption..." : "Message",
-												"aria-label": "Message",
-												className: "flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												disabled: attachingBusy,
-												onClick: () => {
-													setShowStickers(false);
-													setShowTanglishCards(false);
-													setShowAttachMenu((v) => !v);
-												},
-												className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showAttachMenu ? "bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]" : "hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
-												"aria-label": "Attach photo, document, poll, or location",
-												title: "Attach",
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paperclip, { className: "w-[22px] h-[22px] -rotate-45" })
-											}),
-											!messageInput.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												disabled: attachingBusy,
-												onClick: () => {
-													pendingConsentPresetRef.current = false;
-													cameraInputRef.current?.click();
-												},
-												className: "w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0] transition-colors",
-												"aria-label": "Open camera photo",
-												title: "Camera",
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-[22px] h-[22px]" })
-											})
-										]
-									}),
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										onClick: () => {
-											setSchedError(null);
-											setShowScheduleModal(true);
-										},
-										className: "w-[42px] h-[42px] rounded-full bg-white/90 dark:bg-[#202C33]/90 hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200/80 dark:border-sky-400/30 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm shrink-0 transition-transform active:scale-95",
-										"aria-label": "Schedule Birthday Wish or Timed Message",
-										title: "Schedule Birthday Wish (Tonight 12:00 AM)",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-[20px] h-[20px]" })
-									}),
-									messageInput.trim() || pendingAttachment ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "submit",
-										disabled: attachingBusy,
-										"aria-label": "Send message",
-										title: "Send",
-										className: "w-[48px] h-[48px] rounded-full pk-sky-glass-btn disabled:opacity-50 flex items-center justify-center shrink-0 transition-transform active:scale-95",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-[22px] h-[22px]" })
-									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										onPointerDown: handleMicPointerDown,
-										onPointerMove: handleMicPointerMove,
-										onPointerUp: handleMicPointerUp,
-										onClick: (e) => {
-											if (e.detail === 0) handleToggleVoiceRecord();
-										},
-										disabled: voiceBusy,
-										className: `w-[48px] h-[48px] rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0 transition-all active:scale-95 touch-none select-none ${recording ? "ring-4 ring-[#38BDF8]/50 scale-110" : ""}`,
-										"aria-label": recording ? "Release or tap to send voice message" : "Hold or tap to record voice message",
-										title: recording ? "Slide left to cancel or release to send" : "Hold or tap to record voice note",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-[22px] h-[22px]" })
-									})
-								]
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => {
+												setShowAttachMenu(false);
+												setShowTanglishCards(false);
+												setShowStickers((s) => !s);
+											},
+											className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showStickers ? "bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]" : "hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
+											"aria-label": "Open 3D emojis, soundmojis, and stickers",
+											title: "3D Emojis & Soundmojis",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Smile, { className: "w-[22px] h-[22px]" })
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "text",
+											value: messageInput,
+											onChange: (e) => {
+												setMessageInput(e.target.value);
+												if (currentChatId) setTypingStatus(currentChatId, e.target.value.length > 0);
+											},
+											placeholder: pendingAttachment ? "Add a caption..." : "Message",
+											"aria-label": "Message",
+											className: "flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] pk-emoji-glyph text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											disabled: attachingBusy,
+											onClick: () => {
+												setShowStickers(false);
+												setShowTanglishCards(false);
+												setShowAttachMenu((v) => !v);
+											},
+											className: `w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${showAttachMenu ? "bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]" : "hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]"}`,
+											"aria-label": "Attach photo, document, poll, schedule wish, or location",
+											title: "Attach",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paperclip, { className: "w-[22px] h-[22px] -rotate-45" })
+										}),
+										!messageInput.trim() && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											disabled: attachingBusy,
+											onClick: () => {
+												pendingConsentPresetRef.current = false;
+												cameraInputRef.current?.click();
+											},
+											className: "w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0] transition-colors",
+											"aria-label": "Open camera photo",
+											title: "Camera",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Camera, { className: "w-[22px] h-[22px]" })
+										})
+									]
+								}), messageInput.trim() || pendingAttachment ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "submit",
+									disabled: attachingBusy,
+									"aria-label": "Send message",
+									title: "Send",
+									className: "w-[48px] h-[48px] rounded-full pk-sky-glass-btn disabled:opacity-50 flex items-center justify-center shrink-0 transition-transform active:scale-95",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Send, { className: "w-[22px] h-[22px]" })
+								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onPointerDown: handleMicPointerDown,
+									onPointerMove: handleMicPointerMove,
+									onPointerUp: handleMicPointerUp,
+									onClick: (e) => {
+										if (e.detail === 0) handleToggleVoiceRecord();
+									},
+									disabled: voiceBusy,
+									className: `w-[48px] h-[48px] rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0 transition-all active:scale-95 touch-none select-none ${recording ? "ring-4 ring-[#38BDF8]/50 scale-110" : ""}`,
+									"aria-label": recording ? "Release or slide up to lock voice message" : "Hold or tap to record voice message",
+									title: recording ? "Slide left to cancel, slide up to lock, or release to send" : "Hold or tap to record voice note",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-[22px] h-[22px]" })
+								})]
 							})
 						]
 					})
@@ -110827,7 +112958,7 @@ function sanitizeCallLabel(raw) {
 	return trimmed;
 }
 function CallsView() {
-	const { activeScreen, setActiveScreen, userProfile, languagePref, callRecords, activeCall, setActiveCallId, startCall, updateCallStatus, contacts, addContact, directoryProfiles, lookupUserByPhone, startDirectChat, setActiveChat, weatherSnapshot, intentionalDataOff, emergencyContacts, userSettings, wallpapers } = usePkChat();
+	const { activeScreen, setActiveScreen, userProfile, languagePref, callRecords, activeCall, setActiveCallId, startCall, updateCallStatus, contacts, addContact, directoryProfiles, lookupUserByPhone, startDirectChat, setActiveChat, weatherSnapshot, intentionalDataOff, emergencyContacts } = usePkChat();
 	const { t } = useAppI18n();
 	const isVideo = activeScreen === "video_call";
 	const [callState, setCallState] = (0, import_react.useState)("idle");
@@ -114599,7 +116730,7 @@ function getCardinalDirection(deg) {
 	][Math.round((deg % 360 + 360) % 360 / 45) % 8];
 }
 function SafetyAndDisasterView() {
-	const { activeScreen, setActiveScreen, userProfile, contacts, consentedLocation, locationConsent, locationLoading, locationError, grantGpsLocation, setManualConsentedLocation, stopLocationSharing, toggleAutoTravelUpdate, emergencyContacts, addEmergencyContact, removeEmergencyContact, clearAllEmergencyContacts, sosAlerts, triggerSosAlert, resolveSosAlert, sosTrackingExpiresAtMs, sosLastTrackSyncAtMs, homeLocation, saveHomeLocation, clearHomeLocation, disasterAlerts, disasterFeedErrors, refreshDisasterAlerts, triggerQuickSosOneTap, triggerLongPressSosSiren, appLanguage } = usePkChat();
+	const { activeScreen, setActiveScreen, userProfile, consentedLocation, locationConsent, locationLoading, locationError, grantGpsLocation, setManualConsentedLocation, stopLocationSharing, toggleAutoTravelUpdate, emergencyContacts, addEmergencyContact, removeEmergencyContact, clearAllEmergencyContacts, sosAlerts, triggerSosAlert, resolveSosAlert, sosTrackingExpiresAtMs, sosLastTrackSyncAtMs, homeLocation, saveHomeLocation, clearHomeLocation, disasterAlerts, disasterFeedErrors, refreshDisasterAlerts, triggerQuickSosOneTap, triggerLongPressSosSiren, appLanguage } = usePkChat();
 	(0, import_react.useEffect)(() => {
 		if (activeScreen !== "disaster_alerts" || disasterAlerts.length === 0) return;
 		markOfficialIdsRead(userProfile?.uid, disasterAlerts.map((a) => `disaster_${a.alertId}`));
@@ -115818,6 +117949,10 @@ function SettingsAndBillingView() {
 	const [antiDebugGuard, setAntiDebugGuard] = (0, import_react.useState)(() => securityShield.isAntiDebugEnabled());
 	const [storageClearMessage, setStorageClearMessage] = (0, import_react.useState)(null);
 	const [storageStatsTick, setStorageStatsTick] = (0, import_react.useState)(0);
+	const [settingsViewMode, setSettingsViewMode] = (0, import_react.useState)("hub");
+	const [settingsSearchOpen, setSettingsSearchOpen] = (0, import_react.useState)(false);
+	const [settingsSearchQuery, setSettingsSearchQuery] = (0, import_react.useState)("");
+	const [inviteToast, setInviteToast] = (0, import_react.useState)(null);
 	const { t, isRtl, loadingPack } = useAppI18n();
 	const [langSearchQuery, setLangSearchQuery] = (0, import_react.useState)("");
 	const [refreshingCatalog, setRefreshingCatalog] = (0, import_react.useState)(false);
@@ -115840,9 +117975,25 @@ function SettingsAndBillingView() {
 		};
 		window.addEventListener(BRAND_THEME_EVENT, onBrandTheme);
 		window.addEventListener(WALLPAPER_FIT_EVENT, onWallpaperFit);
+		const onOpenSection = (ev) => {
+			const targetId = ev.detail;
+			if (targetId === "hub") {
+				setSettingsViewMode("hub");
+				return;
+			}
+			setSettingsViewMode("profile_edit");
+			if (targetId) window.setTimeout(() => {
+				document.getElementById(targetId)?.scrollIntoView({
+					behavior: "smooth",
+					block: "start"
+				});
+			}, 90);
+		};
+		window.addEventListener("pkchat-open-settings-section", onOpenSection);
 		return () => {
 			window.removeEventListener(BRAND_THEME_EVENT, onBrandTheme);
 			window.removeEventListener(WALLPAPER_FIT_EVENT, onWallpaperFit);
+			window.removeEventListener("pkchat-open-settings-section", onOpenSection);
 		};
 	}, []);
 	const [billingBusy, setBillingBusy] = (0, import_react.useState)(false);
@@ -116144,6 +118295,15 @@ function SettingsAndBillingView() {
 		}
 	}, [emergencyContacts]);
 	const activeSettingsWallpaperUrl = PK_WORLD_PEACE_WALLPAPER_URL;
+	const settingsSubScreenTitle = {
+		privacy_security: "Privacy, Storage & Data",
+		wallpaper_gallery: "Chats & Wallpapers",
+		translation_settings: "App Language",
+		help_support: "Help & Support",
+		subscription: "Subscription & VIP",
+		payment_status: "Subscription & VIP",
+		app_lock: "App Lock"
+	};
 	const renderSettingsShell = (children) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		className: "relative min-h-full overflow-hidden bg-[#d7efff] dark:from-[#0b141a] dark:via-slate-950 dark:to-slate-900",
 		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -116157,9 +118317,24 @@ function SettingsAndBillingView() {
 				className: "w-full h-full object-cover object-center opacity-75 dark:opacity-35",
 				referrerPolicy: "no-referrer"
 			}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-gradient-to-b from-[#d7efff]/26 via-[#dff1ff]/18 to-[#d7efff]/32 dark:from-slate-950/70 dark:via-slate-950/60 dark:to-slate-950/75" })]
-		}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "relative z-10",
-			children
+			children: [activeScreen !== "profile" && settingsSubScreenTitle[activeScreen] && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "sticky top-0 z-20 h-[56px] min-h-[56px] px-3 sm:px-5 bg-[#e6f5ff]/92 dark:bg-[#0b141a]/92 backdrop-blur-2xl border-b border-white/70 dark:border-sky-400/15 flex items-center gap-3",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: () => {
+						setSettingsViewMode("hub");
+						setActiveScreen("profile");
+					},
+					"aria-label": "Back to Settings",
+					className: "w-[40px] h-[40px] rounded-full hover:bg-sky-200/50 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0 transition-colors",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+					className: "text-[18px] font-semibold text-slate-900 dark:text-white truncate",
+					children: settingsSubScreenTitle[activeScreen]
+				})]
+			}), children]
 		})]
 	});
 	if (activeScreen === "translation_settings") {
@@ -116693,25 +118868,259 @@ function SettingsAndBillingView() {
 				setProfileError(err instanceof Error ? err.message : "Unable to save profile.");
 			}
 		};
+		const handleInviteFriend = async () => {
+			const shareText = `Join me on PK Chat (com.pkset.app) for real-time translated chats, crystal-clear calls, and PK Chat Live! ${window.location.origin}`;
+			try {
+				if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+					await navigator.share({
+						title: "Join me on PK Chat",
+						text: "Chat, call, and connect on PK Chat!",
+						url: window.location.origin
+					});
+					setInviteToast("Invite sheet opened — share PK Chat with your friends!");
+				} else if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+					await navigator.clipboard.writeText(shareText);
+					setInviteToast("PK Chat invite link copied to clipboard!");
+				} else setInviteToast("Share PK Chat: " + window.location.origin);
+			} catch {
+				setInviteToast("Share PK Chat: " + window.location.origin);
+			}
+			window.setTimeout(() => setInviteToast(null), 3500);
+		};
+		const openProfileDetailSection = (scrollTargetId, openAvatarEditor) => {
+			setSettingsViewMode("profile_edit");
+			if (openAvatarEditor) window.setTimeout(() => setPhotoEditorMode("avatar"), 60);
+			else if (scrollTargetId) window.setTimeout(() => {
+				document.getElementById(scrollTargetId)?.scrollIntoView({
+					behavior: "smooth",
+					block: "start"
+				});
+			}, 80);
+		};
+		const filteredSettingsRows = [
+			{
+				key: "account",
+				title: "Account",
+				subtitle: "Security notifications, change number, phone discovery",
+				icon: KeyRound,
+				onClick: () => openProfileDetailSection("profile-dob-input")
+			},
+			{
+				key: "privacy",
+				title: "Privacy",
+				subtitle: "Block contacts, disappearing messages, app lock",
+				icon: Lock,
+				onClick: () => setActiveScreen("privacy_security")
+			},
+			{
+				key: "avatar",
+				title: "Avatar",
+				subtitle: "Create, edit, profile photo",
+				icon: Smile,
+				onClick: () => openProfileDetailSection(void 0, true)
+			},
+			{
+				key: "chats",
+				title: "Chats",
+				subtitle: "Theme, wallpapers, chat history",
+				icon: MessageSquare,
+				onClick: () => setActiveScreen("wallpaper_gallery")
+			},
+			{
+				key: "notifications",
+				title: "Notifications",
+				subtitle: "Message, group & call tones, Do Not Disturb",
+				icon: Bell,
+				onClick: () => openProfileDetailSection("audio-tone-settings-section")
+			},
+			{
+				key: "storage",
+				title: "Storage and data",
+				subtitle: `Network usage (${dataPackageMode.replace(/_/g, " ")}), auto-download`,
+				icon: Database,
+				onClick: () => setActiveScreen("privacy_security")
+			},
+			{
+				key: "app_language",
+				title: "App language",
+				subtitle: (() => {
+					const found = worldLanguages.find((l) => l.code === appLanguage);
+					return found ? `${found.nativeName} (${found.name}) · 130+ languages` : `${userProfile?.preferredLanguageName || appLanguage.toUpperCase()} · 130+ languages`;
+				})(),
+				icon: Globe,
+				onClick: () => setActiveScreen("translation_settings")
+			},
+			{
+				key: "help",
+				title: "Help",
+				subtitle: "Help center, contact us, privacy policy",
+				icon: CircleQuestionMark,
+				onClick: () => setActiveScreen("help_support")
+			},
+			{
+				key: "invite",
+				title: "Invite a friend",
+				subtitle: "Share PK Chat with your contacts",
+				icon: UserPlus,
+				onClick: () => void handleInviteFriend()
+			}
+		].filter((row) => {
+			const q = settingsSearchQuery.trim().toLowerCase();
+			if (!q) return true;
+			return row.title.toLowerCase().includes(q) || row.subtitle.toLowerCase().includes(q);
+		});
+		if (settingsViewMode === "hub") return renderSettingsShell(/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "max-w-2xl mx-auto min-h-[calc(100dvh-7.5rem)] flex flex-col bg-white/82 dark:bg-[#0b141a]/92 backdrop-blur-2xl sm:my-4 sm:rounded-3xl sm:border sm:border-white/75 sm:dark:border-sky-400/15 sm:shadow-[0_12px_36px_rgba(14,165,233,0.14)] overflow-hidden",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "h-[56px] min-h-[56px] px-3 sm:px-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-2 bg-[#edf7ff]/90 dark:bg-[#111b21]/95",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2.5 min-w-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setActiveScreen("chat_list"),
+							"aria-label": "Back to Chats",
+							className: "w-[40px] h-[40px] rounded-full hover:bg-sky-200/50 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+							className: "text-[20px] font-semibold text-slate-900 dark:text-white truncate",
+							children: "Settings"
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => {
+							setSettingsSearchOpen((v) => !v);
+							setSettingsSearchQuery("");
+						},
+						"aria-label": "Search settings",
+						className: "w-[40px] h-[40px] rounded-full hover:bg-sky-200/50 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Search, { className: "w-[22px] h-[22px]" })
+					})]
+				}),
+				settingsSearchOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "px-4 py-2.5 border-b border-sky-200/60 dark:border-white/10 bg-sky-50/70 dark:bg-[#182229]",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+						type: "search",
+						autoFocus: true,
+						value: settingsSearchQuery,
+						onChange: (e) => setSettingsSearchQuery(e.target.value),
+						placeholder: "Search settings...",
+						className: "w-full px-3.5 py-2 rounded-full bg-white/95 dark:bg-[#202c33] border border-sky-200/80 dark:border-white/10 text-[14px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#38BDF8]"
+					})
+				}),
+				inviteToast && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					role: "status",
+					className: "mx-4 mt-3 px-4 py-2.5 rounded-2xl bg-sky-50 dark:bg-sky-950/60 border border-sky-300/80 dark:border-sky-700 text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8]",
+					children: inviteToast
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "px-4 py-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-3",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setSettingsViewMode("profile_edit"),
+						className: "flex-1 min-w-0 flex items-center gap-4 text-left rounded-2xl p-1 -m-1 hover:bg-sky-50/80 dark:hover:bg-white/5 transition-colors",
+						"aria-label": "Edit personal profile",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserAvatar, {
+							src: currentAvatar,
+							name: userProfile?.fullName || "PK Chat Member",
+							size: "lg",
+							className: "!w-[64px] !h-[64px] ring-2 ring-[#38BDF8]/60 shrink-0"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0 flex-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[18px] font-semibold text-slate-900 dark:text-white truncate leading-snug",
+								children: userProfile?.fullName || "PK Chat Member"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[14px] text-slate-500 dark:text-slate-400 truncate mt-0.5",
+								children: userProfile?.about || editAbout || "Hey there! I am using PK Chat."
+							})]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: () => setQrModalTab("my_code"),
+						"aria-label": "Open my PK Chat QR code",
+						title: "My QR Code",
+						className: "w-[44px] h-[44px] rounded-full pk-sky-glass-pill flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0 transition-transform active:scale-95",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(QrCode, { className: "w-[22px] h-[22px]" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex-1 divide-y divide-sky-100/80 dark:divide-white/5",
+					children: filteredSettingsRows.map((row) => {
+						const Icon = row.icon;
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							onClick: row.onClick,
+							className: "w-full min-h-[64px] px-4 py-3 flex items-center gap-4 text-left hover:bg-sky-50/85 dark:hover:bg-white/5 active:bg-sky-100/70 transition-colors",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "w-[40px] h-[40px] rounded-full bg-sky-100/80 dark:bg-sky-950/60 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { className: "w-[22px] h-[22px]" })
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0 flex-1",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-[16px] font-medium text-slate-900 dark:text-white leading-tight truncate",
+										children: row.title
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-[13px] text-slate-500 dark:text-slate-400 leading-snug truncate mt-0.5",
+										children: row.subtitle
+									})]
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChevronRight, { className: "w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" })
+							]
+						}, row.key);
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "py-6 text-center border-t border-sky-100/70 dark:border-white/5",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[12px] text-slate-500 dark:text-slate-400",
+						children: "from"
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "text-[14px] font-bold tracking-wide text-[#0284C7] dark:text-[#38BDF8] mt-0.5",
+						children: "PK Chat"
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)(QrCodeModal, {
+					open: qrModalTab !== null,
+					initialTab: qrModalTab || "my_code",
+					onClose: () => setQrModalTab(null)
+				})
+			]
+		}));
 		return renderSettingsShell(/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "p-4 sm:p-5 lg:p-8 max-w-4xl space-y-6",
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex flex-wrap items-center justify-between gap-3",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-						className: "text-2xl font-bold text-slate-900 dark:text-white",
-						children: "Personal Profile & PK Chat Settings"
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
-						className: "text-xs text-slate-500 dark:text-slate-400",
-						children: [
-							"Real-time multi-device sync · Sync #",
-							profileMedia?.syncVersion ?? 1,
-							" · Frosted World-Peace theme & server-verified privacy"
-						]
-					})] }), profileSyncLoading && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: "px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-[#0284c7] dark:text-[#38bdf8] text-xs font-semibold flex items-center gap-1.5",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-3.5 h-3.5 animate-spin" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Syncing across devices..." })]
-					})]
+					className: "flex items-center gap-3 pb-2 border-b border-sky-200/70 dark:border-white/10",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => setSettingsViewMode("hub"),
+							"aria-label": "Back to Settings",
+							className: "w-[40px] h-[40px] rounded-full hover:bg-sky-200/60 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-[22px] h-[22px]" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0 flex-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+								className: "text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate",
+								children: "Personal Profile & PK Chat Settings"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-xs text-slate-500 dark:text-slate-400 truncate",
+								children: [
+									"Real-time multi-device sync · Sync #",
+									profileMedia?.syncVersion ?? 1,
+									" · Frosted World-Peace theme & server-verified privacy"
+								]
+							})]
+						}),
+						profileSyncLoading && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-[#0284c7] dark:text-[#38bdf8] text-xs font-semibold flex items-center gap-1.5 shrink-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-3.5 h-3.5 animate-spin" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Syncing..." })]
+						})
+					]
 				}),
 				(profileError || profileSyncError) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-xs text-rose-800 dark:text-rose-200",
@@ -116982,7 +119391,7 @@ function SettingsAndBillingView() {
 								]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								"aria-label": "WhatsApp Settings Directory",
+								"aria-label": "PK Chat Settings Directory",
 								className: "rounded-2xl bg-[#dff1ff]/82 dark:bg-slate-950 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 divide-y divide-[#bae6fd]/70 dark:divide-slate-800 overflow-hidden text-xs",
 								children: [
 									{
@@ -117089,7 +119498,7 @@ function SettingsAndBillingView() {
 												children: "Settings · Notifications & Ringtones (Unified for PK Chat & PK Live Class)"
 											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
 												className: "text-[11px] text-slate-500 dark:text-slate-400",
-												children: "Distinctive PK CHAT continuous incoming call melodies & crisp signature chimes — zero WhatsApp tones"
+												children: "Distinctive PK Chat continuous incoming call melodies & crisp signature chimes"
 											})] })]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex flex-wrap items-center gap-2",
@@ -119293,7 +121702,7 @@ function AdminDashboardView() {
 	const [approvalExplanation, setApprovalExplanation] = (0, import_react.useState)("Anomalous payload/rate spike was isolated cleanly. Automated checks verified zero user data exposure.");
 	const [approvalChanges, setApprovalChanges] = (0, import_react.useState)("Apply stricter rate-limit threshold on public endpoints and transition system cleanly out of LOCKDOWN.");
 	const [approvalDiff, setApprovalDiff] = (0, import_react.useState)("- maxRequestsPerMinute: 120\n+ maxRequestsPerMinute: 60\n+ validateCardPayloadStrict: true");
-	const [approvalTestResults, setApprovalTestResults] = (0, import_react.useState)("ESLint security rules passed (0 errors); API auth & rate guards verified.");
+	const [approvalTestResults] = (0, import_react.useState)("ESLint security rules passed (0 errors); API auth & rate guards verified.");
 	const [adReviewQueue, setAdReviewQueue] = (0, import_react.useState)([]);
 	const [adPricingConfig, setAdPricingConfig] = (0, import_react.useState)(null);
 	const [smallPriceInput, setSmallPriceInput] = (0, import_react.useState)("5");
@@ -122318,7 +124727,7 @@ function StatusUpdatesView() {
 	const [statusScheduleAt, setStatusScheduleAt] = (0, import_react.useState)(() => toLocalDateTimeInputValue(getTonightMidnightDate()));
 	const [cameraMode, setCameraMode] = (0, import_react.useState)("idle");
 	const [recordingVideo, setRecordingVideo] = (0, import_react.useState)(false);
-	const [recordingSeconds, setRecordingSeconds] = (0, import_react.useState)(0);
+	const [, setRecordingSeconds] = (0, import_react.useState)(0);
 	const liveVideoRef = (0, import_react.useRef)(null);
 	const mediaStreamRef = (0, import_react.useRef)(null);
 	const recorderRef = (0, import_react.useRef)(null);
@@ -122348,6 +124757,7 @@ function StatusUpdatesView() {
 	const [replyBusy, setReplyBusy] = (0, import_react.useState)(false);
 	const [reactionToast, setReactionToast] = (0, import_react.useState)(null);
 	const storyVideoRef = (0, import_react.useRef)(null);
+	const returnScreenAfterViewerRef = (0, import_react.useRef)(null);
 	const contactOptions = (0, import_react.useMemo)(() => {
 		const map = /* @__PURE__ */ new Map();
 		contacts.filter((c) => !c.blocked && c.contactUid !== uid).forEach((c) => {
@@ -122686,9 +125096,9 @@ function StatusUpdatesView() {
 		viewerAuthorUid
 	]);
 	const activeStory = viewerStack[viewerIndex] || null;
-	const openStoryGroup = (authorUid, startUnseen = true) => {
+	const openStoryGroup = (0, import_react.useCallback)((authorUid, startUnseen = true) => {
 		const stack = authorUid === uid ? myStatuses : (recentGroups.find((g) => g.userId === authorUid) || viewedGroups.find((g) => g.userId === authorUid))?.statuses || [];
-		if (stack.length === 0) return;
+		if (stack.length === 0) return false;
 		let initialIdx = 0;
 		if (startUnseen && authorUid !== uid) {
 			const firstUnseenIdx = stack.findIndex((s) => !s.viewedByUids?.includes(uid));
@@ -122701,13 +125111,52 @@ function StatusUpdatesView() {
 		setViewersDrawerOpen(false);
 		setReplyText("");
 		setReactionToast(null);
-	};
+		return true;
+	}, [
+		myStatuses,
+		recentGroups,
+		uid,
+		viewedGroups
+	]);
+	(0, import_react.useEffect)(() => {
+		const consumePendingAuthor = () => {
+			try {
+				const pendingUid = window.sessionStorage.getItem("pkchat_pending_status_author_uid");
+				const returnScreen = window.sessionStorage.getItem("pkchat_status_return_screen");
+				if (!pendingUid) return;
+				if (openStoryGroup(pendingUid, true)) {
+					returnScreenAfterViewerRef.current = returnScreen;
+					window.sessionStorage.removeItem("pkchat_pending_status_author_uid");
+					window.sessionStorage.removeItem("pkchat_status_return_screen");
+				}
+			} catch {}
+		};
+		consumePendingAuthor();
+		const onOpenAuthor = (ev) => {
+			const detail = ev.detail;
+			if (!detail?.authorUid) return;
+			if (openStoryGroup(detail.authorUid, true)) {
+				returnScreenAfterViewerRef.current = detail.returnScreen || null;
+				try {
+					window.sessionStorage.removeItem("pkchat_pending_status_author_uid");
+					window.sessionStorage.removeItem("pkchat_status_return_screen");
+				} catch {}
+			}
+		};
+		window.addEventListener("pkchat-open-status-author", onOpenAuthor);
+		return () => {
+			window.removeEventListener("pkchat-open-status-author", onOpenAuthor);
+		};
+	}, [openStoryGroup]);
 	const closeViewer = (0, import_react.useCallback)(() => {
 		setViewerAuthorUid(null);
 		setViewerIndex(0);
 		setViewersDrawerOpen(false);
 		setViewerPaused(false);
-	}, []);
+		const returnScreen = returnScreenAfterViewerRef.current;
+		returnScreenAfterViewerRef.current = null;
+		if (returnScreen) setActiveScreen(returnScreen);
+	}, [setActiveScreen]);
 	const handleNextStory = (0, import_react.useCallback)(() => {
 		if (viewerIndex + 1 < viewerStack.length) {
 			setViewerIndex((i) => i + 1);
@@ -126988,25 +129437,37 @@ function ClassWhiteboardView() {
 				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "rounded-2xl bg-[#e3f3ff]/78 dark:bg-[#0f172a] backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-sm",
+				className: "rounded-2xl bg-[#e3f3ff]/82 dark:bg-[#0f172a] backdrop-blur-2xl border border-white/70 dark:border-sky-400/20 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-[0_6px_22px_rgba(14,165,233,0.12)]",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "space-y-1 min-w-0",
+					className: "space-y-1.5 min-w-0",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex flex-wrap items-center gap-2",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "w-8 h-8 rounded-xl bg-gradient-to-br from-[#0284c7] to-[#38bdf8] text-white flex items-center justify-center shrink-0",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkLiveClassIcon, { className: "w-4 h-4" })
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
-								className: "text-lg font-bold text-slate-900 dark:text-white truncate",
-								children: roomTitle
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[11px] font-semibold",
-								children: roomState?.mediaTier === "4k_uhd" ? "4K Adaptive · Lip-Sync" : "HD Adaptive"
-							})
-						]
+						className: "flex flex-wrap items-center gap-2.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "w-10 h-10 rounded-2xl pk-sky-glass-btn text-white flex items-center justify-center shrink-0",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PkLiveClassIcon, { className: "w-5 h-5" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex flex-wrap items-center gap-2",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", {
+										className: "text-[18px] font-bold text-slate-900 dark:text-white truncate leading-tight",
+										children: "PK Chat Live"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-2 py-0.5 rounded-full pk-sky-glass-pill text-[#0284C7] dark:text-[#38BDF8] text-[11px] font-bold",
+										children: "LIVE"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[11px] font-semibold",
+										children: roomState?.mediaTier === "4k_uhd" ? "4K Adaptive · Lip-Sync" : "HD Adaptive"
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-[12px] text-slate-600 dark:text-slate-400 truncate mt-0.5",
+								children: [roomTitle, " · Live Video Rooms, Interactive Whiteboard & 130+ Subtitles"]
+							})]
+						})]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex flex-wrap items-center gap-2 text-xs",
 						children: [

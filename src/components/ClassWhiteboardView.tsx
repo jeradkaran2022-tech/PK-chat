@@ -1931,19 +1931,29 @@ export function ClassWhiteboardView() {
         </div>
       </div>
 
-      {/* Meeting Link & Room Controls Bar */}
-      <div className="rounded-2xl bg-[#e3f3ff]/78 dark:bg-[#0f172a] backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-sm">
-        <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#0284c7] to-[#38bdf8] text-white flex items-center justify-center shrink-0">
-              <PkLiveClassIcon className="w-4 h-4" />
+      {/* Dedicated PK Chat Live Header & Meeting Room Bar (WhatsApp Communities-Slot Replacement) */}
+      <div className="rounded-2xl bg-[#e3f3ff]/82 dark:bg-[#0f172a] backdrop-blur-2xl border border-white/70 dark:border-sky-400/20 p-3.5 sm:p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 shadow-[0_6px_22px_rgba(14,165,233,0.12)]">
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="w-10 h-10 rounded-2xl pk-sky-glass-btn text-white flex items-center justify-center shrink-0">
+              <PkLiveClassIcon className="w-5 h-5" />
             </span>
-            <h1 className="text-lg font-bold text-slate-900 dark:text-white truncate">
-              {roomTitle}
-            </h1>
-            <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[11px] font-semibold">
-              {roomState?.mediaTier === '4k_uhd' ? '4K Adaptive · Lip-Sync' : 'HD Adaptive'}
-            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-[18px] font-bold text-slate-900 dark:text-white truncate leading-tight">
+                  PK Chat Live
+                </h1>
+                <span className="px-2 py-0.5 rounded-full pk-sky-glass-pill text-[#0284C7] dark:text-[#38BDF8] text-[11px] font-bold">
+                  LIVE
+                </span>
+                <span className="px-2 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/60 text-sky-800 dark:text-sky-300 text-[11px] font-semibold">
+                  {roomState?.mediaTier === '4k_uhd' ? '4K Adaptive · Lip-Sync' : 'HD Adaptive'}
+                </span>
+              </div>
+              <p className="text-[12px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                {roomTitle} · Live Video Rooms, Interactive Whiteboard &amp; 130+ Subtitles
+              </p>
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-slate-800 font-mono text-[#0284c7] dark:text-[#38bdf8]">

@@ -4,7 +4,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  CircleDot,
   Clock,
   Download,
   Eye,
@@ -20,10 +19,8 @@ import {
   Settings,
   Shield,
   Smile,
-  Square,
   Star,
   Trash2,
-  Type,
   Users,
   Video,
   X,
@@ -163,7 +160,7 @@ export function StatusUpdatesView() {
   // Camera capture (Photo Snapshot & Video Recording)
   const [cameraMode, setCameraMode] = useState<'idle' | 'photo' | 'video'>('idle');
   const [recordingVideo, setRecordingVideo] = useState(false);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [, setRecordingSeconds] = useState(0);
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -197,6 +194,7 @@ export function StatusUpdatesView() {
   const [replyBusy, setReplyBusy] = useState(false);
   const [reactionToast, setReactionToast] = useState<string | null>(null);
   const storyVideoRef = useRef<HTMLVideoElement | null>(null);
+  const returnScreenAfterViewerRef = useRef<'chat_list' | 'individual_chat' | 'group_chat' | null>(null);
 
   const contactOptions = useMemo(() => {
     const map = new Map<string, { uid: string; name: string; country: string; lang: string }>();
@@ -597,35 +595,92 @@ export function StatusUpdatesView() {
 
   const activeStory = viewerStack[viewerIndex] || null;
 
-  const openStoryGroup = (authorUid: string, startUnseen = true) => {
-    const stack =
-      authorUid === uid
-        ? myStatuses
-        : (
-            recentGroups.find((g) => g.userId === authorUid) ||
-            viewedGroups.find((g) => g.userId === authorUid)
-          )?.statuses || [];
-    if (stack.length === 0) return;
-    let initialIdx = 0;
-    if (startUnseen && authorUid !== uid) {
-      const firstUnseenIdx = stack.findIndex((s) => !s.viewedByUids?.includes(uid));
-      if (firstUnseenIdx >= 0) initialIdx = firstUnseenIdx;
-    }
-    setViewerAuthorUid(authorUid);
-    setViewerIndex(initialIdx);
-    setViewerPaused(false);
-    setProgressPct(0);
-    setViewersDrawerOpen(false);
-    setReplyText('');
-    setReactionToast(null);
-  };
+  const openStoryGroup = useCallback(
+    (authorUid: string, startUnseen = true) => {
+      const stack =
+        authorUid === uid
+          ? myStatuses
+          : (
+              recentGroups.find((g) => g.userId === authorUid) ||
+              viewedGroups.find((g) => g.userId === authorUid)
+            )?.statuses || [];
+      if (stack.length === 0) return false;
+      let initialIdx = 0;
+      if (startUnseen && authorUid !== uid) {
+        const firstUnseenIdx = stack.findIndex((s) => !s.viewedByUids?.includes(uid));
+        if (firstUnseenIdx >= 0) initialIdx = firstUnseenIdx;
+      }
+      setViewerAuthorUid(authorUid);
+      setViewerIndex(initialIdx);
+      setViewerPaused(false);
+      setProgressPct(0);
+      setViewersDrawerOpen(false);
+      setReplyText('');
+      setReactionToast(null);
+      return true;
+    },
+    [myStatuses, recentGroups, uid, viewedGroups]
+  );
+
+  // Auto-open a specific contact's status viewer when tapped via their Sky-Blue Status Ring in the Chats list
+  useEffect(() => {
+    const consumePendingAuthor = () => {
+      try {
+        const pendingUid = window.sessionStorage.getItem('pkchat_pending_status_author_uid');
+        const returnScreen = window.sessionStorage.getItem('pkchat_status_return_screen') as
+          | 'chat_list'
+          | 'individual_chat'
+          | 'group_chat'
+          | null;
+        if (!pendingUid) return;
+        const opened = openStoryGroup(pendingUid, true);
+        if (opened) {
+          returnScreenAfterViewerRef.current = returnScreen;
+          window.sessionStorage.removeItem('pkchat_pending_status_author_uid');
+          window.sessionStorage.removeItem('pkchat_status_return_screen');
+        }
+      } catch {
+        // Non-fatal storage restriction
+      }
+    };
+
+    consumePendingAuthor();
+
+    const onOpenAuthor = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        authorUid?: string;
+        returnScreen?: 'chat_list' | 'individual_chat' | 'group_chat';
+      }>).detail;
+      if (!detail?.authorUid) return;
+      const opened = openStoryGroup(detail.authorUid, true);
+      if (opened) {
+        returnScreenAfterViewerRef.current = detail.returnScreen || null;
+        try {
+          window.sessionStorage.removeItem('pkchat_pending_status_author_uid');
+          window.sessionStorage.removeItem('pkchat_status_return_screen');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    window.addEventListener('pkchat-open-status-author', onOpenAuthor);
+    return () => {
+      window.removeEventListener('pkchat-open-status-author', onOpenAuthor);
+    };
+  }, [openStoryGroup]);
 
   const closeViewer = useCallback(() => {
     setViewerAuthorUid(null);
     setViewerIndex(0);
     setViewersDrawerOpen(false);
     setViewerPaused(false);
-  }, []);
+    const returnScreen = returnScreenAfterViewerRef.current;
+    returnScreenAfterViewerRef.current = null;
+    if (returnScreen) {
+      setActiveScreen(returnScreen);
+    }
+  }, [setActiveScreen]);
 
   const handleNextStory = useCallback(() => {
     if (viewerIndex + 1 < viewerStack.length) {

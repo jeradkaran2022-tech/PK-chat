@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertOctagon,
   CheckCircle2,
@@ -52,7 +52,6 @@ export function SafetyAndDisasterView() {
     activeScreen,
     setActiveScreen,
     userProfile,
-    contacts,
     consentedLocation,
     locationConsent,
     locationLoading,

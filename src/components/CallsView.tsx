@@ -57,7 +57,6 @@ import {
   publishIceCandidateToRtdb,
   subscribeIceCandidatesFromRtdb,
 } from '../lib/realtimeDb';
-import { BRAND_LOGO_URL } from '../data/constants';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { usePkChat } from '../context/PkChatContext';
 import { useAppI18n } from '../lib/i18n';
@@ -77,7 +76,6 @@ import {
   getSelectedRingtonePreset,
   setRingbackSpeakerMode,
   startOutgoingRingbackLoop,
-  startRingingLoop,
   stopOutgoingRingbackLoop,
   stopRingingLoop,
 } from '../lib/audioTones';
@@ -135,8 +133,6 @@ export function CallsView() {
     weatherSnapshot,
     intentionalDataOff,
     emergencyContacts,
-    userSettings,
-    wallpapers,
   } = usePkChat();
 
   const { t } = useAppI18n();

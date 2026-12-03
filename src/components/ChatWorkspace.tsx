@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   Ban,
   BarChart3,
@@ -10,8 +9,10 @@ import {
   Camera,
   Check,
   CheckCheck,
+  ChevronUp,
   Clock,
   Copy,
+  Delete,
   Download,
   Edit3,
   Eye,
@@ -32,7 +33,6 @@ import {
   Paperclip,
   Pause,
   Phone,
-  PhoneCall,
   Pin,
   Play,
   QrCode,
@@ -44,9 +44,7 @@ import {
   Shield,
   ShieldCheck,
   Smile,
-  Square,
   Star,
-  Sun,
   Trash2,
   Unlock,
   User,
@@ -58,7 +56,6 @@ import {
 } from 'lucide-react';
 import { Timestamp } from 'firebase/firestore';
 import {
-  BUBBLE_COLOR_OPTIONS,
   BUILT_IN_WALLPAPERS,
   COUNTRIES,
   LANGUAGES,
@@ -86,7 +83,6 @@ import {
   getUniversalBroadcastPresets,
   getUniversalCelebrationCards,
 } from '../data/festivals';
-import { tryReadAndroidBridgeGps } from '../lib/offlineSmsSos';
 import { getFastAccurateGps } from '../lib/connectivityAndDnd';
 import { FestivalCanvasOverlay } from './FestivalCanvasOverlay';
 import { TajMahalTributeModal } from './TajMahalTributeModal';
@@ -102,12 +98,18 @@ import {
   triggerMediaDownload,
 } from '../lib/chatMediaUtils';
 import {
+  WHATSAPP_EMOJI_CATEGORIES,
+  WhatsAppEmojiCategoryId,
+  loadRecentEmojis,
+  recordRecentEmoji,
+  searchWhatsAppEmojis,
+} from '../lib/whatsappEmojis';
+import {
   MediaUploadProgressDetail,
   groupStatusesByAuthor,
   uploadChatMediaFile,
 } from '../lib/statusMedia';
 import {
-  DisappearingTimerOption,
   RTDB_MAX_DATA_URL_CHARS,
   RtdbChatEffectEvent,
   RtdbChatSettings,
@@ -130,15 +132,21 @@ import {
   votePollInRtdb,
 } from '../lib/realtimeDb';
 import {
+  EMOJI_SKIN_TONE_MODIFIERS,
   FULL_SCREEN_EFFECT_CONFIG,
   FullScreenEffectType,
   QUICK_REACTION_EMOJIS,
   SOUNDMOJIS,
   THREE_D_LIVE_EMOJIS,
+  applySkinToneToEmoji,
   detectFullScreenEmojiEffect,
   getTonightMidnightDate,
   isLarge3DEmojiMessage,
+  isSkinToneEligibleEmoji,
+  loadSavedEmojiSkinTones,
   playSoundmojiAudio,
+  saveEmojiSkinTone,
+  stripSkinToneModifier,
   toLocalDateTimeInputValue,
 } from '../lib/soundmojis';
 import {
@@ -171,8 +179,6 @@ import {
   WallpaperFitMode,
   getLightBrandTheme,
   getWallpaperFitMode,
-  setLightBrandTheme,
-  setWallpaperFitMode,
 } from '../lib/appearanceTheme';
 import {
   OFFICIAL_READ_CHANGED_EVENT,
@@ -243,39 +249,6 @@ const TANGLISH_GREETING_CARDS = [
 ];
 
 type FontStyleOption = 'normal' | 'bold' | 'italic' | 'fancy' | 'mono' | 'caps';
-
-const WHATSAPP_ANIMATED_EMOJIS: ReadonlyArray<{ emoji: string; label: string }> = [
-  { emoji: '❤️', label: 'Heart' },
-  { emoji: '🫂', label: 'Take Care' },
-  { emoji: '😂', label: 'Laugh' },
-  { emoji: '😍', label: 'Love' },
-  { emoji: '🔥', label: 'Fire' },
-  { emoji: '🎉', label: 'Party' },
-  { emoji: '👏', label: 'Clap' },
-  { emoji: '🙏', label: 'Thanks' },
-  { emoji: '😘', label: 'Kiss' },
-  { emoji: '🥳', label: 'Celebrate' },
-  { emoji: '💐', label: 'Flowers' },
-  { emoji: '🎂', label: 'Birthday' },
-  { emoji: '💒', label: 'Wedding' },
-  { emoji: '🕊️', label: 'Peace' },
-  { emoji: '✨', label: 'Sparkle' },
-  { emoji: '💯', label: '100' },
-  { emoji: '😭', label: 'Cry' },
-  { emoji: '🤣', label: 'ROFL' },
-  { emoji: '😎', label: 'Cool' },
-  { emoji: '🫶', label: 'Heart Hands' },
-  { emoji: '🌟', label: 'Star' },
-  { emoji: '🪔', label: 'Lamp' },
-];
-
-const WHATSAPP_STANDARD_EMOJIS = [
-  '😀', '😁', '😂', '🤣', '😊', '😇', '🙂', '😉', '😌', '😍',
-  '🥰', '😘', '😋', '😜', '🤩', '🥳', '😎', '🤔', '🤗', '🫂',
-  '😮', '😢', '😭', '😤', '🙏', '👍', '👎', '👏', '🙌', '🤝',
-  '❤️', '🧡', '💛', '💚', '💙', '💜', '🤍', '💖', '🌹', '💐',
-  '🌸', '🎂', '💍', '💒', '🎁', '🎈', '🎉', '🎊', '🔥', '✨', '⭐', '🕊️',
-];
 
 const THREE_D_EMOJI_CARDS = [
   {
@@ -706,6 +679,137 @@ function PkReadReceiptTick({ isSeen }: { isSeen: boolean }) {
   );
 }
 
+interface ChatListStatusRingInfo {
+  authorUid: string;
+  totalCount: number;
+  unseenCount: number;
+  hasUnseen: boolean;
+}
+
+function ChatListAvatarWithStatusRing({
+  src,
+  name,
+  blocked = false,
+  isOnline = false,
+  statusInfo,
+  size = 'md',
+  onOpenStatus,
+}: {
+  src?: string;
+  name: string;
+  blocked?: boolean;
+  isOnline?: boolean;
+  statusInfo?: ChatListStatusRingInfo | null;
+  size?: 'sm' | 'md';
+  onOpenStatus?: () => void;
+}) {
+  const hasActiveStatus = Boolean(!blocked && statusInfo && statusInfo.totalCount > 0);
+  const count = hasActiveStatus ? Math.min(statusInfo!.totalCount, 12) : 0;
+  const unseenCount = hasActiveStatus ? Math.min(statusInfo!.unseenCount, count) : 0;
+
+  // Fixed outer slot guarantees zero horizontal/vertical shift between ringed and unringed rows
+  const boxSize = size === 'sm' ? 40 : 52;
+  const center = boxSize / 2;
+  const radius = size === 'sm' ? 18.75 : 24.5;
+  const strokeWidth = size === 'sm' ? 2.1 : 2.5;
+  const circumference = 2 * Math.PI * radius;
+  const gap = count > 1 ? (size === 'sm' ? 3.5 : 4.5) : 0;
+  const segLen = count > 0 ? Math.max(5, (circumference - gap * count) / count) : circumference;
+
+  const avatarEl = (
+    <UserAvatar
+      src={src}
+      name={name}
+      blocked={blocked}
+      size={size}
+      className={
+        size === 'sm'
+          ? hasActiveStatus
+            ? '!w-[32px] !h-[32px] ring-[1.5px] ring-white dark:ring-[#111B21]'
+            : '!w-[36px] !h-[36px]'
+          : hasActiveStatus
+            ? '!w-[42px] !h-[42px] ring-[2px] ring-white dark:ring-[#111B21]'
+            : '!w-[48px] !h-[48px]'
+      }
+    />
+  );
+
+  const onlineDot = isOnline ? (
+    <span
+      aria-label="Online"
+      className={`pointer-events-none absolute ${
+        size === 'sm' ? 'bottom-0 right-0 w-2.5 h-2.5' : 'bottom-0.5 right-0.5 w-3 h-3'
+      } rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]`}
+    />
+  ) : null;
+
+  if (!hasActiveStatus) {
+    return (
+      <div
+        className={`relative flex items-center justify-center shrink-0 ${
+          size === 'sm' ? 'w-[40px] h-[40px]' : 'w-[52px] h-[52px]'
+        }`}
+      >
+        {avatarEl}
+        {onlineDot}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      data-status-ring={statusInfo?.hasUnseen ? 'unseen' : 'viewed'}
+      onClick={(ev) => {
+        ev.stopPropagation();
+        onOpenStatus?.();
+      }}
+      onKeyDown={(ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.stopPropagation();
+        }
+      }}
+      aria-label={`View ${name}'s active status`}
+      title={`View ${name}'s active status`}
+      className={`relative rounded-full flex items-center justify-center shrink-0 transition-transform hover:scale-[1.04] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] ${
+        size === 'sm' ? 'w-[40px] h-[40px]' : 'w-[52px] h-[52px]'
+      }`}
+    >
+      <svg
+        className={`pointer-events-none absolute inset-0 -rotate-90 ${
+          statusInfo?.hasUnseen ? 'drop-shadow-[0_0_4px_rgba(14,165,233,0.45)]' : ''
+        }`}
+        width={boxSize}
+        height={boxSize}
+        viewBox={`0 0 ${boxSize} ${boxSize}`}
+        aria-hidden="true"
+      >
+        {Array.from({ length: count }).map((_, idx) => {
+          const isUnseen = idx >= count - unseenCount;
+          const offset = -(idx * (segLen + gap));
+          return (
+            <circle
+              key={idx}
+              cx={center}
+              cy={center}
+              r={radius}
+              fill="none"
+              stroke={isUnseen ? '#0EA5E9' : '#7DD3FC'}
+              strokeOpacity={isUnseen ? 1 : 0.78}
+              strokeWidth={strokeWidth}
+              strokeLinecap="round"
+              strokeDasharray={`${segLen} ${circumference}`}
+              strokeDashoffset={offset}
+            />
+          );
+        })}
+      </svg>
+      {avatarEl}
+      {onlineDot}
+    </button>
+  );
+}
+
 export function ChatWorkspace() {
   const {
     activeScreen,
@@ -724,7 +828,6 @@ export function ChatWorkspace() {
     messages,
     translations,
     activeChatId,
-    activeChatType,
     setActiveChat,
     addContact,
     toggleBlockContact,
@@ -746,7 +849,6 @@ export function ChatWorkspace() {
     offlineOutboxCount,
     flushOfflineOutbox,
     userSettings,
-    updateUserSettings,
     wallpapers,
     languagePref,
     disasterAlerts,
@@ -760,7 +862,6 @@ export function ChatWorkspace() {
     schedulePKPost,
     cancelScheduledPost,
     statuses,
-    weatherSnapshot,
     sharePhotoToManyContacts,
     intentionalDataOff,
     appLanguage,
@@ -769,7 +870,7 @@ export function ChatWorkspace() {
   const [lightBrandTheme, setLightBrandThemeState] = useState<LightBrandTheme>(() =>
     getLightBrandTheme()
   );
-  const [wallpaperFit, setWallpaperFitState] = useState<WallpaperFitMode>(() =>
+  const [, setWallpaperFitState] = useState<WallpaperFitMode>(() =>
     getWallpaperFitMode()
   );
   const [showChatHeaderMenu, setShowChatHeaderMenu] = useState(false);
@@ -780,7 +881,9 @@ export function ChatWorkspace() {
     lastSeenMs: number | null;
   } | null>(null);
   const [micDragOffsetX, setMicDragOffsetX] = useState(0);
+  const [micDragOffsetY, setMicDragOffsetY] = useState(0);
   const micPointerStartXRef = useRef<number | null>(null);
+  const micPointerStartYRef = useRef<number | null>(null);
   const micPointerDownAtRef = useRef<number>(0);
   const micHoldActiveRef = useRef<boolean>(false);
 
@@ -820,17 +923,98 @@ export function ChatWorkspace() {
     [statusGroups.myStatuses, userProfile?.uid]
   );
 
+  const activeStatusByUid = useMemo(() => {
+    const map = new Map<string, ChatListStatusRingInfo>();
+    const myUid = userProfile?.uid || '';
+    if (myUid && statusGroups.myStatuses.length > 0) {
+      map.set(myUid, {
+        authorUid: myUid,
+        totalCount: statusGroups.myStatuses.length,
+        unseenCount: statusGroups.myStatuses.length,
+        hasUnseen: true,
+      });
+    }
+    for (const grp of statusGroups.recentGroups) {
+      map.set(grp.userId, {
+        authorUid: grp.userId,
+        totalCount: grp.statuses.length,
+        unseenCount: grp.unseenCount,
+        hasUnseen: grp.hasUnseen,
+      });
+    }
+    for (const grp of statusGroups.viewedGroups) {
+      if (!map.has(grp.userId)) {
+        map.set(grp.userId, {
+          authorUid: grp.userId,
+          totalCount: grp.statuses.length,
+          unseenCount: 0,
+          hasUnseen: false,
+        });
+      }
+    }
+    return map;
+  }, [statusGroups, userProfile?.uid]);
+
+  const openAuthorStatusViewer = useCallback(
+    (authorUid: string, returnScreen: 'chat_list' | 'individual_chat' | 'group_chat' = 'chat_list') => {
+      if (!authorUid) return;
+      try {
+        window.sessionStorage.setItem('pkchat_pending_status_author_uid', authorUid);
+        window.sessionStorage.setItem('pkchat_status_return_screen', returnScreen);
+      } catch {
+        // Non-fatal storage restriction
+      }
+      window.dispatchEvent(
+        new CustomEvent('pkchat-open-status-author', {
+          detail: { authorUid, returnScreen },
+        })
+      );
+      setActiveScreen('status_updates');
+    },
+    [setActiveScreen]
+  );
+
   const [chatFilter, setChatFilter] = useState<'all' | 'unread' | 'direct' | 'groups'>('all');
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [messageInput, setMessageInput] = useState('');
-  const { t } = useAppI18n();
+  useAppI18n();
   const [showOriginalMap, setShowOriginalMap] = useState<Record<string, boolean>>({});
   const [globalShowOriginal, setGlobalShowOriginal] = useState(
     languagePref?.defaultViewMode === 'original'
   );
   const [showStickers, setShowStickers] = useState(false);
-  const [emojiPickerTab, setEmojiPickerTab] = useState<'3d' | 'soundmojis' | 'emojis' | 'stickers' | 'fonts'>('3d');
+  const [emojiPickerTab, setEmojiPickerTab] = useState<'3d' | 'soundmojis' | 'emojis' | 'stickers' | 'fonts'>('emojis');
+  const [activeEmojiCategory, setActiveEmojiCategory] = useState<WhatsAppEmojiCategoryId>('smileys');
+  const [emojiSearchQuery, setEmojiSearchQuery] = useState('');
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
+  const [savedEmojiSkinTones, setSavedEmojiSkinTones] = useState<Record<string, string>>(() =>
+    loadSavedEmojiSkinTones()
+  );
+  const [skinTonePickerTarget, setSkinTonePickerTarget] = useState<{
+    baseEmoji: string;
+    mode: 'insert' | 'send';
+  } | null>(null);
+  const emojiHoldTimerRef = useRef<number | null>(null);
+  const emojiHoldTriggeredRef = useRef<boolean>(false);
+  const handleBackspaceMessageInput = useCallback(() => {
+    setMessageInput((prev) => {
+      if (!prev) return '';
+      if (typeof Intl !== 'undefined' && 'Segmenter' in Intl) {
+        try {
+          const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+          const parts = Array.from(seg.segment(prev), (s) => s.segment);
+          parts.pop();
+          return parts.join('');
+        } catch {
+          // fallback below
+        }
+      }
+      const chars = Array.from(prev);
+      chars.pop();
+      return chars.join('');
+    });
+  }, []);
   const [sharedChatTheme, setSharedChatTheme] = useState<RtdbSharedChatTheme | null>(null);
   const [localChatThemes, setLocalChatThemes] = useState<Record<string, ChatThemeConfig>>(() =>
     loadLocalChatThemes()
@@ -887,9 +1071,10 @@ export function ChatWorkspace() {
   const [homePhoneBusy, setHomePhoneBusy] = useState(false);
   const [homePhoneStatus, setHomePhoneStatus] = useState<string | null>(null);
 
-  // Voice note recording state (hands-free lock + pre-send audio preview)
+  // Voice note recording state (hands-free lock + pause/resume + pre-send audio preview)
   const [recording, setRecording] = useState(false);
   const [recordLocked, setRecordLocked] = useState(false);
+  const [recordingPaused, setRecordingPaused] = useState(false);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
   const [pendingVoiceNote, setPendingVoiceNote] = useState<{
     blob: Blob;
@@ -913,15 +1098,17 @@ export function ChatWorkspace() {
   useEffect(() => {
     if (!recording) {
       setRecordElapsedSec(0);
+      setRecordingPaused(false);
       recordElapsedRef.current = 0;
       return;
     }
+    if (recordingPaused) return;
     const id = window.setInterval(() => {
       recordElapsedRef.current += 1;
       setRecordElapsedSec(recordElapsedRef.current);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [recording]);
+  }, [recording, recordingPaused]);
 
   useEffect(() => {
     if (voicePreviewAudioRef.current) {
@@ -1117,13 +1304,6 @@ export function ChatWorkspace() {
       greetings: officialGreetings,
     });
   }, [disasterAlerts, notifications, officialGreetings, officialReadVersion, userProfile?.uid]);
-
-  const officialGreetingBroadcast = useMemo(() => {
-    const topGreeting = officialGreetings.find((g) => g.activeToday) || officialGreetings[0];
-    return topGreeting
-      ? `${topGreeting.emoji} ${topGreeting.title} — ${topGreeting.body}`
-      : '🎉 அனைத்து PK Chat பயனர்களுக்கும் அன்பான இனிய வாழ்த்துகள்! Connected cleanly worldwide.';
-  }, [officialGreetings]);
 
   const openOfficialInboxAndMarkRead = useCallback(() => {
     setOfficialInboxOpen(true);
@@ -1336,13 +1516,6 @@ export function ChatWorkspace() {
     );
   }, [activeScreen, activeGroupChat, activeDirectChat, userSettings?.wallpaperId, wallpapers]);
 
-  const activeBubbleStyle = useMemo(() => {
-    return (
-      BUBBLE_COLOR_OPTIONS.find((b) => b.id === userSettings?.bubbleColor)?.bgClass ||
-      BUBBLE_COLOR_OPTIONS[0].bgClass
-    );
-  }, [userSettings?.bubbleColor]);
-
   const resolveDirectChatPartner = (chat: DirectChat | null) => {
     if (!chat) {
       return {
@@ -1451,10 +1624,11 @@ export function ChatWorkspace() {
       if (effectOverlayTimerRef.current !== null) {
         window.clearTimeout(effectOverlayTimerRef.current);
       }
+      const durationMs = FULL_SCREEN_EFFECT_CONFIG[type]?.durationMs ?? 3800;
       effectOverlayTimerRef.current = window.setTimeout(() => {
         setActiveEffectOverlay(null);
         effectOverlayTimerRef.current = null;
-      }, 3200);
+      }, durationMs);
     },
     []
   );
@@ -1596,6 +1770,12 @@ export function ChatWorkspace() {
     setMessageInput('');
     setPendingAttachment(null);
     setShowAttachMenu(false);
+    setShowStickers(false);
+    setSkinTonePickerTarget(null);
+    setEmojiSearchQuery('');
+    if (rawText && isLarge3DEmojiMessage(rawText)) {
+      setRecentEmojis(recordRecentEmoji(rawText.trim()));
+    }
 
     if (activeScreen === 'individual_chat') {
       setTypingStatus(currentChatId, false);
@@ -1675,6 +1855,12 @@ export function ChatWorkspace() {
         ? activeGroupChat?.memberIds || [userProfile?.uid || '']
         : activeDirectChat?.participantIds || [userProfile?.uid || ''];
     setShowStickers(false);
+    setSkinTonePickerTarget(null);
+    setEmojiSearchQuery('');
+    setMessageInput((prev) => (prev.trim() === sticker.trim() ? '' : prev));
+    if (isLarge3DEmojiMessage(sticker)) {
+      setRecentEmojis(recordRecentEmoji(sticker.trim()));
+    }
 
     const detectedEffect = detectFullScreenEmojiEffect(sticker);
     if (soundmojiId) {
@@ -1684,13 +1870,6 @@ export function ChatWorkspace() {
       launchFullScreenEffectOverlay(detectedEffect, sticker, soundmojiId);
       void triggerChatEffectInRtdb(currentChatId, {
         effectType: detectedEffect,
-        emoji: sticker,
-        soundmojiId,
-        senderUid: userProfile.uid,
-      });
-    } else if (soundmojiId && userProfile?.uid) {
-      void triggerChatEffectInRtdb(currentChatId, {
-        effectType: 'sparks',
         emoji: sticker,
         soundmojiId,
         senderUid: userProfile.uid,
@@ -2261,8 +2440,12 @@ export function ChatWorkspace() {
     recordCancelledRef.current = true;
     recordAutoSendRef.current = false;
     micHoldActiveRef.current = false;
+    micPointerStartXRef.current = null;
+    micPointerStartYRef.current = null;
     setMicDragOffsetX(0);
+    setMicDragOffsetY(0);
     setRecordLocked(false);
+    setRecordingPaused(false);
     setRecording(false);
     mediaRecorderRef.current.stop();
   };
@@ -2272,10 +2455,32 @@ export function ChatWorkspace() {
     recordCancelledRef.current = false;
     recordAutoSendRef.current = true;
     micHoldActiveRef.current = false;
+    micPointerStartXRef.current = null;
+    micPointerStartYRef.current = null;
     setMicDragOffsetX(0);
+    setMicDragOffsetY(0);
     setRecordLocked(false);
+    setRecordingPaused(false);
     setRecording(false);
     mediaRecorderRef.current.stop();
+  };
+
+  const handleTogglePauseRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (!recording || !rec) return;
+    try {
+      if (rec.state === 'recording' && typeof rec.pause === 'function') {
+        rec.pause();
+        setRecordingPaused(true);
+      } else if (rec.state === 'paused' && typeof rec.resume === 'function') {
+        rec.resume();
+        setRecordingPaused(false);
+      } else {
+        setRecordingPaused((prev) => !prev);
+      }
+    } catch {
+      setRecordingPaused((prev) => !prev);
+    }
   };
 
   const startVoiceRecordingSession = async () => {
@@ -2364,9 +2569,12 @@ export function ChatWorkspace() {
     if (voiceBusy || !currentChatId) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     micPointerStartXRef.current = e.clientX;
+    micPointerStartYRef.current = e.clientY;
     micPointerDownAtRef.current = Date.now();
     micHoldActiveRef.current = true;
     setMicDragOffsetX(0);
+    setMicDragOffsetY(0);
+    setRecordingPaused(false);
     if (!recording) {
       void startVoiceRecordingSession();
     }
@@ -2375,10 +2583,25 @@ export function ChatWorkspace() {
   const handleMicPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!micHoldActiveRef.current || micPointerStartXRef.current === null || !recording) return;
     const dx = Math.min(0, e.clientX - micPointerStartXRef.current);
+    const dy =
+      micPointerStartYRef.current !== null
+        ? Math.min(0, e.clientY - micPointerStartYRef.current)
+        : 0;
     setMicDragOffsetX(dx);
+    setMicDragOffsetY(dy);
     if (dx <= -80) {
       // WhatsApp slide-left-to-cancel gesture triggered
       handleCancelActiveRecording();
+      return;
+    }
+    if (dy <= -55 && !recordLocked) {
+      // WhatsApp slide-up-to-lock hands-free recording gesture triggered
+      micHoldActiveRef.current = false;
+      micPointerStartXRef.current = null;
+      micPointerStartYRef.current = null;
+      setMicDragOffsetX(0);
+      setMicDragOffsetY(0);
+      setRecordLocked(true);
     }
   };
 
@@ -2387,12 +2610,14 @@ export function ChatWorkspace() {
     const heldMs = Date.now() - micPointerDownAtRef.current;
     micHoldActiveRef.current = false;
     micPointerStartXRef.current = null;
+    micPointerStartYRef.current = null;
     setMicDragOffsetX(0);
+    setMicDragOffsetY(0);
     if (heldMs >= 320 && recording && !recordLocked) {
       // Released after hold -> immediately compress & send voice note
       handleSendActiveRecordingNow();
     } else {
-      // Short tap (or released while mic permission/stream initializes) -> lock hands-free so user can tap Cancel or Send cleanly
+      // Short tap (or released while mic permission/stream initializes) -> lock hands-free so user can Pause, Delete, or Send cleanly
       setRecordLocked(true);
     }
   };
@@ -3677,10 +3902,22 @@ export function ChatWorkspace() {
         >
           <button
             type="button"
-            onClick={() => setActiveScreen('status_updates')}
+            onClick={() => {
+              if (userProfile?.uid && statusGroups.myStatuses.length > 0) {
+                openAuthorStatusViewer(userProfile.uid, 'chat_list');
+              } else {
+                setActiveScreen('status_updates');
+              }
+            }}
             className="flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center"
           >
-            <div className="relative p-[2px] rounded-full bg-gradient-to-tr from-[#00c6ff] to-[#0284c7] group-hover:scale-105 transition-transform">
+            <div
+              className={`relative p-[2px] rounded-full group-hover:scale-105 transition-transform ${
+                statusGroups.myStatuses.length > 0
+                  ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
+                  : 'bg-sky-200/70 dark:bg-slate-700'
+              }`}
+            >
               <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
                 <UserAvatar
                   src={profileMedia?.avatarDataUrl || userProfile?.avatarUrl}
@@ -3701,14 +3938,14 @@ export function ChatWorkspace() {
             <button
               key={grp.userId}
               type="button"
-              onClick={() => setActiveScreen('status_updates')}
+              onClick={() => openAuthorStatusViewer(grp.userId, 'chat_list')}
               className="flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center"
             >
               <div
                 className={`p-[2px] rounded-full transition-transform group-hover:scale-105 ${
                   grp.hasUnseen
-                    ? 'bg-gradient-to-tr from-[#00c6ff] to-[#0284c7]'
-                    : 'bg-slate-300 dark:bg-slate-700'
+                    ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
+                    : 'bg-[#7DD3FC]/80 dark:bg-sky-800/70'
                 }`}
               >
                 <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
@@ -3720,43 +3957,6 @@ export function ChatWorkspace() {
               </span>
             </button>
           ))}
-
-          {statusGroups.recentGroups.length === 0 &&
-            statusGroups.viewedGroups.length === 0 &&
-            directChats.slice(0, 4).map((chat) => {
-              const partner = resolveDirectChatPartner(chat);
-              return (
-                <button
-                  key={`story-chat-${chat.chatId}`}
-                  type="button"
-                  onClick={() => {
-                    setActiveChat(chat.chatId, 'direct');
-                    setActiveScreen('individual_chat');
-                  }}
-                  className="flex flex-col items-center gap-1.5 min-w-[70px] shrink-0 group text-center"
-                >
-                  <div className="relative p-[3px] rounded-full bg-gradient-to-tr from-[#00c6ff]/60 to-[#0072ff]/60 group-hover:scale-105 transition-transform">
-                    <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
-                      <UserAvatar
-                        src={partner.avatar}
-                        name={partner.name}
-                        blocked={partner.blocked}
-                        size="md"
-                      />
-                    </div>
-                    {partner.isOnline && (
-                      <span
-                        aria-hidden="true"
-                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38bdf8] border-2 border-white dark:border-[#0b132b]"
-                      />
-                    )}
-                  </div>
-                  <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[70px]">
-                    {partner.name.split(' ')[0]}
-                  </span>
-                </button>
-              );
-            })}
 
           <button
             type="button"
@@ -4132,31 +4332,37 @@ export function ChatWorkspace() {
               const previewSeen = Boolean(
                 latestOutgoing?.readBy?.some((id) => id !== latestOutgoing.senderId)
               );
+              const partnerStatus = partner.uid ? activeStatusByUid.get(partner.uid) || null : null;
+              const openChatRow = () => {
+                setActiveChat(chat.chatId, 'direct');
+                setActiveScreen('individual_chat');
+              };
               return (
-                <button
+                <div
                   key={chat.chatId}
-                  onClick={() => {
-                    setActiveChat(chat.chatId, 'direct');
-                    setActiveScreen('individual_chat');
+                  role="button"
+                  tabIndex={0}
+                  onClick={openChatRow}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                      ev.preventDefault();
+                      openChatRow();
+                    }
                   }}
-                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
+                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                 >
-                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                    <div className="relative shrink-0">
-                      <UserAvatar
-                        src={partner.avatar}
-                        name={partner.name}
-                        blocked={partner.blocked}
-                        size="md"
-                        className="!w-[48px] !h-[48px]"
-                      />
-                      {partner.isOnline && (
-                        <span
-                          aria-label="Online"
-                          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]"
-                        />
-                      )}
-                    </div>
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <ChatListAvatarWithStatusRing
+                      src={partner.avatar}
+                      name={partner.name}
+                      blocked={partner.blocked}
+                      isOnline={partner.isOnline}
+                      statusInfo={partnerStatus}
+                      size="md"
+                      onOpenStatus={
+                        partnerStatus ? () => openAuthorStatusViewer(partnerStatus.authorUid, 'chat_list') : undefined
+                      }
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5">
                         <span className="truncate">{partner.name}</span>
@@ -4206,7 +4412,7 @@ export function ChatWorkspace() {
                       </span>
                     )}
                   </div>
-                </button>
+                </div>
               );
             })}
 
@@ -4541,7 +4747,7 @@ export function ChatWorkspace() {
   }
 
   return (
-    <div className="flex h-[calc(100dvh-7.5rem)] lg:h-[calc(100dvh-3.5rem)] overflow-hidden">
+    <div className="flex h-[100dvh] lg:h-[calc(100dvh-3.5rem)] overflow-hidden">
       {/* WhatsApp Conversation List Sidebar */}
       <aside className="hidden lg:flex flex-col w-72 xl:w-80 shrink-0 border-r border-slate-200 dark:border-[#222E35] bg-white dark:bg-[#111B21]">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-[#222E35] bg-sky-50/70 dark:bg-[#202C33] flex items-center justify-between gap-2">
@@ -4574,21 +4780,40 @@ export function ChatWorkspace() {
             .map((chat) => {
               const p = resolveDirectChatPartner(chat);
               const selected = !isGroup && chat.chatId === currentChatId;
+              const pStatus = p.uid ? activeStatusByUid.get(p.uid) || null : null;
+              const openSidebarChat = () => {
+                setActiveChat(chat.chatId, 'direct');
+                setActiveScreen('individual_chat');
+              };
               return (
-                <button
+                <div
                   key={chat.chatId}
-                  type="button"
-                  onClick={() => {
-                    setActiveChat(chat.chatId, 'direct');
-                    setActiveScreen('individual_chat');
+                  role="button"
+                  tabIndex={0}
+                  onClick={openSidebarChat}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                      ev.preventDefault();
+                      openSidebarChat();
+                    }
                   }}
-                  className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition-colors ${
+                  className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left transition-colors cursor-pointer ${
                     selected
                       ? 'bg-sky-50/90 dark:bg-[#2A3942]'
                       : 'hover:bg-sky-50/40 dark:hover:bg-[#202C33]'
                   }`}
                 >
-                  <UserAvatar src={p.avatar} name={p.name} blocked={p.blocked} size="sm" />
+                  <ChatListAvatarWithStatusRing
+                    src={p.avatar}
+                    name={p.name}
+                    blocked={p.blocked}
+                    isOnline={p.isOnline}
+                    statusInfo={pStatus}
+                    size="sm"
+                    onOpenStatus={
+                      pStatus ? () => openAuthorStatusViewer(pStatus.authorUid, 'individual_chat') : undefined
+                    }
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate">
                       {p.name}
@@ -4601,7 +4826,7 @@ export function ChatWorkspace() {
                       )}
                     </p>
                   </div>
-                </button>
+                </div>
               );
             })}
           {groupChats
@@ -4640,7 +4865,8 @@ export function ChatWorkspace() {
       {/* Active Conversation Thread */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Inside Chat Header (Exact WhatsApp 56px Height, 40px Avatar, 16px Name, 12px Subtitle, 22px Icons — Light Sky-Blue Glassmorphism) */}
-        <div className="h-[56px] min-h-[56px] px-2 lg:px-4 pk-sky-glass-header text-white flex items-center justify-between gap-2 shadow-sm shrink-0">
+        <div className="pt-[env(safe-area-inset-top,0px)] lg:pt-0 pk-sky-glass-header text-white shadow-sm shrink-0">
+          <div className="h-[56px] min-h-[56px] px-2 lg:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -4956,6 +5182,7 @@ export function ChatWorkspace() {
               )}
             </div>
           </div>
+          </div>
         </div>
 
         {/* Inline In-Chat Search Bar */}
@@ -5105,7 +5332,7 @@ export function ChatWorkspace() {
                   ? 'bg-sky-100 dark:bg-sky-950/60 border-[#38bdf8] dark:border-sky-700 text-[#0284c7] dark:text-[#38bdf8]'
                   : 'bg-[#eef8ff]/90 dark:bg-slate-900 border-[#7dd3fc]/75 dark:border-blue-800 text-slate-700 dark:text-slate-300'
               }`}
-              title="Configure WhatsApp Business Auto-Reply in Profile"
+              title="Configure PK Chat Auto-Reply in Profile"
             >
               💬 Auto-Reply: {autoReplyEnabled ? 'ON' : 'OFF'}
             </button>
@@ -5148,32 +5375,123 @@ export function ChatWorkspace() {
                 </div>
               )}
 
-              {/* Full-Screen Animated Emoji & Soundmoji Effect Overlay (Synced to BOTH users via RTDB) */}
+              {/* Synchronized Ambient Chat Effects Overlay (Raindrops & Trickles, Good Night Moon & Starlight, Hearts, Confetti, Sparks — Synced to BOTH users via RTDB, never blocks chat controls) */}
               {activeEffectOverlay && (
                 <div
+                  key={activeEffectOverlay.id}
                   aria-hidden="true"
-                  className={`pointer-events-none fixed inset-0 z-[68] overflow-hidden bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`}
+                  data-ambient-effect={activeEffectOverlay.type}
+                  className={`pointer-events-none fixed inset-0 z-[68] overflow-hidden animate-pk-ambient-veil bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`}
                 >
-                  {Array.from({ length: 18 }).map((_, idx) => {
-                    const cfg = FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type];
-                    const sym = cfg.particles[idx % cfg.particles.length];
-                    const leftPct = 4 + ((idx * 17) % 90);
-                    const delayMs = (idx % 6) * 140;
-                    return (
-                      <span
-                        key={`${activeEffectOverlay.id}_${idx}`}
-                        className={`absolute text-3xl sm:text-4xl select-none ${cfg.animationClass} ${
-                          cfg.animationClass === 'animate-pk-heart-rise' ? 'bottom-8' : 'top-0'
-                        }`}
-                        style={{
-                          left: `${leftPct}%`,
-                          animationDelay: `${delayMs}ms`,
-                        }}
-                      >
-                        {sym}
-                      </span>
-                    );
-                  })}
+                  {activeEffectOverlay.type === 'rain' ? (
+                    <>
+                      {/* Realistic Falling Raindrops across the Chat View */}
+                      {Array.from({ length: 38 }).map((_, idx) => {
+                        const leftPct = (idx * 13 + (idx % 5) * 4) % 100;
+                        const durationSec = 0.62 + (idx % 6) * 0.1;
+                        const delaySec = ((idx * 19) % 14) * 0.12;
+                        const heightPx = 18 + (idx % 4) * 7;
+                        return (
+                          <span
+                            key={`${activeEffectOverlay.id}_drop_${idx}`}
+                            className="animate-pk-raindrop-fall absolute -top-10 rounded-full bg-gradient-to-b from-white/10 via-[#bae6fd]/85 to-[#38bdf8]/95 shadow-[0_0_6px_rgba(56,189,248,0.45)]"
+                            style={{
+                              left: `${leftPct}%`,
+                              width: idx % 3 === 0 ? '2.5px' : '1.5px',
+                              height: `${heightPx}px`,
+                              animationDuration: `${durationSec}s`,
+                              animationDelay: `${delaySec}s`,
+                            }}
+                          />
+                        );
+                      })}
+                      {/* Gentle Rainwater Streaks / Droplets trickling along the Chat Box Glass */}
+                      {Array.from({ length: 10 }).map((_, idx) => {
+                        const edgeLeftPct = idx < 5 ? 2 + idx * 5.5 : 72 + (idx - 5) * 5.5;
+                        const trickleSec = 2.6 + (idx % 4) * 0.45;
+                        const delaySec = (idx % 5) * 0.25;
+                        return (
+                          <span
+                            key={`${activeEffectOverlay.id}_trickle_${idx}`}
+                            className="animate-pk-rain-trickle absolute top-4 rounded-full bg-gradient-to-b from-white/5 via-sky-200/70 to-white/95 shadow-[0_2px_8px_rgba(14,165,233,0.45)]"
+                            style={{
+                              left: `${edgeLeftPct}%`,
+                              width: '4px',
+                              height: `${28 + (idx % 3) * 14}px`,
+                              animationDuration: `${trickleSec}s`,
+                              animationDelay: `${delaySec}s`,
+                            }}
+                          />
+                        );
+                      })}
+                    </>
+                  ) : activeEffectOverlay.type === 'night' ? (
+                    <>
+                      {/* Luminous Crescent Moon Halo */}
+                      <div className="animate-pk-moon-glow absolute top-16 right-8 sm:right-14 flex items-center justify-center">
+                        <div className="w-24 h-24 rounded-full bg-[#38bdf8]/20 blur-2xl absolute" />
+                        <span className="pk-emoji-glyph text-5xl sm:text-6xl drop-shadow-[0_0_24px_rgba(186,230,253,0.9)] select-none">
+                          🌙
+                        </span>
+                      </div>
+                      {/* Twinkling Starlight Field */}
+                      {Array.from({ length: 28 }).map((_, idx) => {
+                        const leftPct = 3 + ((idx * 19 + (idx % 3) * 7) % 94);
+                        const topPct = 6 + ((idx * 13 + (idx % 4) * 9) % 72);
+                        const sizePx = idx % 4 === 0 ? 5 : idx % 2 === 0 ? 3.5 : 2.5;
+                        return (
+                          <span
+                            key={`${activeEffectOverlay.id}_star_${idx}`}
+                            className="animate-pk-star-twinkle absolute rounded-full bg-white shadow-[0_0_10px_rgba(186,230,253,0.95)]"
+                            style={{
+                              left: `${leftPct}%`,
+                              top: `${topPct}%`,
+                              width: `${sizePx}px`,
+                              height: `${sizePx}px`,
+                              animationDelay: `${(idx % 8) * 190}ms`,
+                            }}
+                          />
+                        );
+                      })}
+                      {/* Delicate Shooting Star Streaks */}
+                      {[
+                        { top: '18%', right: '14%', delay: '0.35s' },
+                        { top: '34%', right: '28%', delay: '1.35s' },
+                        { top: '24%', right: '42%', delay: '2.25s' },
+                      ].map((s, idx) => (
+                        <span
+                          key={`${activeEffectOverlay.id}_shoot_${idx}`}
+                          className="animate-pk-shooting-star absolute h-[2px] w-24 rounded-full bg-gradient-to-r from-white via-[#bae6fd] to-transparent"
+                          style={{
+                            top: s.top,
+                            right: s.right,
+                            animationDelay: s.delay,
+                          }}
+                        />
+                      ))}
+                    </>
+                  ) : (
+                    Array.from({ length: 18 }).map((_, idx) => {
+                      const cfg = FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type];
+                      const sym = cfg.particles[idx % cfg.particles.length];
+                      const leftPct = 4 + ((idx * 17) % 90);
+                      const delayMs = (idx % 6) * 140;
+                      return (
+                        <span
+                          key={`${activeEffectOverlay.id}_${idx}`}
+                          className={`pk-emoji-glyph absolute text-3xl sm:text-4xl select-none ${cfg.animationClass} ${
+                            cfg.animationClass === 'animate-pk-heart-rise' ? 'bottom-8' : 'top-0'
+                          }`}
+                          style={{
+                            left: `${leftPct}%`,
+                            animationDelay: `${delayMs}ms`,
+                          }}
+                        >
+                          {sym}
+                        </span>
+                      );
+                    })
+                  )}
                 </div>
               )}
 
@@ -5330,6 +5648,19 @@ export function ChatWorkspace() {
                   return acc;
                 }, {});
                 const swipeOffset = swipeState?.msgId === msg.messageId ? swipeState.offsetX : 0;
+                const isStandaloneEmojiBubble =
+                  !isDeleted &&
+                  !pollPayload &&
+                  !msg.mediaPreviewData &&
+                  msg.messageType !== 'voice' &&
+                  msg.messageType !== 'image' &&
+                  msg.messageType !== 'video' &&
+                  msg.messageType !== 'document' &&
+                  !msg.replyToText &&
+                  !msg.forwardedFrom &&
+                  !detectChatKeywordAnimation(baseOriginal) &&
+                  !parsePkLocationPayload(baseOriginal) &&
+                  isLarge3DEmojiMessage(displayedText);
 
                 return (
                   <div
@@ -5384,37 +5715,46 @@ export function ChatWorkspace() {
                         setSwipeState(null);
                       }}
                       style={swipeOffset > 0 ? { transform: `translateX(${swipeOffset}px)` } : undefined}
-                      className={`relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] cursor-pointer transition-all ${
-                        isMine
-                          ? 'pk-sent-bubble-glass text-[#0F172A] dark:text-[#E9EDEF] rounded-tr-[3px]'
-                          : 'bg-[#FFFFFF]/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-100/80 dark:border-white/10 text-[#111B21] dark:text-[#E9EDEF] shadow-[0_1px_2px_rgba(14,165,233,0.08)] rounded-tl-[3px]'
-                      } ${longPressMsgId === msg.messageId ? 'ring-2 ring-[#0EA5E9] shadow-md' : ''} ${
-                        inChatSearchQuery.trim() && displayedText.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase())
-                          ? 'ring-2 ring-[#38BDF8]'
-                          : ''
-                      }`}
+                      data-standalone-emoji={isStandaloneEmojiBubble ? 'true' : undefined}
+                      className={
+                        isStandaloneEmojiBubble
+                          ? `relative max-w-[78%] sm:max-w-[68%] bg-transparent border-0 shadow-none px-1 py-0.5 cursor-pointer transition-all ${
+                              longPressMsgId === msg.messageId ? 'scale-105' : ''
+                            }`
+                          : `relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] cursor-pointer transition-all ${
+                              isMine
+                                ? 'pk-sent-bubble-glass text-[#0F172A] dark:text-[#E9EDEF] rounded-tr-[3px]'
+                                : 'bg-[#FFFFFF]/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-100/80 dark:border-white/10 text-[#111B21] dark:text-[#E9EDEF] shadow-[0_1px_2px_rgba(14,165,233,0.08)] rounded-tl-[3px]'
+                            } ${longPressMsgId === msg.messageId ? 'ring-2 ring-[#0EA5E9] shadow-md' : ''} ${
+                              inChatSearchQuery.trim() && displayedText.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase())
+                                ? 'ring-2 ring-[#38BDF8]'
+                                : ''
+                            }`
+                      }
                     >
-                      {/* Subtle Message Bubble Tail */}
-                      <span
-                        aria-hidden="true"
-                        className={`pointer-events-none absolute top-0 w-2.5 h-3 ${
-                          isMine
-                            ? '-right-1.5 text-[#BAE6FD]/85 dark:text-[#0369A1]/75'
-                            : '-left-1.5 text-[#FFFFFF] dark:text-[#202C33]'
-                        }`}
-                      >
-                        <svg viewBox="0 0 8 13" width="8" height="13" fill="currentColor" className="block">
-                          {isMine ? (
-                            <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
-                          ) : (
-                            <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
-                          )}
-                        </svg>
-                      </span>
-                      {(!isMine || isGroup) && (
+                      {/* Subtle Message Bubble Tail (Hidden for Box-Free Standalone Emojis) */}
+                      {!isStandaloneEmojiBubble && (
+                        <span
+                          aria-hidden="true"
+                          className={`pointer-events-none absolute top-0 w-2.5 h-3 ${
+                            isMine
+                              ? '-right-1.5 text-[#BAE6FD]/85 dark:text-[#0369A1]/75'
+                              : '-left-1.5 text-[#FFFFFF] dark:text-[#202C33]'
+                          }`}
+                        >
+                          <svg viewBox="0 0 8 13" width="8" height="13" fill="currentColor" className="block">
+                            {isMine ? (
+                              <path d="M5.188 1H0v11.193l6.467-8.625C7.526 2.156 6.958 1 5.188 1z" />
+                            ) : (
+                              <path d="M1.533 3.568L8 12.193V1H2.812C1.042 1 .474 2.156 1.533 3.568z" />
+                            )}
+                          </svg>
+                        </span>
+                      )}
+                      {((!isMine && !isStandaloneEmojiBubble) || (isGroup && !isMine)) && (
                         <div className="flex items-center justify-between gap-3 text-[11px] opacity-85 mb-0.5">
                           <span className="font-semibold">{msg.senderName}</span>
-                          {msg.senderLanguage !== myTargetLang && (
+                          {!isStandaloneEmojiBubble && msg.senderLanguage !== myTargetLang && (
                             <span className="text-[10px] opacity-75">
                               {msg.senderLanguage.toUpperCase()} → {myTargetLang.toUpperCase()}
                             </span>
@@ -5826,30 +6166,22 @@ export function ChatWorkspace() {
                         }
                         const isLarge3D = isLarge3DEmojiMessage(displayedText);
                         const matchingSoundmoji = SOUNDMOJIS.find((sm) => displayedText.trim() === sm.emoji);
+                        const matchingAmbient = detectFullScreenEmojiEffect(displayedText);
                         if (isLarge3D) {
                           return (
-                            <div className="py-1 flex items-center gap-2">
+                            <div className="py-0.5 flex items-center">
                               <span
                                 onClick={() => {
-                                  if (matchingSoundmoji) playSoundmojiAudio(matchingSoundmoji.id);
-                                  const ef = detectFullScreenEmojiEffect(displayedText);
-                                  if (ef) launchFullScreenEffectOverlay(ef, displayedText.trim());
+                                  if (matchingAmbient) launchFullScreenEffectOverlay(matchingAmbient, displayedText.trim());
+                                  else if (matchingSoundmoji && msg.messageType === 'sticker') playSoundmojiAudio(matchingSoundmoji.id);
                                 }}
-                                className="inline-block text-5xl leading-tight animate-pk-3d-emoji select-none cursor-pointer"
-                                title={matchingSoundmoji ? `Tap to replay ${matchingSoundmoji.label} Soundmoji` : '3D Animated Emoji'}
+                                className={`pk-emoji-glyph inline-block text-[54px] sm:text-[60px] leading-none select-none cursor-pointer transition-transform active:scale-95 ${
+                                  matchingAmbient ? 'animate-pk-3d-emoji' : ''
+                                }`}
+                                title={matchingAmbient ? 'Tap to replay ambient effect' : undefined}
                               >
                                 {displayedText.trim()}
                               </span>
-                              {matchingSoundmoji && (
-                                <button
-                                  type="button"
-                                  onClick={() => playSoundmojiAudio(matchingSoundmoji.id)}
-                                  className="p-1.5 rounded-full bg-sky-500/15 text-[#0284C7] dark:text-[#38BDF8] hover:bg-sky-500/25"
-                                  aria-label={`Play ${matchingSoundmoji.label} soundmoji`}
-                                >
-                                  <Volume2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
                             </div>
                           );
                         }
@@ -5860,7 +6192,7 @@ export function ChatWorkspace() {
                         );
                       })()}
 
-                      {!isDeleted && translatedObj && !pollPayload && (
+                      {!isDeleted && !isStandaloneEmojiBubble && translatedObj && !pollPayload && (
                         <div className="mt-2 pt-1.5 border-t border-black/10 dark:border-white/15 flex flex-wrap items-center justify-between gap-3 text-[11px]">
                           <button
                             type="button"
@@ -5901,7 +6233,20 @@ export function ChatWorkspace() {
                         </div>
                       )}
 
-                      <div className="mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#526675] dark:text-[#8696A0] tabular-nums">
+                      <div
+                        className={
+                          isStandaloneEmojiBubble
+                            ? `mt-1 flex items-center ${isMine ? 'justify-end' : 'justify-start'}`
+                            : 'mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#526675] dark:text-[#8696A0] tabular-nums'
+                        }
+                      >
+                        <div
+                          className={
+                            isStandaloneEmojiBubble
+                              ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/75 dark:bg-[#0B141A]/75 backdrop-blur-md text-[11px] leading-none text-[#526675] dark:text-[#CBD5E1] tabular-nums shadow-xs'
+                              : 'inline-flex items-center gap-1'
+                          }
+                        >
                         {isPinned && <Pin className="w-3 h-3 text-[#0284C7] dark:text-[#38BDF8]" />}
                         {isStarred && <Star className="w-3 h-3 fill-amber-400 text-amber-500" />}
                         {!isDeleted && msgMeta?.editedText && (
@@ -5941,6 +6286,7 @@ export function ChatWorkspace() {
                             />
                           )
                         )}
+                        </div>
                       </div>
                     </div>
 
@@ -6096,9 +6442,21 @@ export function ChatWorkspace() {
         })()}
 
         {/* WhatsApp Bottom Input Bar & Voice Recorder (Light Sky-Blue Glassmorphism) */}
-        <div className="bg-[#EDF6FF]/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-t border-sky-200/70 dark:border-white/5 px-2.5 py-2 lg:px-5 shrink-0">
-          {recording && (
-            <div className="max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white dark:bg-[#202C33] border border-sky-200/80 dark:border-white/10 shadow-sm flex items-center justify-between gap-2.5 text-xs">
+        <div className="relative bg-[#EDF6FF]/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-t border-sky-200/70 dark:border-white/5 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] lg:px-5 shrink-0">
+          {/* WhatsApp Slide-Up-to-Lock Floating Padlock Indicator while Holding Mic */}
+          {recording && !recordLocked && (
+            <div
+              className="pointer-events-none absolute right-3.5 -top-24 z-30 flex flex-col items-center gap-1 px-2.5 py-2.5 rounded-full bg-white/95 dark:bg-[#202C33]/95 border border-sky-200/80 dark:border-sky-400/25 shadow-lg text-[#0284C7] dark:text-[#38BDF8] transition-transform"
+              style={{ transform: `translateY(${Math.max(-24, micDragOffsetY * 0.4)}px)` }}
+            >
+              <Lock className="w-4 h-4" />
+              <ChevronUp className="w-3.5 h-3.5 animate-bounce" />
+            </div>
+          )}
+
+          {/* Active Hold-to-Record Bar (Slide Left to Cancel | Slide Up to Lock) */}
+          {recording && !recordLocked && (
+            <div className="max-w-4xl mx-auto mb-2 px-3 py-2 rounded-full bg-white/95 dark:bg-[#202C33]/95 border border-sky-200/80 dark:border-white/10 shadow-sm flex items-center justify-between gap-2.5 text-xs">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-red-50 dark:bg-red-950/50 text-[#EA0038] animate-pulse shrink-0">
                   <Mic className="w-4 h-4" />
@@ -6110,27 +6468,85 @@ export function ChatWorkspace() {
                   className="text-xs text-[#667781] dark:text-[#8696A0] truncate transition-transform"
                   style={{ transform: `translateX(${Math.max(-60, micDragOffsetX)}px)` }}
                 >
-                  &lt; Slide to cancel
+                  &lt; Slide to cancel · ↑ Slide up to lock
                 </span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setRecordLocked(true)}
+                className="min-h-[34px] px-2.5 py-1 rounded-full bg-sky-50 dark:bg-sky-950/50 text-[#0284C7] dark:text-[#38BDF8] text-[11px] font-bold flex items-center gap-1 shrink-0"
+                aria-label="Lock hands-free recording"
+              >
+                <Lock className="w-3 h-3" />
+                <span>Lock</span>
+              </button>
+            </div>
+          )}
+
+          {/* Full WhatsApp Locked Hands-Free Voice Recorder (Timer + Live Waveform + Delete + Pause/Resume + Send) */}
+          {recording && recordLocked && (
+            <div className="max-w-4xl mx-auto p-3 rounded-3xl bg-white/95 dark:bg-[#202C33]/95 border border-sky-200/80 dark:border-sky-400/20 shadow-md space-y-3">
+              <div className="flex items-center gap-3">
+                <span
+                  className={`inline-flex items-center justify-center w-3 h-3 rounded-full shrink-0 ${
+                    recordingPaused ? 'bg-amber-400' : 'bg-[#EA0038] animate-pulse'
+                  }`}
+                />
+                <span className="font-mono font-bold tabular-nums text-[15px] text-[#111B21] dark:text-[#E9EDEF] shrink-0">
+                  {Math.floor(recordElapsedSec / 60)}:{String(recordElapsedSec % 60).padStart(2, '0')}
+                </span>
+                <div className="flex-1 flex items-center justify-center gap-[3px] h-7 overflow-hidden" aria-hidden="true">
+                  {[12, 22, 16, 26, 18, 24, 14, 28, 20, 15, 25, 19, 27, 16, 22, 13, 24, 17].map(
+                    (h, idx) => (
+                      <span
+                        key={idx}
+                        className={`w-[3px] rounded-full transition-all ${
+                          recordingPaused
+                            ? 'bg-slate-300 dark:bg-slate-600'
+                            : 'bg-[#0EA5E9] dark:bg-[#38BDF8] animate-pulse'
+                        }`}
+                        style={{
+                          height: `${recordingPaused ? Math.max(6, Math.round(h * 0.45)) : h}px`,
+                          animationDelay: `${(idx % 6) * 110}ms`,
+                        }}
+                      />
+                    )
+                  )}
+                </div>
+                <span className="text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] shrink-0">
+                  {recordingPaused ? 'Paused' : 'Hands-free'}
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between pt-0.5">
                 <button
                   type="button"
                   onClick={handleCancelActiveRecording}
-                  className="min-h-[40px] px-3 py-1.5 rounded-full bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 text-[#EA0038] text-xs font-semibold flex items-center gap-1"
-                  aria-label="Cancel voice recording"
+                  className="w-[44px] h-[44px] rounded-full bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 text-[#EA0038] flex items-center justify-center transition-transform active:scale-95"
+                  aria-label="Delete voice recording"
+                  title="Delete recording"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Cancel</span>
+                  <Trash2 className="w-5 h-5" />
                 </button>
+
+                <button
+                  type="button"
+                  onClick={handleTogglePauseRecording}
+                  className="w-[44px] h-[44px] rounded-full bg-sky-50 dark:bg-sky-950/50 hover:bg-sky-100 border border-sky-200 dark:border-sky-700 text-[#EA0038] dark:text-[#38BDF8] flex items-center justify-center transition-transform active:scale-95"
+                  aria-label={recordingPaused ? 'Resume voice recording' : 'Pause voice recording'}
+                  title={recordingPaused ? 'Resume recording' : 'Pause recording'}
+                >
+                  {recordingPaused ? <Mic className="w-5 h-5" /> : <Pause className="w-5 h-5" />}
+                </button>
+
                 <button
                   type="button"
                   onClick={handleSendActiveRecordingNow}
-                  className="min-h-[40px] min-w-[40px] px-3.5 py-1.5 rounded-full pk-sky-glass-btn text-xs font-bold flex items-center gap-1.5"
+                  className="w-[48px] h-[48px] rounded-full pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95"
                   aria-label="Send voice note"
+                  title="Send voice note"
                 >
-                  <Send className="w-4 h-4" />
-                  <span>Send</span>
+                  <Send className="w-[22px] h-[22px]" />
                 </button>
               </div>
             </div>
@@ -6535,30 +6951,127 @@ export function ChatWorkspace() {
                 </button>
               </div>
 
+              {/* WhatsApp-Style Per-Emoji Skin-Tone Popover (Only for Eligible Hand/Gesture Emojis like 🖕, 👍, 👏, 🙏 — Never Forced on 😂) */}
+              {skinTonePickerTarget && isSkinToneEligibleEmoji(skinTonePickerTarget.baseEmoji) && (
+                <div
+                  role="dialog"
+                  aria-label="Choose emoji skin tone"
+                  className="p-2 rounded-2xl bg-white/95 dark:bg-[#182834]/95 border border-sky-200/90 dark:border-sky-700/70 shadow-lg flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-1.5 overflow-x-auto">
+                    {EMOJI_SKIN_TONE_MODIFIERS.map((tone) => {
+                      const variant = applySkinToneToEmoji(skinTonePickerTarget.baseEmoji, tone.modifier);
+                      const activeMod = savedEmojiSkinTones[stripSkinToneModifier(skinTonePickerTarget.baseEmoji)] || '';
+                      const isSelected = activeMod === tone.modifier;
+                      return (
+                        <button
+                          key={tone.id}
+                          type="button"
+                          onClick={() => {
+                            const updated = saveEmojiSkinTone(skinTonePickerTarget.baseEmoji, tone.modifier);
+                            setSavedEmojiSkinTones(updated);
+                            setRecentEmojis(recordRecentEmoji(variant));
+                            if (skinTonePickerTarget.mode === 'send') {
+                              spawnViberEmoji(variant);
+                              void handleSendSticker(variant);
+                            } else {
+                              setMessageInput((prev) => `${prev}${variant}`);
+                            }
+                            setSkinTonePickerTarget(null);
+                          }}
+                          className={`w-[42px] h-[42px] rounded-xl pk-emoji-glyph text-2xl flex items-center justify-center transition-transform hover:scale-110 active:scale-95 ${
+                            isSelected
+                              ? 'pk-sky-glass-pill ring-2 ring-[#0EA5E9]'
+                              : 'hover:bg-sky-50 dark:hover:bg-slate-800'
+                          }`}
+                          title={`${tone.label} tone (${variant})`}
+                          aria-label={`Select ${tone.label} skin tone ${variant}`}
+                        >
+                          {variant}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSkinTonePickerTarget(null)}
+                    aria-label="Close skin tone selector"
+                    className="p-1.5 rounded-lg text-slate-500 hover:bg-sky-100 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
               {emojiPickerTab === '3d' && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-                    Tap a 3D Live Emoji to send large animated 3D effects (❤️ 🎂 🎉 🔥 🚀 ❄️ trigger full-screen effects on both phones!)
+                    Tap to send clean box-free emojis (🌧️ 🌦️ ⛈️ rain · 🌙 😴 🌟 ✨ night · ❤️ 🎉 🔥 sync effects on both phones · Hold gestures like 🖕 for skin tones!)
                   </p>
                   <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
-                    {THREE_D_LIVE_EMOJIS.map((item) => (
-                      <button
-                        key={item.emoji}
-                        type="button"
-                        onClick={() => {
-                          spawnViberEmoji(item.emoji);
-                          void handleSendSticker(item.emoji);
-                        }}
-                        className="min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5"
-                        aria-label={`Send 3D ${item.label} emoji`}
-                        title={`Send 3D ${item.label}`}
-                      >
-                        <span className="text-2xl animate-pk-3d-emoji">{item.emoji}</span>
-                        <span className="text-[9px] font-semibold text-[#0369a1] dark:text-sky-300 truncate max-w-full">
-                          {item.label}
-                        </span>
-                      </button>
-                    ))}
+                    {THREE_D_LIVE_EMOJIS.map((item) => {
+                      const eligible = isSkinToneEligibleEmoji(item.emoji);
+                      const baseKey = stripSkinToneModifier(item.emoji);
+                      const displayEmoji = eligible
+                        ? applySkinToneToEmoji(item.emoji, savedEmojiSkinTones[baseKey] || '')
+                        : item.emoji;
+                      return (
+                        <button
+                          key={item.emoji}
+                          type="button"
+                          onPointerDown={() => {
+                            if (!eligible) return;
+                            emojiHoldTriggeredRef.current = false;
+                            if (emojiHoldTimerRef.current !== null) {
+                              window.clearTimeout(emojiHoldTimerRef.current);
+                            }
+                            emojiHoldTimerRef.current = window.setTimeout(() => {
+                              emojiHoldTriggeredRef.current = true;
+                              setSkinTonePickerTarget({ baseEmoji: baseKey, mode: 'send' });
+                            }, 380);
+                          }}
+                          onPointerUp={() => {
+                            if (emojiHoldTimerRef.current !== null) {
+                              window.clearTimeout(emojiHoldTimerRef.current);
+                              emojiHoldTimerRef.current = null;
+                            }
+                          }}
+                          onPointerLeave={() => {
+                            if (emojiHoldTimerRef.current !== null) {
+                              window.clearTimeout(emojiHoldTimerRef.current);
+                              emojiHoldTimerRef.current = null;
+                            }
+                          }}
+                          onContextMenu={(ev) => {
+                            if (!eligible) return;
+                            ev.preventDefault();
+                            setSkinTonePickerTarget({ baseEmoji: baseKey, mode: 'send' });
+                          }}
+                          onClick={() => {
+                            if (emojiHoldTriggeredRef.current) {
+                              emojiHoldTriggeredRef.current = false;
+                              return;
+                            }
+                            spawnViberEmoji(displayEmoji);
+                            void handleSendSticker(displayEmoji);
+                          }}
+                          className="relative min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5 select-none"
+                          aria-label={`Send ${item.label} emoji ${displayEmoji}`}
+                          title={eligible ? `${item.label} · Hold or right-click for skin tones` : `Send ${item.label}`}
+                        >
+                          <span className="pk-emoji-glyph text-2xl">{displayEmoji}</span>
+                          <span className="text-[9px] font-semibold text-[#0369a1] dark:text-sky-300 truncate max-w-full">
+                            {item.label}
+                          </span>
+                          {eligible && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-[#38BDF8]"
+                            />
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -6581,7 +7094,7 @@ export function ChatWorkspace() {
                         className="p-2.5 rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0EA5E9] flex flex-col items-center justify-center gap-1 transition-transform hover:scale-105 active:scale-95 shadow-xs"
                         aria-label={`Send ${sm.label} soundmoji`}
                       >
-                        <span className="text-3xl animate-pk-3d-emoji">{sm.emoji}</span>
+                        <span className="pk-emoji-glyph text-3xl animate-pk-3d-emoji">{sm.emoji}</span>
                         <span className="text-[11px] font-bold text-[#0369a1] dark:text-[#38BDF8] flex items-center gap-1">
                           <Volume2 className="w-3 h-3" />
                           <span>{sm.label}</span>
@@ -6592,21 +7105,191 @@ export function ChatWorkspace() {
                 </div>
               )}
 
-              {emojiPickerTab === 'emojis' && (
-                <div className="grid grid-cols-8 sm:grid-cols-10 gap-1.5 max-h-44 overflow-y-auto pr-1">
-                  {WHATSAPP_STANDARD_EMOJIS.map((em) => (
-                    <button
-                      key={`std_${em}`}
-                      type="button"
-                      onClick={() => setMessageInput((prev) => `${prev}${em}`)}
-                      className="min-h-[38px] rounded-xl hover:bg-white/70 dark:hover:bg-slate-800 text-xl flex items-center justify-center transition-transform active:scale-90"
-                      aria-label={`Insert ${em}`}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {emojiPickerTab === 'emojis' && (() => {
+                const isSearching = emojiSearchQuery.trim().length > 0;
+                const activeCategoryMeta =
+                  activeEmojiCategory === 'recent'
+                    ? { id: 'recent' as const, label: 'Recently Used', emojis: recentEmojis }
+                    : WHATSAPP_EMOJI_CATEGORIES.find((c) => c.id === activeEmojiCategory) ||
+                      WHATSAPP_EMOJI_CATEGORIES[0];
+                const visibleEmojis = isSearching
+                  ? searchWhatsAppEmojis(emojiSearchQuery)
+                  : activeCategoryMeta.emojis;
+
+                return (
+                  <div className="space-y-2">
+                    {/* WhatsApp-Style Search Bar + Backspace */}
+                    <div className="flex items-center gap-1.5">
+                      <div className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-slate-900/90 border border-sky-200/80 dark:border-slate-700">
+                        <Search className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8] shrink-0" />
+                        <input
+                          type="text"
+                          value={emojiSearchQuery}
+                          onChange={(e) => setEmojiSearchQuery(e.target.value)}
+                          placeholder="Search emojis (laugh, middle, rain, night, flag)..."
+                          aria-label="Search emojis"
+                          className="w-full bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+                        />
+                        {emojiSearchQuery && (
+                          <button
+                            type="button"
+                            onClick={() => setEmojiSearchQuery('')}
+                            aria-label="Clear emoji search"
+                            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleBackspaceMessageInput}
+                        disabled={!messageInput}
+                        aria-label="Delete last character or emoji"
+                        title="Backspace"
+                        className="w-9 h-8 rounded-full bg-white/85 dark:bg-slate-900/85 border border-sky-200/80 dark:border-slate-700 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:text-[#0284C7] disabled:opacity-40 shrink-0 transition-colors"
+                      >
+                        <Delete className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {/* All 8 Official WhatsApp Emoji Category Tabs + Recents */}
+                    {!isSearching && (
+                      <div
+                        role="tablist"
+                        aria-label="Emoji categories"
+                        className="flex items-center justify-between gap-1 pb-1 border-b border-sky-200/70 dark:border-slate-800 overflow-x-auto"
+                      >
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={activeEmojiCategory === 'recent'}
+                          aria-label="Recently Used"
+                          title="Recently Used"
+                          onClick={() => {
+                            setActiveEmojiCategory('recent');
+                            setSkinTonePickerTarget(null);
+                          }}
+                          className={`min-w-[36px] h-[32px] px-1.5 rounded-full flex items-center justify-center transition-colors shrink-0 ${
+                            activeEmojiCategory === 'recent'
+                              ? 'pk-sky-glass-pill text-[#0284C7] dark:text-[#38BDF8]'
+                              : 'text-slate-500 dark:text-slate-400 hover:bg-white/60 dark:hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <Clock className="w-4 h-4" />
+                        </button>
+                        {WHATSAPP_EMOJI_CATEGORIES.map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            role="tab"
+                            aria-selected={activeEmojiCategory === cat.id}
+                            aria-label={cat.label}
+                            title={cat.label}
+                            onClick={() => {
+                              setActiveEmojiCategory(cat.id);
+                              setSkinTonePickerTarget(null);
+                            }}
+                            className={`min-w-[36px] h-[32px] px-1.5 rounded-full pk-emoji-glyph text-[18px] flex items-center justify-center transition-transform active:scale-95 shrink-0 ${
+                              activeEmojiCategory === cat.id
+                                ? 'pk-sky-glass-pill'
+                                : 'opacity-75 hover:opacity-100 hover:bg-white/60 dark:hover:bg-slate-800/70'
+                            }`}
+                          >
+                            {cat.icon}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Category Title + Skin-Tone Hint */}
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-bold text-[#0369a1] dark:text-[#38bdf8]">
+                        {isSearching
+                          ? `Search Results (${visibleEmojis.length})`
+                          : activeCategoryMeta.label}
+                      </span>
+                      <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                        Hold or right-click hand/people emojis (blue dot) for skin tones
+                      </span>
+                    </div>
+
+                    {/* Smooth-Scrolling WhatsApp Emoji Grid */}
+                    {visibleEmojis.length === 0 ? (
+                      <p className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
+                        No matching emojis found for &ldquo;{emojiSearchQuery}&rdquo;.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-8 sm:grid-cols-11 gap-1 max-h-52 overflow-y-auto overscroll-contain pr-1">
+                        {visibleEmojis.map((em, idx) => {
+                          const eligible = isSkinToneEligibleEmoji(em);
+                          const baseKey = stripSkinToneModifier(em);
+                          const displayEmoji = eligible
+                            ? applySkinToneToEmoji(em, savedEmojiSkinTones[baseKey] || '')
+                            : em;
+                          return (
+                            <button
+                              key={`${activeEmojiCategory}_${idx}_${em}`}
+                              type="button"
+                              onPointerDown={() => {
+                                if (!eligible) return;
+                                emojiHoldTriggeredRef.current = false;
+                                if (emojiHoldTimerRef.current !== null) {
+                                  window.clearTimeout(emojiHoldTimerRef.current);
+                                }
+                                emojiHoldTimerRef.current = window.setTimeout(() => {
+                                  emojiHoldTriggeredRef.current = true;
+                                  setSkinTonePickerTarget({ baseEmoji: baseKey, mode: 'insert' });
+                                }, 360);
+                              }}
+                              onPointerUp={() => {
+                                if (emojiHoldTimerRef.current !== null) {
+                                  window.clearTimeout(emojiHoldTimerRef.current);
+                                  emojiHoldTimerRef.current = null;
+                                }
+                              }}
+                              onPointerLeave={() => {
+                                if (emojiHoldTimerRef.current !== null) {
+                                  window.clearTimeout(emojiHoldTimerRef.current);
+                                  emojiHoldTimerRef.current = null;
+                                }
+                              }}
+                              onContextMenu={(ev) => {
+                                if (!eligible) return;
+                                ev.preventDefault();
+                                setSkinTonePickerTarget({ baseEmoji: baseKey, mode: 'insert' });
+                              }}
+                              onClick={() => {
+                                if (emojiHoldTriggeredRef.current) {
+                                  emojiHoldTriggeredRef.current = false;
+                                  return;
+                                }
+                                setRecentEmojis(recordRecentEmoji(displayEmoji));
+                                setMessageInput((prev) => `${prev}${displayEmoji}`);
+                              }}
+                              className="relative min-h-[40px] rounded-xl hover:bg-white/75 dark:hover:bg-slate-800 pk-emoji-glyph text-[26px] flex items-center justify-center transition-transform active:scale-90 select-none"
+                              aria-label={`Insert ${displayEmoji}`}
+                              title={
+                                eligible
+                                  ? 'Tap to insert · Hold or right-click for skin tones'
+                                  : `Insert ${displayEmoji}`
+                              }
+                            >
+                              {displayEmoji}
+                              {eligible && (
+                                <span
+                                  aria-hidden="true"
+                                  className="absolute bottom-1 right-1 w-1.5 h-1.5 rounded-full bg-[#38BDF8]"
+                                />
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {emojiPickerTab === 'stickers' && (
                 <div className="flex flex-wrap gap-2">
@@ -6909,7 +7592,8 @@ export function ChatWorkspace() {
             className="hidden"
           />
 
-          {/* Exact WhatsApp Bottom Composer: 48px Rounded Glass Pill + Clock Schedule + 48x48 Sky-Blue Glass Mic/Send */}
+          {/* Exact WhatsApp Bottom Composer: 48px Rounded Glass Pill (Emoji | Message | Paperclip | Camera) + 48x48 Sky-Blue Glass Mic/Send */}
+          {!(recording && recordLocked) && (
           <form onSubmit={handleSendText} className="max-w-4xl mx-auto flex items-center gap-[8px]">
             <div className="flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]">
               <button
@@ -6945,7 +7629,7 @@ export function ChatWorkspace() {
                     : 'Message'
                 }
                 aria-label="Message"
-                className="flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
+                className="flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] pk-emoji-glyph text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
               />
 
               <button
@@ -6961,7 +7645,7 @@ export function ChatWorkspace() {
                     ? 'bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]'
                     : 'hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]'
                 }`}
-                aria-label="Attach photo, document, poll, or location"
+                aria-label="Attach photo, document, poll, schedule wish, or location"
                 title="Attach"
               >
                 <Paperclip className="w-[22px] h-[22px] -rotate-45" />
@@ -6983,19 +7667,6 @@ export function ChatWorkspace() {
                 </button>
               )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                setSchedError(null);
-                setShowScheduleModal(true);
-              }}
-              className="w-[42px] h-[42px] rounded-full bg-white/90 dark:bg-[#202C33]/90 hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200/80 dark:border-sky-400/30 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm shrink-0 transition-transform active:scale-95"
-              aria-label="Schedule Birthday Wish or Timed Message"
-              title="Schedule Birthday Wish (Tonight 12:00 AM)"
-            >
-              <Clock className="w-[20px] h-[20px]" />
-            </button>
 
             {messageInput.trim() || pendingAttachment ? (
               <button
@@ -7021,13 +7692,14 @@ export function ChatWorkspace() {
                 className={`w-[48px] h-[48px] rounded-full pk-sky-glass-btn flex items-center justify-center shrink-0 transition-all active:scale-95 touch-none select-none ${
                   recording ? 'ring-4 ring-[#38BDF8]/50 scale-110' : ''
                 }`}
-                aria-label={recording ? 'Release or tap to send voice message' : 'Hold or tap to record voice message'}
-                title={recording ? 'Slide left to cancel or release to send' : 'Hold or tap to record voice note'}
+                aria-label={recording ? 'Release or slide up to lock voice message' : 'Hold or tap to record voice message'}
+                title={recording ? 'Slide left to cancel, slide up to lock, or release to send' : 'Hold or tap to record voice note'}
               >
                 <Mic className="w-[22px] h-[22px]" />
               </button>
             )}
           </form>
+          )}
         </div>
       </div>
 

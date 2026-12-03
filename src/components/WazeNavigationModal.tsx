@@ -332,7 +332,7 @@ export function WazeNavigationModal({
           <div className="flex items-center justify-between gap-2 text-xs">
             <span className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5">
               <MapPin className="w-4 h-4 text-[#0284c7]" />
-              <span>WhatsApp-Style Location Sharing</span>
+              <span>PK Chat Location Sharing</span>
             </span>
             <span className="font-mono text-[11px] text-slate-500 dark:text-[#8696a0] tabular-nums">
               {loadingGps

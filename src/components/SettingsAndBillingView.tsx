@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Ban,
+  Bell,
   BellPlus,
   BellRing,
   Briefcase,
   Camera,
   Check,
+  ChevronRight,
   Clock,
-  CreditCard,
+  Database,
   Download,
   Fingerprint,
   Globe,
@@ -17,21 +20,21 @@ import {
   Languages,
   Lock,
   LogOut,
-  Palette,
+  MessageSquare,
   Pencil,
   PhoneCall,
   QrCode,
   RefreshCw,
   ScanFace,
   Search,
-  Shield,
   ShieldAlert,
   ShieldCheck,
+  Smile,
   Store,
   Sun,
   Trash2,
   Upload,
-  User,
+  UserPlus,
   Volume2,
 } from 'lucide-react';
 import { Timestamp, doc, serverTimestamp, setDoc } from 'firebase/firestore';
@@ -202,6 +205,10 @@ export function SettingsAndBillingView() {
   const [antiDebugGuard, setAntiDebugGuard] = useState(() => securityShield.isAntiDebugEnabled());
   const [storageClearMessage, setStorageClearMessage] = useState<string | null>(null);
   const [storageStatsTick, setStorageStatsTick] = useState(0);
+  const [settingsViewMode, setSettingsViewMode] = useState<'hub' | 'profile_edit'>('hub');
+  const [settingsSearchOpen, setSettingsSearchOpen] = useState(false);
+  const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
+  const [inviteToast, setInviteToast] = useState<string | null>(null);
 
   const { t, isRtl, loadingPack } = useAppI18n();
   const [langSearchQuery, setLangSearchQuery] = useState('');
@@ -236,9 +243,24 @@ export function SettingsAndBillingView() {
     };
     window.addEventListener(BRAND_THEME_EVENT, onBrandTheme);
     window.addEventListener(WALLPAPER_FIT_EVENT, onWallpaperFit);
+    const onOpenSection = (ev: Event) => {
+      const targetId = (ev as CustomEvent<string>).detail;
+      if (targetId === 'hub') {
+        setSettingsViewMode('hub');
+        return;
+      }
+      setSettingsViewMode('profile_edit');
+      if (targetId) {
+        window.setTimeout(() => {
+          document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 90);
+      }
+    };
+    window.addEventListener('pkchat-open-settings-section', onOpenSection);
     return () => {
       window.removeEventListener(BRAND_THEME_EVENT, onBrandTheme);
       window.removeEventListener(WALLPAPER_FIT_EVENT, onWallpaperFit);
+      window.removeEventListener('pkchat-open-settings-section', onOpenSection);
     };
   }, []);
 
@@ -612,6 +634,16 @@ export function SettingsAndBillingView() {
 
   const activeSettingsWallpaperUrl = PK_WORLD_PEACE_WALLPAPER_URL;
 
+  const settingsSubScreenTitle: Record<string, string> = {
+    privacy_security: 'Privacy, Storage & Data',
+    wallpaper_gallery: 'Chats & Wallpapers',
+    translation_settings: 'App Language',
+    help_support: 'Help & Support',
+    subscription: 'Subscription & VIP',
+    payment_status: 'Subscription & VIP',
+    app_lock: 'App Lock',
+  };
+
   // Settings & Sub-Pages Shell: clearly shows dove-and-globe artwork (1000028002.png) scaled to mobile dimensions without white blocking
   const renderSettingsShell = (children: React.ReactNode) => (
     <div className="relative min-h-full overflow-hidden bg-[#d7efff] dark:from-[#0b141a] dark:via-slate-950 dark:to-slate-900">
@@ -629,7 +661,27 @@ export function SettingsAndBillingView() {
         />
         <div className="absolute inset-0 bg-gradient-to-b from-[#d7efff]/26 via-[#dff1ff]/18 to-[#d7efff]/32 dark:from-slate-950/70 dark:via-slate-950/60 dark:to-slate-950/75" />
       </div>
-      <div className="relative z-10">{children}</div>
+      <div className="relative z-10">
+        {activeScreen !== 'profile' && settingsSubScreenTitle[activeScreen] && (
+          <div className="sticky top-0 z-20 h-[56px] min-h-[56px] px-3 sm:px-5 bg-[#e6f5ff]/92 dark:bg-[#0b141a]/92 backdrop-blur-2xl border-b border-white/70 dark:border-sky-400/15 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsViewMode('hub');
+                setActiveScreen('profile');
+              }}
+              aria-label="Back to Settings"
+              className="w-[40px] h-[40px] rounded-full hover:bg-sky-200/50 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0 transition-colors"
+            >
+              <ArrowLeft className="w-[22px] h-[22px]" />
+            </button>
+            <span className="text-[18px] font-semibold text-slate-900 dark:text-white truncate">
+              {settingsSubScreenTitle[activeScreen]}
+            </span>
+          </div>
+        )}
+        {children}
+      </div>
     </div>
   );
 
@@ -1228,21 +1280,272 @@ export function SettingsAndBillingView() {
       }
     };
 
+    const handleInviteFriend = async () => {
+      const shareText = `Join me on PK Chat (com.pkset.app) for real-time translated chats, crystal-clear calls, and PK Chat Live! ${window.location.origin}`;
+      try {
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+          await navigator.share({
+            title: 'Join me on PK Chat',
+            text: 'Chat, call, and connect on PK Chat!',
+            url: window.location.origin,
+          });
+          setInviteToast('Invite sheet opened — share PK Chat with your friends!');
+        } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(shareText);
+          setInviteToast('PK Chat invite link copied to clipboard!');
+        } else {
+          setInviteToast('Share PK Chat: ' + window.location.origin);
+        }
+      } catch {
+        setInviteToast('Share PK Chat: ' + window.location.origin);
+      }
+      window.setTimeout(() => setInviteToast(null), 3500);
+    };
+
+    const openProfileDetailSection = (scrollTargetId?: string, openAvatarEditor?: boolean) => {
+      setSettingsViewMode('profile_edit');
+      if (openAvatarEditor) {
+        window.setTimeout(() => setPhotoEditorMode('avatar'), 60);
+      } else if (scrollTargetId) {
+        window.setTimeout(() => {
+          document.getElementById(scrollTargetId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      }
+    };
+
+    // Exact Official WhatsApp Settings Structure (Top Profile Card + QR Icon + 9 Uniform Rows)
+    const whatsappSettingsRows = [
+      {
+        key: 'account',
+        title: 'Account',
+        subtitle: 'Security notifications, change number, phone discovery',
+        icon: KeyRound,
+        onClick: () => openProfileDetailSection('profile-dob-input'),
+      },
+      {
+        key: 'privacy',
+        title: 'Privacy',
+        subtitle: 'Block contacts, disappearing messages, app lock',
+        icon: Lock,
+        onClick: () => setActiveScreen('privacy_security'),
+      },
+      {
+        key: 'avatar',
+        title: 'Avatar',
+        subtitle: 'Create, edit, profile photo',
+        icon: Smile,
+        onClick: () => openProfileDetailSection(undefined, true),
+      },
+      {
+        key: 'chats',
+        title: 'Chats',
+        subtitle: 'Theme, wallpapers, chat history',
+        icon: MessageSquare,
+        onClick: () => setActiveScreen('wallpaper_gallery'),
+      },
+      {
+        key: 'notifications',
+        title: 'Notifications',
+        subtitle: 'Message, group & call tones, Do Not Disturb',
+        icon: Bell,
+        onClick: () => openProfileDetailSection('audio-tone-settings-section'),
+      },
+      {
+        key: 'storage',
+        title: 'Storage and data',
+        subtitle: `Network usage (${dataPackageMode.replace(/_/g, ' ')}), auto-download`,
+        icon: Database,
+        onClick: () => setActiveScreen('privacy_security'),
+      },
+      {
+        key: 'app_language',
+        title: 'App language',
+        subtitle: (() => {
+          const found = worldLanguages.find((l) => l.code === appLanguage);
+          return found
+            ? `${found.nativeName} (${found.name}) · 130+ languages`
+            : `${userProfile?.preferredLanguageName || appLanguage.toUpperCase()} · 130+ languages`;
+        })(),
+        icon: Globe,
+        onClick: () => setActiveScreen('translation_settings'),
+      },
+      {
+        key: 'help',
+        title: 'Help',
+        subtitle: 'Help center, contact us, privacy policy',
+        icon: HelpCircle,
+        onClick: () => setActiveScreen('help_support'),
+      },
+      {
+        key: 'invite',
+        title: 'Invite a friend',
+        subtitle: 'Share PK Chat with your contacts',
+        icon: UserPlus,
+        onClick: () => void handleInviteFriend(),
+      },
+    ];
+
+    const filteredSettingsRows = whatsappSettingsRows.filter((row) => {
+      const q = settingsSearchQuery.trim().toLowerCase();
+      if (!q) return true;
+      return row.title.toLowerCase().includes(q) || row.subtitle.toLowerCase().includes(q);
+    });
+
+    if (settingsViewMode === 'hub') {
+      return renderSettingsShell(
+        <div className="max-w-2xl mx-auto min-h-[calc(100dvh-7.5rem)] flex flex-col bg-white/82 dark:bg-[#0b141a]/92 backdrop-blur-2xl sm:my-4 sm:rounded-3xl sm:border sm:border-white/75 sm:dark:border-sky-400/15 sm:shadow-[0_12px_36px_rgba(14,165,233,0.14)] overflow-hidden">
+          {/* Exact WhatsApp Settings Header (56px Height) */}
+          <div className="h-[56px] min-h-[56px] px-3 sm:px-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-2 bg-[#edf7ff]/90 dark:bg-[#111b21]/95">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveScreen('chat_list')}
+                aria-label="Back to Chats"
+                className="w-[40px] h-[40px] rounded-full hover:bg-sky-200/50 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0"
+              >
+                <ArrowLeft className="w-[22px] h-[22px]" />
+              </button>
+              <h1 className="text-[20px] font-semibold text-slate-900 dark:text-white truncate">
+                Settings
+              </h1>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSettingsSearchOpen((v) => !v);
+                setSettingsSearchQuery('');
+              }}
+              aria-label="Search settings"
+              className="w-[40px] h-[40px] rounded-full hover:bg-sky-200/50 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0"
+            >
+              <Search className="w-[22px] h-[22px]" />
+            </button>
+          </div>
+
+          {settingsSearchOpen && (
+            <div className="px-4 py-2.5 border-b border-sky-200/60 dark:border-white/10 bg-sky-50/70 dark:bg-[#182229]">
+              <input
+                type="search"
+                autoFocus
+                value={settingsSearchQuery}
+                onChange={(e) => setSettingsSearchQuery(e.target.value)}
+                placeholder="Search settings..."
+                className="w-full px-3.5 py-2 rounded-full bg-white/95 dark:bg-[#202c33] border border-sky-200/80 dark:border-white/10 text-[14px] text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#38BDF8]"
+              />
+            </div>
+          )}
+
+          {inviteToast && (
+            <div
+              role="status"
+              className="mx-4 mt-3 px-4 py-2.5 rounded-2xl bg-sky-50 dark:bg-sky-950/60 border border-sky-300/80 dark:border-sky-700 text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8]"
+            >
+              {inviteToast}
+            </div>
+          )}
+
+          {/* Top Profile Card (Exact WhatsApp: Circular Avatar + Name + About + Right QR Code Icon) */}
+          <div className="px-4 py-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setSettingsViewMode('profile_edit')}
+              className="flex-1 min-w-0 flex items-center gap-4 text-left rounded-2xl p-1 -m-1 hover:bg-sky-50/80 dark:hover:bg-white/5 transition-colors"
+              aria-label="Edit personal profile"
+            >
+              <UserAvatar
+                src={currentAvatar}
+                name={userProfile?.fullName || 'PK Chat Member'}
+                size="lg"
+                className="!w-[64px] !h-[64px] ring-2 ring-[#38BDF8]/60 shrink-0"
+              />
+              <div className="min-w-0 flex-1">
+                <p className="text-[18px] font-semibold text-slate-900 dark:text-white truncate leading-snug">
+                  {userProfile?.fullName || 'PK Chat Member'}
+                </p>
+                <p className="text-[14px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {userProfile?.about || editAbout || 'Hey there! I am using PK Chat.'}
+                </p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setQrModalTab('my_code')}
+              aria-label="Open my PK Chat QR code"
+              title="My QR Code"
+              className="w-[44px] h-[44px] rounded-full pk-sky-glass-pill flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0 transition-transform active:scale-95"
+            >
+              <QrCode className="w-[22px] h-[22px]" />
+            </button>
+          </div>
+
+          {/* Exact 9 Official WhatsApp Settings Rows (Uniform 64px Touch Targets) */}
+          <div className="flex-1 divide-y divide-sky-100/80 dark:divide-white/5">
+            {filteredSettingsRows.map((row) => {
+              const Icon = row.icon;
+              return (
+                <button
+                  key={row.key}
+                  type="button"
+                  onClick={row.onClick}
+                  className="w-full min-h-[64px] px-4 py-3 flex items-center gap-4 text-left hover:bg-sky-50/85 dark:hover:bg-white/5 active:bg-sky-100/70 transition-colors"
+                >
+                  <span className="w-[40px] h-[40px] rounded-full bg-sky-100/80 dark:bg-sky-950/60 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
+                    <Icon className="w-[22px] h-[22px]" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[16px] font-medium text-slate-900 dark:text-white leading-tight truncate">
+                      {row.title}
+                    </p>
+                    <p className="text-[13px] text-slate-500 dark:text-slate-400 leading-snug truncate mt-0.5">
+                      {row.subtitle}
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Official WhatsApp-Style Subtle Brand Footer */}
+          <div className="py-6 text-center border-t border-sky-100/70 dark:border-white/5">
+            <p className="text-[12px] text-slate-500 dark:text-slate-400">from</p>
+            <p className="text-[14px] font-bold tracking-wide text-[#0284C7] dark:text-[#38BDF8] mt-0.5">
+              PK Chat
+            </p>
+          </div>
+
+          <QrCodeModal
+            open={qrModalTab !== null}
+            initialTab={qrModalTab || 'my_code'}
+            onClose={() => setQrModalTab(null)}
+          />
+        </div>
+      );
+    }
+
     return renderSettingsShell(
       <div className="p-4 sm:p-5 lg:p-8 max-w-4xl space-y-6">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+        <div className="flex items-center gap-3 pb-2 border-b border-sky-200/70 dark:border-white/10">
+          <button
+            type="button"
+            onClick={() => setSettingsViewMode('hub')}
+            aria-label="Back to Settings"
+            className="w-[40px] h-[40px] rounded-full hover:bg-sky-200/60 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0"
+          >
+            <ArrowLeft className="w-[22px] h-[22px]" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-white truncate">
               Personal Profile &amp; PK Chat Settings
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               Real-time multi-device sync · Sync #{profileMedia?.syncVersion ?? 1} · Frosted World-Peace theme &amp; server-verified privacy
             </p>
           </div>
           {profileSyncLoading && (
-            <span className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-[#0284c7] dark:text-[#38bdf8] text-xs font-semibold flex items-center gap-1.5">
+            <span className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/50 text-[#0284c7] dark:text-[#38bdf8] text-xs font-semibold flex items-center gap-1.5 shrink-0">
               <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              <span>Syncing across devices...</span>
+              <span>Syncing...</span>
             </span>
           )}
         </div>
@@ -1537,7 +1840,7 @@ export function SettingsAndBillingView() {
 
             {/* WhatsApp-Exact Interactive Settings List */}
             <div
-              aria-label="WhatsApp Settings Directory"
+              aria-label="PK Chat Settings Directory"
               className="rounded-2xl bg-[#dff1ff]/82 dark:bg-slate-950 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 divide-y divide-[#bae6fd]/70 dark:divide-slate-800 overflow-hidden text-xs"
             >
               {[
@@ -1642,7 +1945,7 @@ export function SettingsAndBillingView() {
                       Settings · Notifications &amp; Ringtones (Unified for PK Chat &amp; PK Live Class)
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Distinctive PK CHAT continuous incoming call melodies &amp; crisp signature chimes — zero WhatsApp tones
+                      Distinctive PK Chat continuous incoming call melodies &amp; crisp signature chimes
                     </p>
                   </div>
                 </div>

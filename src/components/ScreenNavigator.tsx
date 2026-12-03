@@ -118,7 +118,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
     getActivePendingRemindersCount(userProfile?.uid)
   );
   const [dialPadModeActive, setDialPadModeActive] = useState<boolean>(false);
-  const [groupsTabActive, setGroupsTabActive] = useState<boolean>(false);
   const [sosHoldProgress, setSosHoldProgress] = useState(0);
   const [sosFeedbackToast, setSosFeedbackToast] = useState<string | null>(null);
   const sosPressTimerRef = useRef<number | null>(null);
@@ -129,7 +128,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
   const isOnline = useOnlineStatus();
   const { t } = useAppI18n();
 
-  const SWIPEABLE_SCREENS: ScreenId[] = ['chat_list', 'status_updates', 'audio_call', 'class_room'];
+  const SWIPEABLE_SCREENS: ScreenId[] = ['chat_list', 'status_updates', 'class_room', 'audio_call'];
+  const isFullScreenMobileChat =
+    activeScreen === 'individual_chat' || activeScreen === 'group_chat';
   const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (e.touches.length !== 1) return;
     const target = e.target as HTMLElement | null;
@@ -326,8 +327,12 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         <div className="absolute top-1/3 -right-24 w-96 h-96 rounded-full bg-[#38bdf8]/30 blur-3xl" />
         <div className="absolute -bottom-24 left-1/3 w-96 h-96 rounded-full bg-[#0ea5e9]/25 blur-3xl" />
       </div>
-      {/* Clean Top App Bar (Exact WhatsApp 56px Height + 16px Padding + Safe-Area Top Inset) */}
-      <header className="sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)]">
+      {/* Clean Top App Bar (Exact WhatsApp 56px Height + 16px Padding + Safe-Area Top Inset; hidden on mobile inside open chat) */}
+      <header
+        className={`${
+          isFullScreenMobileChat ? 'hidden lg:block ' : ''
+        }sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/94 dark:bg-[#0a192f]/90 dark:from-[#0a192f]/90 dark:to-[#0a192f]/90 backdrop-blur-2xl text-white border-b border-sky-200/50 dark:border-white/10 shadow-[0_2px_16px_rgba(2,132,199,0.2)]`}
+      >
         <div className="h-[56px] min-h-[56px] px-4 lg:px-6 flex items-center justify-between gap-2">
         {/* Zone 1: Brand + Live Weather Pill (hidden on 360px mobile; available in overflow Menu) */}
         <div className="flex items-center gap-2 shrink-0 min-w-0">
@@ -495,7 +500,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                   className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-bold text-[#0284c7] dark:text-[#38bdf8]"
                 >
                   <PkLiveClassIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span>PK Live Class &amp; Class Settings</span>
+                  <span>PK Chat Live · PK Live Class</span>
                 </button>
                 <button
                   type="button"
@@ -507,7 +512,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                   className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
                 >
                   <span>⚙️</span>
-                  <span>Settings · Profile, DND &amp; Data</span>
+                  <span>Settings</span>
                 </button>
                 <button
                   type="button"
@@ -546,9 +551,11 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setActiveScreen('profile');
                     window.setTimeout(() => {
-                      document
-                        .getElementById('audio-tone-settings-section')
-                        ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      window.dispatchEvent(
+                        new CustomEvent('pkchat-open-settings-section', {
+                          detail: 'audio-tone-settings-section',
+                        })
+                      );
                     }, 80);
                   }}
                   className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
@@ -859,17 +866,22 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
 
-        {/* Active Screen Canvas (supports horizontal swipe to Updates, Calls, and dedicated PK Live Class) */}
+        {/* Active Screen Canvas (supports horizontal swipe across Chats, Updates, PK Chat Live & Calls) */}
         <main
           onTouchStart={handleMainTouchStart}
           onTouchEnd={handleMainTouchEnd}
-          className="flex-1 min-w-0 pb-[calc(5rem+var(--pk-safe-bottom,env(safe-area-inset-bottom,0px)))] lg:pb-8"
+          className={`flex-1 min-w-0 ${
+            isFullScreenMobileChat
+              ? 'pb-0 lg:pb-0'
+              : 'pb-[calc(5rem+var(--pk-safe-bottom,env(safe-area-inset-bottom,0px)))] lg:pb-8'
+          }`}
         >
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height · 4 Tabs: Chats | Updates | Groups | Calls · 24px Icons + Light Sky-Blue Glass Active Pills) */}
+      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height · 4 Tabs: Chats | Updates | PK Chat Live | Calls · 24px Icons + Light Sky-Blue Glass Active Pills) */}
+      {!isFullScreenMobileChat && (
       <nav
         aria-label="Mobile Bottom Navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-[#eaf6ff]/92 dark:bg-[#0b141a]/95 backdrop-blur-2xl border-t border-white/75 dark:border-sky-400/15 shadow-[0_-4px_18px_rgba(14,165,233,0.14)]"
@@ -882,18 +894,11 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             icon: MessageSquare,
             hasBadge: false,
             isActive:
-              !groupsTabActive &&
-              (activeScreen === 'chat_list' ||
-                activeScreen === 'individual_chat' ||
-                activeScreen === 'home'),
+              activeScreen === 'chat_list' ||
+              activeScreen === 'home',
             onSelect: () => {
               setDialPadModeActive(false);
-              setGroupsTabActive(false);
               setActiveScreen('chat_list');
-              window.setTimeout(
-                () => window.dispatchEvent(new CustomEvent('pkchat-set-chat-filter', { detail: 'all' })),
-                40
-              );
             },
           },
           {
@@ -904,26 +909,18 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             isActive: activeScreen === 'status_updates',
             onSelect: () => {
               setDialPadModeActive(false);
-              setGroupsTabActive(false);
               setActiveScreen('status_updates');
             },
           },
           {
-            key: 'groups',
-            label: 'Groups',
-            icon: Users,
+            key: 'pk_chat_live',
+            label: 'PK Chat Live',
+            icon: PkLiveClassIcon,
             hasBadge: false,
-            isActive:
-              activeScreen === 'group_chat' ||
-              (groupsTabActive && activeScreen === 'chat_list'),
+            isActive: activeScreen === 'class_room',
             onSelect: () => {
               setDialPadModeActive(false);
-              setGroupsTabActive(true);
-              setActiveScreen('chat_list');
-              window.setTimeout(
-                () => window.dispatchEvent(new CustomEvent('pkchat-set-chat-filter', { detail: 'groups' })),
-                40
-              );
+              setActiveScreen('class_room');
             },
           },
           {
@@ -934,7 +931,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             isActive: activeScreen === 'audio_call' || activeScreen === 'video_call',
             onSelect: () => {
               setDialPadModeActive(false);
-              setGroupsTabActive(false);
               setActiveScreen('audio_call');
               window.setTimeout(
                 () => window.dispatchEvent(new CustomEvent('pkchat-calls-mode', { detail: 'calls' })),
@@ -973,6 +969,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         })}
         </div>
       </nav>
+      )}
 
       {/* Complete Screen Directory Modal */}
       {drawerOpen && (

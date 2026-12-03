@@ -936,7 +936,7 @@ export async function setChatDisappearingTimerInRtdb(
  */
 export interface RtdbChatEffectEvent {
   effectId: string;
-  effectType: 'hearts' | 'confetti' | 'sparks' | 'weather';
+  effectType: 'rain' | 'night' | 'hearts' | 'confetti' | 'sparks' | 'weather';
   emoji: string;
   soundmojiId?: string;
   senderUid: string;

@@ -1,9 +1,10 @@
 /**
- * Next-Gen 3D Live Emojis, Web Audio Soundmojis, and Full-Screen Emoji Effects Engine
+ * Next-Gen 3D Live Emojis, Per-Emoji Skin Tones, Web Audio Soundmojis,
+ * and Synchronized Ambient Emoji Effects Engine.
  * Powered purely by Web Audio API + CSS GPU transforms (zero external audio dependencies).
  */
 
-export type FullScreenEffectType = 'hearts' | 'confetti' | 'sparks' | 'weather';
+export type FullScreenEffectType = 'rain' | 'night' | 'hearts' | 'confetti' | 'sparks' | 'weather';
 
 export interface SoundmojiItem {
   id: 'clap' | 'laugh' | 'drum' | 'party' | 'heart';
@@ -20,6 +21,175 @@ export const SOUNDMOJIS: SoundmojiItem[] = [
   { id: 'heart', emoji: '❤️', label: 'Heartbeat', effect: 'hearts' },
 ];
 
+export const EMOJI_SKIN_TONE_MODIFIERS = [
+  { id: 'default', label: 'Default', modifier: '', swatch: '#FACC15' },
+  { id: 'light', label: 'Light', modifier: '\u{1F3FB}', swatch: '#FADAC1' },
+  { id: 'medium_light', label: 'Medium-Light', modifier: '\u{1F3FC}', swatch: '#E2B996' },
+  { id: 'medium', label: 'Medium', modifier: '\u{1F3FD}', swatch: '#C68F65' },
+  { id: 'medium_dark', label: 'Medium-Dark', modifier: '\u{1F3FE}', swatch: '#9A633C' },
+  { id: 'dark', label: 'Dark', modifier: '\u{1F3FF}', swatch: '#5B3A26' },
+] as const;
+
+export const SKIN_TONE_ELIGIBLE_EMOJIS = new Set<string>([
+  '🖕',
+  '👍',
+  '👎',
+  '👏',
+  '🙌',
+  '🙏',
+  '🫶',
+  '👋',
+  '🤚',
+  '🖐️',
+  '🖐',
+  '✋',
+  '🖖',
+  '👌',
+  '🤏',
+  '✌️',
+  '✌',
+  '🤞',
+  '🤟',
+  '🤘',
+  '🤙',
+  '💪',
+  '👆',
+  '👇',
+  '👈',
+  '👉',
+  '☝️',
+  '☝',
+  '👊',
+  '✊',
+  '🤛',
+  '🤜',
+  '👐',
+  '🤲',
+  '✍️',
+  '✍',
+  '💅',
+  '🤳',
+  '🦵',
+  '🦶',
+  '👂',
+  '👃',
+  '👶',
+  '👧',
+  '🧒',
+  '👦',
+  '👩',
+  '🧑',
+  '👨',
+  '👵',
+  '🧓',
+  '👴',
+  '👮',
+  '👷',
+  '💂',
+  '🕵️',
+  '🕵',
+  '👸',
+  '🤴',
+  '👼',
+  '🎅',
+  '🤶',
+  '🦸',
+  '🦹',
+  '🧙',
+  '🧚',
+  '💁',
+  '🙆',
+  '🙅',
+  '🙋',
+  '🤦',
+  '🤷',
+  '🙇',
+  '🚶',
+  '🏃',
+  '💃',
+  '🕺',
+  '🧘',
+]);
+
+const SKIN_TONE_STORAGE_KEY = 'pkchat_emoji_skin_tones_v1';
+
+/**
+ * Strips any Fitzpatrick skin-tone modifier (U+1F3FB..U+1F3FF) from an emoji to identify its base glyph.
+ */
+export function stripSkinToneModifier(emoji: string): string {
+  return (emoji || '').replace(/[\u{1F3FB}-\u{1F3FF}]/gu, '');
+}
+
+/**
+ * Returns true strictly for hand/gesture emojis that legitimately support Fitzpatrick skin tones
+ * (e.g. 🖕, 👍, 👏, 🙏) and false for faces/symbols/weather (e.g. 😂, ❤️, 🌧️, 🌙).
+ */
+export function isSkinToneEligibleEmoji(emoji: string): boolean {
+  const base = stripSkinToneModifier(emoji).trim();
+  if (!base) return false;
+  return SKIN_TONE_ELIGIBLE_EMOJIS.has(base) || SKIN_TONE_ELIGIBLE_EMOJIS.has(base.replace(/\uFE0F/g, ''));
+}
+
+/**
+ * Applies a Fitzpatrick skin-tone modifier ONLY to eligible emojis without breaking variation selectors.
+ * Non-eligible emojis (like 😂) are returned completely unchanged.
+ */
+export function applySkinToneToEmoji(emoji: string, modifier: string): string {
+  const base = stripSkinToneModifier(emoji).trim();
+  if (!isSkinToneEligibleEmoji(base)) return emoji;
+  if (!modifier) return base;
+  // Strip trailing variation selector-16 (U+FE0F) before adding Fitzpatrick modifier per Unicode UTS #51
+  const cleanBase = base.replace(/\uFE0F$/u, '');
+  return `${cleanBase}${modifier}`;
+}
+
+/**
+ * Returns all 6 WhatsApp-style skin-tone variants for an eligible emoji, or `[emoji]` if ineligible.
+ */
+export function getSkinToneVariants(emoji: string): string[] {
+  const base = stripSkinToneModifier(emoji).trim();
+  if (!isSkinToneEligibleEmoji(base)) return [emoji];
+  return EMOJI_SKIN_TONE_MODIFIERS.map((tone) => applySkinToneToEmoji(base, tone.modifier));
+}
+
+export function loadSavedEmojiSkinTones(): Record<string, string> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(SKIN_TONE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof v === 'string' && isSkinToneEligibleEmoji(k)) {
+        out[stripSkinToneModifier(k)] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveEmojiSkinTone(emoji: string, modifier: string): Record<string, string> {
+  const current = loadSavedEmojiSkinTones();
+  const base = stripSkinToneModifier(emoji).trim();
+  if (!isSkinToneEligibleEmoji(base)) return current;
+  if (!modifier) {
+    delete current[base];
+  } else {
+    current[base] = modifier;
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(SKIN_TONE_STORAGE_KEY, JSON.stringify(current));
+    } catch {
+      // Non-fatal storage limit
+    }
+  }
+  return current;
+}
+
 export const THREE_D_LIVE_EMOJIS: Array<{
   emoji: string;
   label: string;
@@ -32,14 +202,19 @@ export const THREE_D_LIVE_EMOJIS: Array<{
   { emoji: '🥳', label: 'Celebration', effect: 'confetti' },
   { emoji: '🔥', label: 'Fire Sparks', effect: 'sparks' },
   { emoji: '🚀', label: 'Rocket Launch', effect: 'sparks' },
+  { emoji: '🌧️', label: 'Rain Shower', effect: 'rain' },
+  { emoji: '🌦️', label: 'Sun Rain', effect: 'rain' },
+  { emoji: '⛈️', label: 'Thunder Rain', effect: 'rain' },
+  { emoji: '🌙', label: 'Good Night', effect: 'night' },
+  { emoji: '😴', label: 'Sweet Dreams', effect: 'night' },
+  { emoji: '🌟', label: 'Starlight', effect: 'night' },
+  { emoji: '✨', label: 'Night Sparkle', effect: 'night' },
   { emoji: '❄️', label: 'Snowfall', effect: 'weather' },
-  { emoji: '🌧️', label: 'Rain Shower', effect: 'weather' },
-  { emoji: '😍', label: 'Heart Eyes', effect: 'hearts' },
   { emoji: '😂', label: 'Joy Laugh' },
+  { emoji: '🖕', label: 'Middle Finger' },
   { emoji: '🙏', label: 'Vanakkam' },
   { emoji: '👏', label: 'Bravo Clap' },
-  { emoji: '🌟', label: 'Sparkle Star', effect: 'sparks' },
-  { emoji: '💎', label: 'Sky Diamond' },
+  { emoji: '👍', label: 'Thumbs Up' },
 ];
 
 export const FULL_SCREEN_EFFECT_CONFIG: Record<
@@ -49,31 +224,50 @@ export const FULL_SCREEN_EFFECT_CONFIG: Record<
     particles: string[];
     animationClass: 'animate-pk-heart-rise' | 'animate-pk-confetti-fall';
     accentGradient: string;
+    durationMs: number;
   }
 > = {
+  rain: {
+    title: 'Ambient Rain Shower',
+    particles: ['💧', '🌧️'],
+    animationClass: 'animate-pk-confetti-fall',
+    accentGradient: 'from-sky-900/24 via-sky-500/12 to-sky-900/20',
+    durationMs: 4200,
+  },
+  night: {
+    title: 'Good Night Starlight',
+    particles: ['🌙', '✨', '🌟', '⭐'],
+    animationClass: 'animate-pk-heart-rise',
+    accentGradient: 'from-[#06122c]/52 via-[#0c2654]/30 to-[#0284c7]/14',
+    durationMs: 4400,
+  },
   hearts: {
     title: 'Hearts Burst',
     particles: ['❤️', '💖', '😘', '💕', '🩵'],
     animationClass: 'animate-pk-heart-rise',
-    accentGradient: 'from-rose-500/20 via-sky-400/15 to-pink-500/20',
+    accentGradient: 'from-rose-500/16 via-sky-400/10 to-pink-500/16',
+    durationMs: 3600,
   },
   confetti: {
     title: 'Celebration Confetti',
     particles: ['🎉', '🥳', '🎂', '✨', '🎊', '🎈'],
     animationClass: 'animate-pk-confetti-fall',
-    accentGradient: 'from-sky-400/20 via-amber-400/15 to-cyan-400/20',
+    accentGradient: 'from-sky-400/16 via-amber-400/12 to-cyan-400/16',
+    durationMs: 3600,
   },
   sparks: {
     title: 'Fire & Rocket Sparks',
     particles: ['🔥', '🚀', '✨', '⚡', '💫'],
     animationClass: 'animate-pk-heart-rise',
-    accentGradient: 'from-amber-500/20 via-orange-500/15 to-sky-400/20',
+    accentGradient: 'from-amber-500/16 via-orange-500/12 to-sky-400/14',
+    durationMs: 3600,
   },
   weather: {
-    title: 'Sky Weather Magic',
-    particles: ['❄️', '🌧️', '💧', '✨', '🌨️'],
+    title: 'Sky Snowfall',
+    particles: ['❄️', '🌨️', '✨', '❄️'],
     animationClass: 'animate-pk-confetti-fall',
-    accentGradient: 'from-sky-400/25 via-cyan-300/20 to-blue-500/20',
+    accentGradient: 'from-sky-400/20 via-cyan-300/14 to-blue-500/16',
+    durationMs: 3800,
   },
 };
 
@@ -126,7 +320,6 @@ export function playSoundmojiAudio(idOrEmoji: string): void {
     const now = ctx.currentTime;
 
     if (normalized === 'clap') {
-      // Multi-tap bright applause burst
       [0, 0.09, 0.19, 0.3, 0.42].forEach((offset, i) => {
         const bufferSize = Math.floor(ctx.sampleRate * 0.06);
         const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
@@ -149,7 +342,6 @@ export function playSoundmojiAudio(idOrEmoji: string): void {
     }
 
     if (normalized === 'laugh') {
-      // Playful descending "ha-ha-ha-ha" pitched synth bounces
       [587, 523, 493, 440, 523].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -168,7 +360,6 @@ export function playSoundmojiAudio(idOrEmoji: string): void {
     }
 
     if (normalized === 'drum') {
-      // Energetic drumroll + rim-cymbal hit
       [0, 0.08, 0.16, 0.24, 0.32, 0.42].forEach((offset, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -186,7 +377,6 @@ export function playSoundmojiAudio(idOrEmoji: string): void {
     }
 
     if (normalized === 'party') {
-      // Ascending festive arpeggio + pop
       [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -203,7 +393,6 @@ export function playSoundmojiAudio(idOrEmoji: string): void {
     }
 
     if (normalized === 'heart') {
-      // Warm double heartbeat thump + soft chime
       [0, 0.18].forEach((offset, i) => {
         const osc = ctx.createOscillator();
         const gain = ctx.createGain();
@@ -233,7 +422,7 @@ export function playSoundmojiAudio(idOrEmoji: string): void {
 }
 
 /**
- * Splits a string into grapheme clusters (falling back to codepoint regex when Intl.Segmenter is unavailable).
+ * Splits a string into grapheme clusters (falling back to codepoint array when Intl.Segmenter is unavailable).
  */
 function splitEmojiGraphemes(text: string): string[] {
   const trimmed = text.trim();
@@ -251,32 +440,62 @@ function splitEmojiGraphemes(text: string): string[] {
 }
 
 /**
- * Returns true if the message consists exclusively of 1 to 3 emojis (renders as Large Animated 3D Emojis).
+ * Returns true if the message consists exclusively of 1 to 3 emojis (including skin-toned gestures like 🖕🏽 or 😂).
+ * Used to render clean, box-free standalone emojis directly on the chat canvas just like official WhatsApp.
  */
 export function isLarge3DEmojiMessage(text: string): boolean {
   const trimmed = (text || '').trim();
-  if (!trimmed || trimmed.length > 28) return false;
-  // Exclude plain ASCII letters/numbers/punctuation
+  if (!trimmed || trimmed.length > 36) return false;
   if (/[A-Za-z0-9]/.test(trimmed)) return false;
   const graphemes = splitEmojiGraphemes(trimmed);
   if (graphemes.length < 1 || graphemes.length > 3) return false;
-  const emojiPattern = /\p{Extended_Pictographic}/u;
+  const emojiPattern = /(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2})/u;
   return graphemes.every((g) => emojiPattern.test(g));
 }
 
 /**
- * Detects full-screen emoji effects for special emojis:
- * - ❤️ / 😘 -> hearts
- * - 🎂 / 🎉 / 🥳 -> confetti
- * - 🔥 / 🚀 -> sparks
- * - ❄️ / 🌧️ -> weather
+ * Detects synchronized ambient chat effects strictly for matching emojis (returns null for regular emojis like 😂, 🖕, 👍):
+ * - 🌧️ / 🌦️ / ⛈️ -> 'rain' (falling raindrops + water trickles)
+ * - 🌙 / 😴 / 🌟 / ✨ -> 'night' (moon + starlight ambient sky)
+ * - ❤️ / 😘 / 💖 / 😍 -> 'hearts'
+ * - 🎂 / 🎉 / 🥳 / 🎊 -> 'confetti'
+ * - 🔥 / 🚀 / ⚡ -> 'sparks'
+ * - ❄️ / 🌨️ -> 'weather' (snowfall)
  */
 export function detectFullScreenEmojiEffect(text: string): FullScreenEffectType | null {
   const t = text || '';
-  if (t.includes('❤️') || t.includes('❤') || t.includes('😘')) return 'hearts';
-  if (t.includes('🎂') || t.includes('🎉') || t.includes('🥳')) return 'confetti';
-  if (t.includes('🔥') || t.includes('🚀')) return 'sparks';
-  if (t.includes('❄️') || t.includes('❄') || t.includes('🌧️') || t.includes('🌧')) return 'weather';
+  if (
+    t.includes('🌧️') ||
+    t.includes('🌧') ||
+    t.includes('🌦️') ||
+    t.includes('🌦') ||
+    t.includes('⛈️') ||
+    t.includes('⛈')
+  ) {
+    return 'rain';
+  }
+  if (
+    t.includes('🌙') ||
+    t.includes('😴') ||
+    t.includes('🌟') ||
+    t.includes('✨') ||
+    t.includes('🌌') ||
+    t.includes('🌠')
+  ) {
+    return 'night';
+  }
+  if (t.includes('❤️') || t.includes('❤') || t.includes('😘') || t.includes('💖') || t.includes('😍')) {
+    return 'hearts';
+  }
+  if (t.includes('🎂') || t.includes('🎉') || t.includes('🥳') || t.includes('🎊')) {
+    return 'confetti';
+  }
+  if (t.includes('🔥') || t.includes('🚀') || t.includes('⚡')) {
+    return 'sparks';
+  }
+  if (t.includes('❄️') || t.includes('❄') || t.includes('🌨️') || t.includes('🌨')) {
+    return 'weather';
+  }
   return null;
 }
 

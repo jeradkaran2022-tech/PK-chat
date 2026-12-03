@@ -224,7 +224,6 @@ let activeScheduledNodes: Array<{ stop?: (when?: number) => void; disconnect: ()
 
 let activeRingbackInterval: ReturnType<typeof setInterval> | null = null;
 let ringbackActive = false;
-let ringbackSpeakerOn = false;
 let activeRingbackAudioEl: HTMLAudioElement | null = null;
 let ringbackNodes: Array<{ stop?: (when?: number) => void; disconnect: () => void }> = [];
 let ringbackMasterGain: GainNode | null = null;
@@ -1287,80 +1286,7 @@ export function isRingbackActive(): boolean {
   return ringbackActive;
 }
 
-function playSingleMmmHumPulse(
-  ctx: AudioContext,
-  destination: AudioNode,
-  offsetSec: number,
-  durationSec: number
-): void {
-  const t0 = ctx.currentTime + offsetSec;
-  const fund = ctx.createOscillator();
-  const warmOct = ctx.createOscillator();
-  const filter = ctx.createBiquadFilter();
-  const env = ctx.createGain();
-
-  // Gentle vocal/horn "mmm..." hum timbre (~225Hz + soft 450Hz overtone)
-  fund.type = 'sine';
-  fund.frequency.setValueAtTime(225, t0);
-  fund.frequency.linearRampToValueAtTime(238, t0 + durationSec * 0.45);
-  fund.frequency.linearRampToValueAtTime(228, t0 + durationSec);
-
-  warmOct.type = 'triangle';
-  warmOct.frequency.setValueAtTime(450, t0);
-
-  const octGain = ctx.createGain();
-  octGain.gain.setValueAtTime(0.18, t0);
-
-  filter.type = 'lowpass';
-  filter.frequency.setValueAtTime(560, t0);
-
-  env.gain.setValueAtTime(0.0001, t0);
-  env.gain.linearRampToValueAtTime(0.85, t0 + 0.14);
-  env.gain.setValueAtTime(0.82, Math.max(t0 + 0.14, t0 + durationSec - 0.18));
-  env.gain.exponentialRampToValueAtTime(0.0001, t0 + durationSec);
-
-  fund.connect(filter);
-  warmOct.connect(octGain);
-  octGain.connect(filter);
-  filter.connect(env);
-  env.connect(destination);
-
-  fund.start(t0);
-  warmOct.start(t0);
-  const stopAt = t0 + durationSec + 0.04;
-  fund.stop(stopAt);
-  warmOct.stop(stopAt);
-
-  if (ringbackNodes.length > 80) {
-    ringbackNodes = ringbackNodes.slice(-40);
-  }
-  ringbackNodes.push(fund, warmOct, octGain, filter, env);
-}
-
-function playOutgoingMmmMmmCycle(): void {
-  const graph = getAudioGraph();
-  if (!graph) return;
-  const { ctx, destination } = graph;
-  runWhenAudioResumed(
-    ctx,
-    () => ringbackActive,
-    () => {
-      if (!ringbackMasterGain) {
-        ringbackMasterGain = ctx.createGain();
-        ringbackMasterGain.connect(destination);
-      }
-      const targetGain = ringbackSpeakerOn ? 0.56 : 0.18;
-      ringbackMasterGain.gain.setValueAtTime(targetGain, ctx.currentTime);
-
-      // Two smooth gentle "mmm... mmm..." outgoing ringback pulses
-      playSingleMmmHumPulse(ctx, ringbackMasterGain, 0.02, 0.62);
-      playSingleMmmHumPulse(ctx, ringbackMasterGain, 0.8, 0.68);
-    }
-  );
-}
-
 export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
-  ringbackSpeakerOn = speakerOn;
   if (activeRingbackAudioEl) {
     try {
       activeRingbackAudioEl.volume = speakerOn ? 0.78 : 0.42;
@@ -1391,7 +1317,7 @@ export function startOutgoingRingbackLoop(options?: { speakerOn?: boolean }): vo
   stopOutgoingRingbackLoop();
   if (typeof window === 'undefined') return;
   installAudioGestureUnlock();
-  ringbackSpeakerOn = Boolean(options?.speakerOn);
+  setRingbackSpeakerMode(Boolean(options?.speakerOn));
   ringbackActive = true;
 }
 

@@ -4445,8 +4445,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         expiresAtMs,
       });
 
+      let firestoreMessageCreated = false;
       try {
         await setDoc(doc(db, 'messages', messageId), msgDoc);
+        firestoreMessageCreated = true;
       } catch (err) {
         const syncedViaRtdb = await rtdbMsgPromise;
         if (!syncedViaRtdb) {
@@ -4460,20 +4462,31 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       void rtdbMsgPromise;
 
       // Update parent chat summary
-      try {
-        const parentCol = params.chatType === 'group' ? 'group_chats' : 'chats';
-        await updateDoc(doc(db, parentCol, params.chatId), {
-          lastMessage: params.text.slice(0, 120),
-          lastSenderId: senderId,
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // Ignore if sandbox chat
+      if (firestoreMessageCreated) {
+        try {
+          const parentCol = params.chatType === 'group' ? 'group_chats' : 'chats';
+          await updateDoc(doc(db, parentCol, params.chatId), {
+            lastMessage: params.text.slice(0, 120),
+            lastSenderId: senderId,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Ignore if sandbox chat
+        }
       }
 
-      // Perform real-time server-side PKC Cloud translation for all recipient preferred languages!
-      const recipientTargets: Array<{ userId: string; code: string; name: string }> = [];
+      // Perform real-time server-side PKC Cloud translation for cross-language recipients
+      // (Skip for pure emoji/sticker messages or when parent message synced via RTDB-only fallback)
+      const trimmedText = params.text.trim();
+      const isEmojiOnlyText =
+        trimmedText.length > 0 &&
+        trimmedText.length <= 36 &&
+        !/[A-Za-z0-9]/.test(trimmedText) &&
+        /\p{Extended_Pictographic}/u.test(trimmedText);
+
+      const recipientTargetMap = new Map<string, { userId: string; code: string; name: string }>();
       for (const pid of params.participantIds) {
+        if (!pid || !/^[a-zA-Z0-9_-]{1,128}$/.test(pid)) continue;
         const prof = directoryProfiles.find((p) => p.uid === pid);
         const code =
           pid === uid
@@ -4483,23 +4496,99 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           pid === uid
             ? userProfile?.preferredLanguageName || 'English'
             : prof?.preferredLanguageName || 'English';
-        recipientTargets.push({ userId: pid, code, name });
+        recipientTargetMap.set(pid, { userId: pid, code, name });
       }
 
-      // Also support explicit target translation when testing bilingual partner messages
-      if (params.simulateIncomingReplyFrom) {
-        recipientTargets.push({
+      // Also support explicit target translation when testing bilingual partner messages (deduplicated by uid)
+      if (params.simulateIncomingReplyFrom && /^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+        recipientTargetMap.set(uid, {
           userId: uid,
           code: userProfile?.preferredLanguage || 'en',
           name: userProfile?.preferredLanguageName || 'English',
         });
       }
 
+      const recipientTargets = Array.from(recipientTargetMap.values());
       const uniqueLangs = Array.from(
         new Map(recipientTargets.map((t) => [t.code, { code: t.code, name: t.name }])).values()
       );
+      const needsCrossLanguageTranslation =
+        Boolean(params.simulateIncomingReplyFrom) ||
+        uniqueLangs.some((l) => l.code !== senderLanguage);
 
-      if (uniqueLangs.length > 0 && params.text.trim()) {
+      const normalizeLangCode = (code: string | undefined, fallback: string): string => {
+        const cleaned = (code || '').trim().slice(0, 16);
+        return cleaned.length >= 2 ? cleaned : fallback.slice(0, 16).length >= 2 ? fallback.slice(0, 16) : 'en';
+      };
+
+      const persistTranslationSafe = async (entry: {
+        targetUserId: string;
+        sourceLanguage: string;
+        targetLanguage: string;
+        translatedText: string;
+        engine: string;
+      }) => {
+        const safeSource = normalizeLangCode(entry.sourceLanguage, senderLanguage);
+        const safeTarget = normalizeLangCode(entry.targetLanguage, 'en');
+        const safeEngine = (entry.engine || 'pkc-translate').trim().slice(0, 64) || 'pkc-translate';
+        const safeText = (entry.translatedText || params.text).slice(0, 12000);
+        const trId = `tr_${messageId}_${entry.targetUserId}_${safeTarget}`
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 120);
+
+        const localEntry: TranslatedMessage = {
+          id: trId,
+          messageId,
+          chatId: params.chatId,
+          targetUserId: entry.targetUserId,
+          participantIds: params.participantIds,
+          sourceLanguage: safeSource,
+          targetLanguage: safeTarget,
+          translatedText: safeText,
+          engine: safeEngine,
+          createdAt: new Date().toISOString(),
+        };
+
+        if (
+          !firestoreMessageCreated ||
+          !/^[a-zA-Z0-9_-]{1,128}$/.test(params.chatId) ||
+          !params.participantIds.includes(uid)
+        ) {
+          setTranslations((prev) => [
+            ...prev.filter((item) => item.id !== trId),
+            localEntry,
+          ]);
+          return;
+        }
+
+        try {
+          await setDoc(doc(db, 'translated_messages', trId), {
+            messageId,
+            chatId: params.chatId,
+            targetUserId: entry.targetUserId,
+            participantIds: params.participantIds,
+            sourceLanguage: safeSource,
+            targetLanguage: safeTarget,
+            translatedText: safeText,
+            engine: safeEngine,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Graceful fallback: keep translated text in live session state without failing or polluting console
+          setTranslations((prev) => [
+            ...prev.filter((item) => item.id !== trId),
+            localEntry,
+          ]);
+        }
+      };
+
+      if (
+        uniqueLangs.length > 0 &&
+        trimmedText &&
+        params.messageType !== 'sticker' &&
+        !isEmojiOnlyText &&
+        needsCrossLanguageTranslation
+      ) {
         try {
           if (uniqueLangs.length === 1) {
             const res = await translateText({
@@ -4509,19 +4598,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
               sourceLanguage: senderLanguage,
             });
             for (const target of recipientTargets) {
-              const trId = `tr_${messageId}_${target.userId}_${target.code}`
-                .replace(/[^a-zA-Z0-9_-]/g, '_')
-                .slice(0, 120);
-              await setDoc(doc(db, 'translated_messages', trId), {
-                messageId,
-                chatId: params.chatId,
+              await persistTranslationSafe({
                 targetUserId: target.userId,
-                participantIds: params.participantIds,
                 sourceLanguage: res.detectedLanguageCode || senderLanguage,
                 targetLanguage: target.code,
                 translatedText: res.supported ? res.translatedText : res.unsupportedReason || params.text,
                 engine: res.engine,
-                createdAt: serverTimestamp(),
               });
             }
           } else {
@@ -4531,41 +4613,17 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
             });
             for (const target of recipientTargets) {
               const match = batch.translations?.find((t) => t.targetLanguage === target.code);
-              const trId = `tr_${messageId}_${target.userId}_${target.code}`
-                .replace(/[^a-zA-Z0-9_-]/g, '_')
-                .slice(0, 120);
-              await setDoc(doc(db, 'translated_messages', trId), {
-                messageId,
-                chatId: params.chatId,
+              await persistTranslationSafe({
                 targetUserId: target.userId,
-                participantIds: params.participantIds,
                 sourceLanguage: batch.detectedLanguageCode || senderLanguage,
                 targetLanguage: target.code,
                 translatedText: match?.translatedText || params.text,
                 engine: batch.engine,
-                createdAt: serverTimestamp(),
               });
             }
           }
-        } catch (err) {
-          console.error('Translation relay error:', err);
-          // Fallback guarantee: never fail or drop a message if translation upstream hits quota or fails
-          try {
-            const trId = `tr_${messageId}_${uid}_fallback`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
-            await setDoc(doc(db, 'translated_messages', trId), {
-              messageId,
-              chatId: params.chatId,
-              targetUserId: uid,
-              participantIds: params.participantIds,
-              sourceLanguage: senderLanguage,
-              targetLanguage: senderLanguage,
-              translatedText: params.text,
-              engine: 'original-text-fallback',
-              createdAt: serverTimestamp(),
-            });
-          } catch {
-            // UI already renders originalText cleanly if translated_messages doc is absent
-          }
+        } catch {
+          // Non-fatal: UI renders originalText cleanly if translation upstream is unavailable
         }
       }
     },

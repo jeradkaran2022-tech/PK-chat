@@ -120,7 +120,7 @@ export function AdminDashboardView() {
   const [approvalDiff, setApprovalDiff] = useState(
     '- maxRequestsPerMinute: 120\n+ maxRequestsPerMinute: 60\n+ validateCardPayloadStrict: true'
   );
-  const [approvalTestResults, setApprovalTestResults] = useState(
+  const [approvalTestResults] = useState(
     'ESLint security rules passed (0 errors); API auth & rate guards verified.'
   );
 

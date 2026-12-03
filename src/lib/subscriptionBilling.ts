@@ -2,9 +2,7 @@ import type { PkChatUserMode, SubscriptionRecord } from '../types/pkchat';
 import {
   PK_CONFIG,
   normalizePhoneNumber,
-  parseVipNumbersCsv,
   resolveAccessProfile,
-  resolveServerAccessProfile,
 } from './pkCoreController';
 
 export {
@@ -206,8 +204,6 @@ export function getSubscriptionEntitlement(params: {
   const trialValid =
     subscription?.status !== 'expired' &&
     verifyUserSubscriptionBilling(phoneNumber, trialDaysCompleted);
-
-  const hasAccess = hasPaidPeriod || trialValid;
 
   if (hasPaidPeriod) {
     return {
