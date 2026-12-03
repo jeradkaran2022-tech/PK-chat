@@ -1,0 +1,19 @@
+name: Create Fresh Keystore
+on: workflow_dispatch
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Keystore and Print Values
+        run: |
+          keytool -genkeypair -v -keystore pkchat-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias pkchat -storepass PKChat2026 -keypass PKChat2026 -dname "CN=PK Chat, OU=App, O=PK Chat, L=Jaffna, S=Northern, C=LK"
+          echo "=== SHA FINGERPRINTS ==="
+          keytool -list -v -keystore pkchat-release.jks -alias pkchat -storepass PKChat2026 | grep -E "SHA1:|SHA256:"
+          echo "=== KEYSTORE BASE64 ==="
+          base64 -w 0 pkchat-release.jks
+          echo ""
+      - name: Upload Keystore Backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: pkchat-new-keystore
+          path: pkchat-release.jks
