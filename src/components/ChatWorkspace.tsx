@@ -74,6 +74,7 @@ import {
   isNativeAndroidBridgeAvailable,
   openAndroidAppSettings,
 } from '../lib/androidPermissions';
+import { uploadVoiceMessageToSupabase } from '../lib/supabaseRealtime';
 import {
   CHAT_ANIMATION_META,
   CelebrationCategory,
@@ -2358,15 +2359,22 @@ export function ChatWorkspace() {
       });
       const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
 
-      if (dataUrl.length > RTDB_MAX_DATA_URL_CHARS) {
-        setChatActionError(
-          'Voice note exceeded 300 KB Realtime Database limit. Please keep voice messages concise (under ~50 seconds).'
-        );
-        return;
+      let audioPreviewUrl: string | undefined;
+      // 1. Primary: upload clear voice message audio to Supabase Storage `voice-messages` bucket
+      if (userProfile?.uid && currentChatId) {
+        const supabaseVoice = await uploadVoiceMessageToSupabase({
+          uid: userProfile.uid,
+          chatId: currentChatId,
+          blob,
+          mimeType: blob.type || 'audio/webm',
+        });
+        if (supabaseVoice?.publicUrl) {
+          audioPreviewUrl = supabaseVoice.publicUrl;
+        }
       }
 
-      let audioPreviewUrl: string | undefined;
-      if (userProfile?.uid) {
+      // 2. Secondary fallback: RTDB/local storage upload when Supabase bucket is unreachable or offline
+      if (!audioPreviewUrl && userProfile?.uid) {
         try {
           const uploaded = await uploadChatMediaFile({
             uid: userProfile.uid,
@@ -2381,9 +2389,15 @@ export function ChatWorkspace() {
         }
       }
 
-      // Reliable inline base64 (< 300KB) playback directly via Realtime Database (no Firebase Storage required)
       if (!audioPreviewUrl && dataUrl.length <= RTDB_MAX_DATA_URL_CHARS) {
         audioPreviewUrl = dataUrl;
+      }
+
+      if (!audioPreviewUrl) {
+        setChatActionError(
+          'Unable to upload voice note right now. Check your internet connection or keep offline notes under ~50 seconds.'
+        );
+        return;
       }
 
       let transcriptText = '[Voice message]';
@@ -2499,7 +2513,13 @@ export function ChatWorkspace() {
         );
         return;
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
       micStreamRef.current = stream;
       // Use compact low-bitrate Opus/WebM so base64 stays cleanly under 300KB in RTDB
       let recorder: MediaRecorder;

@@ -5008,6 +5008,120 @@ async function main() {
     assert.equal(navSrc.includes('window.alert('), false);
   });
 
+  await runCase('Supabase Realtime Messaging, voice-messages Bucket Storage & Direct P2P WebRTC Signaling (Free Google STUN)', async () => {
+    const sbClientMod = await import('../src/lib/supabaseClient');
+    const sbRtMod = await import('../src/lib/supabaseRealtime');
+    const webrtcMod = await import('../src/lib/webrtcConfig');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.resolve('src/components/IncomingCallOverlay.tsx'), 'utf8');
+    const schemaSrc = fs.readFileSync(path.resolve('supabase/schema.sql'), 'utf8');
+    const manifestSrc = fs.readFileSync(path.resolve('android/app/src/main/AndroidManifest.xml'), 'utf8');
+
+    // 1. Supabase public client config & voice-messages Storage bucket
+    const cfg = sbClientMod.getSupabaseConfig();
+    assert.equal(cfg.url, 'https://qhyicdzlwtfhpacglxfs.supabase.co');
+    assert.ok(cfg.anonKey.startsWith('sb_publishable_'));
+    assert.equal(sbClientMod.VOICE_MESSAGES_BUCKET, 'voice-messages');
+
+    // 2. Security validation: HTTPS-only media URLs and path-traversal-proof channel/path sanitizer
+    assert.equal(sbRtMod.isValidHttpsMediaUrl('https://qhyicdzlwtfhpacglxfs.supabase.co/storage/v1/object/public/voice-messages/a.webm'), true);
+    assert.equal(sbRtMod.isValidHttpsMediaUrl('http://insecure.example.com/a.webm'), false);
+    assert.equal(sbRtMod.isValidHttpsMediaUrl('javascript:alert(1)'), false);
+    assert.equal(sbRtMod.isValidHttpsMediaUrl('data:audio/webm;base64,AAAA'), false);
+    assert.equal(sbRtMod.sanitizeSupabaseChannelKey('../../etc/passwd?x=1').includes('..'), false);
+    assert.equal(sbRtMod.sanitizeSupabaseChannelKey('../../etc/passwd?x=1').includes('/'), false);
+
+    // 3. Call signaling event-to-record state mapping across incoming-call, call-accepted, call-declined, call-ended & ice-candidate
+    const ringingRec = sbRtMod.mapSupabaseSignalToCallRecord(
+      'incoming-call',
+      {
+        callId: 'call_sb_1',
+        senderId: 'uid_caller',
+        callerId: 'uid_caller',
+        callerName: 'Arun',
+        callType: 'video',
+        offerSdp: 'v=0\r\no=- sb-offer',
+      },
+      'uid_callee'
+    );
+    assert.ok(ringingRec);
+    assert.equal(ringingRec?.status, 'ringing');
+    assert.equal(ringingRec?.callType, 'video');
+    assert.equal(ringingRec?.offerSdp, 'v=0\r\no=- sb-offer');
+
+    const acceptedRec = sbRtMod.mapSupabaseSignalToCallRecord(
+      'call-accepted',
+      { callId: 'call_sb_1', senderId: 'uid_callee', callerId: 'uid_caller', answerSdp: 'v=0\r\no=- sb-answer' },
+      'uid_caller'
+    );
+    assert.equal(acceptedRec?.status, 'active');
+    assert.equal(acceptedRec?.answerSdp, 'v=0\r\no=- sb-answer');
+
+    const declinedRec = sbRtMod.mapSupabaseSignalToCallRecord(
+      'call-declined',
+      { callId: 'call_sb_1', senderId: 'uid_callee', callerId: 'uid_caller' },
+      'uid_caller'
+    );
+    assert.equal(declinedRec?.status, 'ended');
+
+    const endedRec = sbRtMod.mapSupabaseSignalToCallRecord(
+      'call-ended',
+      { callId: 'call_sb_1', senderId: 'uid_callee', callerId: 'uid_caller', durationSeconds: 95 },
+      'uid_caller'
+    );
+    assert.equal(endedRec?.status, 'ended');
+    assert.equal(endedRec?.durationSeconds, 95);
+
+    const iceRec = sbRtMod.mapSupabaseSignalToCallRecord(
+      'ice-candidate',
+      { callId: 'call_sb_1', senderId: 'uid_caller', candidate: '{"candidate":"cand"}' },
+      'uid_callee'
+    );
+    assert.equal(iceRec, null);
+
+    // 4. All 5 free Google STUN servers configured in WebRTC peer connection
+    const rtcCfg = webrtcMod.buildRtcPeerConfiguration();
+    const stunUrls = (rtcCfg.iceServers || []).flatMap((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]));
+    for (const stun of [
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun2.l.google.com:19302',
+      'stun:stun3.l.google.com:19302',
+      'stun:stun4.l.google.com:19302',
+    ]) {
+      assert.ok(stunUrls.includes(stun), `Missing free Google STUN server ${stun}`);
+    }
+
+    // 5. Source wiring: Realtime messaging, voice-messages upload with audio DSP, HD 720p/480p 24-30fps video & Android permissions
+    assert.ok(ctxSrc.includes('subscribeUserCallSignalsFromSupabase'));
+    assert.ok(ctxSrc.includes('subscribeChatMessagesFromSupabase'));
+    assert.ok(ctxSrc.includes('publishMessageToSupabase'));
+    assert.ok(ctxSrc.includes("broadcastSupabaseCallSignal("));
+    assert.ok(ctxSrc.includes("'incoming-call'"));
+    assert.ok(ctxSrc.includes("'webrtc-offer'"));
+    assert.ok(ctxSrc.includes("'webrtc-answer'"));
+
+    assert.ok(chatSrc.includes('uploadVoiceMessageToSupabase'));
+    assert.ok(chatSrc.includes('echoCancellation: true'));
+    assert.ok(chatSrc.includes('noiseSuppression: true'));
+    assert.ok(chatSrc.includes('autoGainControl: true'));
+
+    assert.ok(callsSrc.includes('subscribeCallPeerSignalsFromSupabase'));
+    assert.ok(callsSrc.includes("'ice-candidate'"));
+    assert.ok(callsSrc.includes('frameRate: { ideal: 24, max: 30 }'));
+    assert.ok(overlaySrc.includes("'call-accepted'"));
+    assert.ok(overlaySrc.includes("'call-declined'"));
+
+    assert.ok(schemaSrc.includes('create table if not exists public.messages'));
+    assert.ok(schemaSrc.includes("'voice-messages'"));
+    assert.ok(manifestSrc.includes('android.permission.CAMERA'));
+    assert.ok(manifestSrc.includes('android.permission.RECORD_AUDIO'));
+    assert.ok(manifestSrc.includes('android.permission.MODIFY_AUDIO_SETTINGS'));
+    assert.ok(manifestSrc.includes('android.permission.INTERNET'));
+  });
+
   const passedCount = results.filter((r) => r.passed).length;
   const failedCount = results.filter((r) => !r.passed).length;
   console.log(`\nSummary: ${passedCount} passed, ${failedCount} failed (total ${results.length})\n`);

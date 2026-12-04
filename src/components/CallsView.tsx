@@ -57,6 +57,11 @@ import {
   publishIceCandidateToRtdb,
   subscribeIceCandidatesFromRtdb,
 } from '../lib/realtimeDb';
+import {
+  broadcastSupabaseCallSignal,
+  buildActiveCallSignalTopic,
+  subscribeCallPeerSignalsFromSupabase,
+} from '../lib/supabaseRealtime';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { usePkChat } from '../context/PkChatContext';
 import { useAppI18n } from '../lib/i18n';
@@ -926,6 +931,12 @@ export function CallsView() {
       if (!uid || !callId || !candidateInit.candidate || participantIds.length === 0) return;
       const serialized = JSON.stringify(candidateInit);
       void publishIceCandidateToRtdb(callId, uid, serialized);
+      void broadcastSupabaseCallSignal(buildActiveCallSignalTopic(callId), 'ice-candidate', {
+        callId,
+        senderId: uid,
+        participantIds,
+        candidate: serialized,
+      });
       try {
         const candRef = doc(collection(db, 'call_records', callId, 'candidates'));
         await setDoc(candRef, {
@@ -937,7 +948,7 @@ export function CallsView() {
           createdAt: serverTimestamp(),
         });
       } catch {
-        // Non-fatal: RTDB trickle candidates & SDP-bundled candidates continue
+        // Non-fatal: Supabase Realtime + RTDB trickle candidates & SDP-bundled candidates continue
       }
     },
     [userProfile?.uid]
@@ -1019,6 +1030,12 @@ export function CallsView() {
         applyRemoteCandidate(candId, candJson);
       });
 
+      const unsubSupabaseCall = subscribeCallPeerSignalsFromSupabase(callId, uid, {
+        onIceCandidate: (candId, candJson) => {
+          applyRemoteCandidate(candId, candJson);
+        },
+      });
+
       iceUnsubRef.current = () => {
         try {
           unsubFirestoreIce();
@@ -1027,6 +1044,11 @@ export function CallsView() {
         }
         try {
           unsubRtdbIce();
+        } catch {
+          // ignore
+        }
+        try {
+          unsubSupabaseCall();
         } catch {
           // ignore
         }
@@ -1261,14 +1283,14 @@ export function CallsView() {
             ? {
                 facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
                 width: { ideal: 640 },
-                height: { ideal: 360 },
-                frameRate: { ideal: 20, max: 24 },
+                height: { ideal: 480 },
+                frameRate: { ideal: 24, max: 30 },
               }
             : {
                 facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 30 },
+                width: { ideal: 1280, min: 640 },
+                height: { ideal: 720, min: 480 },
+                frameRate: { ideal: 24, max: 30 },
               }
           : false;
 
@@ -1282,6 +1304,15 @@ export function CallsView() {
         { audio: audioConstraints, video: primaryVideo },
       ];
       if (wantVideo) {
+        attempts.push({
+          audio: audioConstraints,
+          video: {
+            facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
+            width: { ideal: 640 },
+            height: { ideal: 480 },
+            frameRate: { ideal: 24, max: 30 },
+          },
+        });
         attempts.push({ audio: true, video: true });
         attempts.push({ audio: true, video: false });
       } else {

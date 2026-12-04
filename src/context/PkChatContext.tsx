@@ -198,6 +198,15 @@ import {
   updateCallInRtdb,
 } from '../lib/realtimeDb';
 import { mergeCallRecordLists } from '../lib/callSignaling';
+import {
+  broadcastSupabaseCallSignal,
+  buildActiveCallSignalTopic,
+  buildUserCallSignalTopic,
+  fetchChatMessagesFromSupabase,
+  publishMessageToSupabase,
+  subscribeChatMessagesFromSupabase,
+  subscribeUserCallSignalsFromSupabase,
+} from '../lib/supabaseRealtime';
 import { reverseGeocodeConsentedCoords } from '../lib/emergencyService';
 import {
   autoDeleteCountryEmergencyData,
@@ -1620,6 +1629,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       setCallRecords((prev) => mergeCallRecordLists(prev, rtdbCalls, 40));
     });
 
+    // Supabase Realtime direct WebRTC call signaling listener (`incoming-call`, `call-accepted`,
+    // `call-declined`, `call-ended`, `webrtc-offer`, `webrtc-answer`, `ice-candidate`)
+    const unsubSupabaseCalls = subscribeUserCallSignalsFromSupabase(uid, (_event, _payload, record) => {
+      if (!record) return;
+      setCallRecords((prev) => mergeCallRecordLists(prev, [record], 40));
+    });
+
     return () => {
       try {
         unsubFirestoreCalls();
@@ -1628,6 +1644,11 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         unsubRtdbCalls();
+      } catch {
+        // ignore cleanup error
+      }
+      try {
+        unsubSupabaseCalls();
       } catch {
         // ignore cleanup error
       }
@@ -2012,16 +2033,17 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, currentDeviceId, firebaseUser]);
 
-  // Real-time Firebase Realtime Database message sync for the active chat thread
+  // Real-time Firebase RTDB + Supabase Database & Realtime message sync for the active chat thread
   useEffect(() => {
     if (!authReady || !firebaseUser || !activeChatId) return;
-    const unsub = subscribeChatMessagesFromRtdb(activeChatId, (rtdbMsgs) => {
-      if (rtdbMsgs.length === 0) return;
+    let active = true;
+    const mergeIncoming = (incomingMsgs: ChatMessage[]) => {
+      if (!active || incomingMsgs.length === 0) return;
       setMessages((prev) => {
         const byId = new Map<string, ChatMessage>();
         prev.forEach((m) => byId.set(m.messageId, m));
         let changed = false;
-        rtdbMsgs.forEach((m) => {
+        incomingMsgs.forEach((m) => {
           if (!byId.has(m.messageId)) {
             byId.set(m.messageId, m);
             changed = true;
@@ -2029,8 +2051,19 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         });
         return changed ? Array.from(byId.values()) : prev;
       });
+    };
+
+    const unsubRtdb = subscribeChatMessagesFromRtdb(activeChatId, mergeIncoming);
+    void fetchChatMessagesFromSupabase(activeChatId, 80).then(mergeIncoming);
+    const unsubSupabase = subscribeChatMessagesFromSupabase(activeChatId, (sbMsg) => {
+      mergeIncoming([sbMsg]);
     });
-    return () => unsub();
+
+    return () => {
+      active = false;
+      unsubRtdb();
+      unsubSupabase();
+    };
   }, [activeChatId, authReady, firebaseUser]);
 
   // Global Security Status Listener (Firestore /system_security/global + Express /api/security/status + 10s Recheck Loop)
@@ -4411,6 +4444,39 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      // Optimistic UI update so normal text ("Hi", "Good morning"), emojis & voice notes render immediately with delivery tick
+      const optimisticSentMsg: ChatMessage = {
+        messageId,
+        chatId: params.chatId,
+        chatType: params.chatType,
+        participantIds: params.participantIds,
+        senderId,
+        senderName,
+        senderLanguage,
+        messageType: params.messageType || 'text',
+        originalText: params.text.slice(0, 10000),
+        encryptedPayload,
+        e2eeEnabled: useE2ee,
+        mediaName: params.mediaName?.slice(0, 255),
+        mediaMimeType: params.mediaMimeType?.slice(0, 100),
+        mediaPreviewData:
+          params.mediaPreviewData && params.mediaPreviewData.length <= 340000
+            ? params.mediaPreviewData
+            : undefined,
+        replyToId: params.replyToId,
+        replyToText: params.replyToText?.slice(0, 300),
+        forwardedFrom: params.forwardedFrom?.slice(0, 100),
+        burnAfterSeconds,
+        expiresAtMs,
+        deliveredTo: [uid],
+        readBy: [uid],
+        deleted: false,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) =>
+        prev.some((m) => m.messageId === messageId) ? prev : [...prev, optimisticSentMsg]
+      );
+
       const rtdbMsgPromise = publishMessageToRtdb({
         messageId,
         chatId: params.chatId,
@@ -4436,13 +4502,33 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         expiresAtMs,
       });
 
+      const supabaseMsgPromise = publishMessageToSupabase({
+        messageId,
+        chatId: params.chatId,
+        chatType: params.chatType,
+        participantIds: params.participantIds,
+        senderId,
+        senderName,
+        senderLanguage,
+        messageType: params.messageType || 'text',
+        originalText: params.text.slice(0, 10000),
+        mediaName: params.mediaName?.slice(0, 255),
+        mediaMimeType: params.mediaMimeType?.slice(0, 100),
+        mediaUrl: params.mediaPreviewData?.startsWith('https://') ? params.mediaPreviewData : undefined,
+        replyToId: params.replyToId,
+        replyToText: params.replyToText?.slice(0, 300),
+      });
+
       let firestoreMessageCreated = false;
       try {
         await setDoc(doc(db, 'messages', messageId), msgDoc);
         firestoreMessageCreated = true;
       } catch (err) {
-        const syncedViaRtdb = await rtdbMsgPromise;
-        if (!syncedViaRtdb) {
+        const [syncedViaRtdb, syncedViaSupabase] = await Promise.all([
+          rtdbMsgPromise,
+          supabaseMsgPromise,
+        ]);
+        if (!syncedViaRtdb && !syncedViaSupabase) {
           if (isTransientFirestoreError(err)) {
             queueForOfflineRetry();
             return;
@@ -4451,6 +4537,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         }
       }
       void rtdbMsgPromise;
+      void supabaseMsgPromise;
 
       // Update parent chat summary
       if (firestoreMessageCreated) {
@@ -4810,15 +4897,50 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         durationSeconds: 0,
         offerSdp: params.offerSdp?.slice(0, 32000),
       });
+      const supabaseCallPayload = {
+        callId,
+        senderId: uid,
+        callerId: uid,
+        callerName: safeOwnName,
+        callerPhone: ownPhone || undefined,
+        targetName: safeTargetName,
+        targetPhone: safeTargetPhone,
+        participantIds: callParticipants,
+        callType: params.callType,
+        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
+        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
+        durationSeconds: 0,
+        offerSdp: params.offerSdp?.slice(0, 32000),
+      };
+      const supabaseCallPromise = Promise.all(
+        callParticipants
+          .filter((p) => p !== uid)
+          .map((peerUid) =>
+            broadcastSupabaseCallSignal(
+              buildUserCallSignalTopic(peerUid),
+              'incoming-call',
+              supabaseCallPayload
+            )
+          )
+      ).then((results) => results.some(Boolean));
+      if (params.offerSdp) {
+        void broadcastSupabaseCallSignal(
+          buildActiveCallSignalTopic(callId),
+          'webrtc-offer',
+          supabaseCallPayload
+        );
+      }
+
       try {
         await setDoc(doc(db, 'call_records', callId), record);
       } catch (err) {
-        const rtdbOk = await rtdbCallPromise;
-        if (!rtdbOk) {
+        const [rtdbOk, supabaseOk] = await Promise.all([rtdbCallPromise, supabaseCallPromise]);
+        if (!rtdbOk && !supabaseOk) {
           handleFirestoreError(err, OperationType.CREATE, `call_records/${callId}`);
         }
       }
       void rtdbCallPromise;
+      void supabaseCallPromise;
       const nowIso = new Date().toISOString();
       const optimisticRecord: CallRecord = {
         callId,
@@ -4916,6 +5038,39 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         offerSdp: cleanOfferSdp,
         callType: renegotiation?.callType,
       });
+
+      const signalBase = {
+        callId,
+        senderId: auth.currentUser.uid,
+        callerId: existingCall?.callerId || auth.currentUser.uid,
+        callerName: existingCall?.callerName,
+        callerPhone: existingCall?.callerPhone,
+        targetName: existingCall?.targetName,
+        targetPhone: existingCall?.targetPhone,
+        participantIds,
+        callType: renegotiation?.callType || existingCall?.callType || 'audio',
+        durationSeconds: safeDuration,
+        answerSdp: cleanAnswerSdp,
+        offerSdp: cleanOfferSdp,
+      };
+      const supabaseEvent: 'call-accepted' | 'call-declined' | 'call-ended' | 'webrtc-offer' | 'webrtc-answer' =
+        cleanOfferSdp
+          ? 'webrtc-offer'
+          : cleanAnswerSdp
+            ? 'webrtc-answer'
+            : status === 'active'
+              ? 'call-accepted'
+              : status === 'ended' && safeDuration === 0 && existingCall?.status === 'ringing' && existingCall.callerId !== auth.currentUser.uid
+                ? 'call-declined'
+                : 'call-ended';
+      const remotePeers = participantIds.filter((p) => p !== auth.currentUser?.uid);
+      void Promise.all([
+        broadcastSupabaseCallSignal(buildActiveCallSignalTopic(callId), supabaseEvent, signalBase),
+        ...remotePeers.map((peerUid) =>
+          broadcastSupabaseCallSignal(buildUserCallSignalTopic(peerUid), supabaseEvent, signalBase)
+        ),
+      ]);
+
       try {
         await updateDoc(doc(db, 'call_records', callId), payload);
       } catch (err) {
