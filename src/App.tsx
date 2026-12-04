@@ -19,6 +19,7 @@ import { SecurityShieldOverlay } from './components/SecurityShieldOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ClassWhiteboardView } from './components/ClassWhiteboardView';
 import { PKChatMirrorApp } from './components/PKChatMirrorApp';
+import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { AppI18nProvider } from './lib/i18n';
 import { BRAND_LOGO_URL, PK_WORLD_PEACE_WALLPAPER_URL } from './data/constants';
 import { initRemoteAppConfigSync } from './lib/remoteAppConfig';
@@ -132,6 +133,7 @@ function PkChatRouter() {
             Enter PK CHAT Now
           </button>
         </div>
+        <IncomingCallOverlay />
       </div>
     );
   }

@@ -1,5 +1,6 @@
 import {
   DataSnapshot,
+  get,
   limitToLast,
   onChildAdded,
   onDisconnect,
@@ -8,6 +9,7 @@ import {
   query,
   ref,
   remove,
+  serverTimestamp as rtdbServerTimestamp,
   set,
   update,
 } from 'firebase/database';
@@ -206,7 +208,7 @@ export async function publishCallToRtdb(call: RtdbCallInput): Promise<boolean> {
   const safeCallId = sanitizeRtdbKey(call.callId);
   if (!safeCallId) return false;
 
-  const nowMs = Date.now();
+  const serverTs = rtdbServerTimestamp();
   const participants = Array.from(new Set(call.participantIds.filter(Boolean))).slice(0, 20);
   const payload: Record<string, unknown> = {
     callId: call.callId,
@@ -219,8 +221,8 @@ export async function publishCallToRtdb(call: RtdbCallInput): Promise<boolean> {
     sourceLanguage: call.sourceLanguage.slice(0, 16),
     targetLanguage: call.targetLanguage.slice(0, 16),
     durationSeconds: Math.max(0, Math.floor(call.durationSeconds || 0)),
-    createdAtMs: nowMs,
-    updatedAtMs: nowMs,
+    createdAtMs: serverTs,
+    updatedAtMs: serverTs,
   };
   if (call.callerPhone) payload.callerPhone = call.callerPhone.slice(0, 32);
   if (call.targetName) payload.targetName = call.targetName.slice(0, 100);
@@ -248,6 +250,8 @@ export async function publishCallToRtdb(call: RtdbCallInput): Promise<boolean> {
 
 /**
  * Updates call status, SDP answer/renegotiation offer, or duration across RTDB signaling nodes.
+ * Automatically resolves full participantIds from `rtdb_calls/{callId}` if fewer than 2 UIDs
+ * were passed so BOTH caller and receiver always receive state & SDP updates immediately.
  */
 export async function updateCallInRtdb(params: {
   callId: string;
@@ -262,11 +266,28 @@ export async function updateCallInRtdb(params: {
   const safeCallId = sanitizeRtdbKey(params.callId);
   if (!safeCallId) return false;
 
-  const nowMs = Date.now();
+  let resolvedParticipants = Array.from(
+    new Set((params.participantIds || []).filter(Boolean))
+  ).slice(0, 20);
+
+  if (resolvedParticipants.length < 2) {
+    try {
+      const snap = await get(ref(rtdb, `rtdb_calls/${safeCallId}/participantIds`));
+      const remoteIds = snap.val();
+      if (Array.isArray(remoteIds)) {
+        resolvedParticipants = Array.from(
+          new Set([...remoteIds.filter((v): v is string => typeof v === 'string' && Boolean(v)), ...resolvedParticipants])
+        ).slice(0, 20);
+      }
+    } catch {
+      // Continue with provided participantIds if RTDB lookup is temporarily unavailable
+    }
+  }
+
   const patch: Record<string, unknown> = {
     status: params.status,
     durationSeconds: Math.max(0, Math.min(86400, Math.floor(params.durationSeconds || 0))),
-    updatedAtMs: nowMs,
+    updatedAtMs: rtdbServerTimestamp(),
   };
   if (params.answerSdp) patch.answerSdp = params.answerSdp.slice(0, 32000);
   if (params.offerSdp) patch.offerSdp = params.offerSdp.slice(0, 32000);
@@ -277,7 +298,7 @@ export async function updateCallInRtdb(params: {
     for (const [field, value] of Object.entries(patch)) {
       multiUpdates[`calls/${safeCallId}/${field}`] = value;
       multiUpdates[`rtdb_calls/${safeCallId}/${field}`] = value;
-      for (const pid of params.participantIds) {
+      for (const pid of resolvedParticipants) {
         const safePid = sanitizeRtdbKey(pid);
         if (safePid) {
           multiUpdates[`rtdb_user_calls/${safePid}/${safeCallId}/${field}`] = value;

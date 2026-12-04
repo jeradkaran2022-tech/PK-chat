@@ -197,6 +197,7 @@ import {
   subscribeUserCallsFromRtdb,
   updateCallInRtdb,
 } from '../lib/realtimeDb';
+import { mergeCallRecordLists } from '../lib/callSignaling';
 import { reverseGeocodeConsentedCoords } from '../lib/emergencyService';
 import {
   autoDeleteCountryEmergencyData,
@@ -442,7 +443,8 @@ interface PkChatContextValue {
     status: CallRecord['status'],
     durationSeconds?: number,
     answerSdp?: string,
-    renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string }
+    renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string },
+    participantIdsOverride?: string[]
   ) => Promise<void>;
 
   // Wallpapers
@@ -790,6 +792,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [activeChatType, setActiveChatType] = useState<'direct' | 'group'>('direct');
   const [activeCallId, setActiveCallId] = useState<string | null>(null);
+  const callRecordsRef = useRef<CallRecord[]>([]);
+  callRecordsRef.current = callRecords;
   const [isAppLocked, setIsAppLocked] = useState(false);
   const [adminMfaVerified, setAdminMfaVerified] = useState(false);
 
@@ -1591,6 +1595,45 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     return () => unsub();
   }, [provisionEmailVerifiedAccount]);
 
+  // Dedicated incoming & active call signaling listener — starts IMMEDIATELY after login
+  // (does not wait for full profile/chat hydration) and merges Firestore + RTDB updates
+  // deterministically so clock skew never drops ringing -> active -> ended state transitions.
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      setCallRecords([]);
+      setActiveCallId(null);
+      return;
+    }
+
+    const unsubFirestoreCalls = onSnapshot(
+      query(collection(db, 'call_records'), where('participantIds', 'array-contains', uid), limit(30)),
+      (snap) => {
+        const docs = snap.docs.map((d) => d.data() as CallRecord);
+        setCallRecords((prev) => mergeCallRecordLists(prev, docs, 40));
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'call_records')
+    );
+
+    const unsubRtdbCalls = subscribeUserCallsFromRtdb(uid, (rtdbCalls) => {
+      if (rtdbCalls.length === 0) return;
+      setCallRecords((prev) => mergeCallRecordLists(prev, rtdbCalls, 40));
+    });
+
+    return () => {
+      try {
+        unsubFirestoreCalls();
+      } catch {
+        // ignore cleanup error
+      }
+      try {
+        unsubRtdbCalls();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, [firebaseUser?.uid]);
+
   // Firestore real-time listeners (strictly gated on authReady && firebaseUser)
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
@@ -1810,59 +1853,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       )
     );
 
-    unsubs.push(
-      onSnapshot(
-        query(collection(db, 'call_records'), where('participantIds', 'array-contains', uid), limit(30)),
-        (snap) => {
-          const docs = snap.docs.map((d) => d.data() as CallRecord);
-          setCallRecords((prev) => {
-            const byId = new Map<string, CallRecord>();
-            prev.forEach((c) => {
-              if (c.callId) byId.set(c.callId, c);
-            });
-            docs.forEach((c) => {
-              if (!c.callId) return;
-              const existing = byId.get(c.callId);
-              if (
-                !existing ||
-                toEpochMs(c.updatedAt || c.createdAt) >= toEpochMs(existing.updatedAt || existing.createdAt)
-              ) {
-                byId.set(c.callId, c);
-              }
-            });
-            const merged = Array.from(byId.values());
-            merged.sort((a, b) => toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt));
-            return merged.slice(0, 40);
-          });
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'call_records')
-      )
-    );
-
-    unsubs.push(
-      subscribeUserCallsFromRtdb(uid, (rtdbCalls) => {
-        if (rtdbCalls.length === 0) return;
-        setCallRecords((prev) => {
-          const byId = new Map<string, CallRecord>();
-          prev.forEach((c) => {
-            if (c.callId) byId.set(c.callId, c);
-          });
-          rtdbCalls.forEach((c) => {
-            if (!c.callId) return;
-            const existing = byId.get(c.callId);
-            if (
-              !existing ||
-              toEpochMs(c.updatedAt || c.createdAt) > toEpochMs(existing.updatedAt || existing.createdAt)
-            ) {
-              byId.set(c.callId, { ...existing, ...c });
-            }
-          });
-          const merged = Array.from(byId.values());
-          merged.sort((a, b) => toEpochMs(b.updatedAt || b.createdAt) - toEpochMs(a.updatedAt || a.createdAt));
-          return merged.slice(0, 40);
-        });
-      })
-    );
+    // Incoming/active call_records (Firestore + RTDB) are subscribed in the dedicated immediate post-login effect above.
 
     unsubs.push(
       onSnapshot(
@@ -4828,12 +4819,28 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         }
       }
       void rtdbCallPromise;
+      const nowIso = new Date().toISOString();
+      const optimisticRecord: CallRecord = {
+        callId,
+        callerId: uid,
+        callerName: safeOwnName,
+        callerPhone: ownPhone || undefined,
+        targetName: safeTargetName,
+        targetPhone: safeTargetPhone,
+        participantIds: callParticipants,
+        callType: params.callType,
+        status: 'ringing',
+        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
+        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
+        durationSeconds: 0,
+        offerSdp: params.offerSdp?.slice(0, 32000),
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setCallRecords((prev) => mergeCallRecordLists(prev, [optimisticRecord], 40));
       setActiveCallId(callId);
       setActiveScreenState(params.callType === 'audio' ? 'audio_call' : 'video_call');
-      return {
-        ...(record as unknown as CallRecord),
-        callId,
-      };
+      return optimisticRecord;
     },
     [firebaseUser?.phoneNumber, globalSecurityState.status, userAccount?.phoneNumber, userProfile]
   );
@@ -4844,13 +4851,22 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       status: CallRecord['status'],
       durationSeconds = 0,
       answerSdp?: string,
-      renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string }
+      renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string },
+      participantIdsOverride?: string[]
     ) => {
       if (!auth.currentUser || !callId) return;
       const safeDuration = Math.max(
         0,
         Math.min(86400, Math.floor(Number.isFinite(durationSeconds) ? durationSeconds : 0))
       );
+      const cleanAnswerSdp =
+        typeof answerSdp === 'string' && answerSdp.trim().length > 0
+          ? answerSdp.slice(0, 32000)
+          : undefined;
+      const cleanOfferSdp =
+        typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0
+          ? renegotiation.offerSdp.slice(0, 32000)
+          : undefined;
       const payload: Record<string, unknown> = {
         status,
         durationSeconds: safeDuration,
@@ -4862,23 +4878,42 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (renegotiation?.callType === 'audio' || renegotiation?.callType === 'video') {
         payload.callType = renegotiation.callType;
       }
-      if (typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0) {
-        payload.offerSdp = renegotiation.offerSdp.slice(0, 32000);
+      if (cleanOfferSdp) {
+        payload.offerSdp = cleanOfferSdp;
       }
-      const existingCall = callRecords.find((c) => c.callId === callId);
-      const participantIds = existingCall?.participantIds?.length
-        ? existingCall.participantIds
-        : [auth.currentUser.uid];
+      const existingCall = callRecordsRef.current.find((c) => c.callId === callId);
+      const participantIds = Array.from(
+        new Set(
+          [
+            ...(existingCall?.participantIds || []),
+            ...(participantIdsOverride || []),
+            auth.currentUser.uid,
+          ].filter(Boolean)
+        )
+      ).slice(0, 20);
+
+      // Optimistically update local callRecords so UI & activeCall reflect state immediately
+      if (existingCall) {
+        const optimisticPatch: CallRecord = {
+          ...existingCall,
+          status,
+          durationSeconds: Math.max(existingCall.durationSeconds || 0, safeDuration),
+          ...(cleanAnswerSdp ? { answerSdp: cleanAnswerSdp } : {}),
+          ...(cleanOfferSdp ? { offerSdp: cleanOfferSdp } : {}),
+          ...(renegotiation?.callType ? { callType: renegotiation.callType } : {}),
+          participantIds,
+          updatedAt: new Date().toISOString(),
+        };
+        setCallRecords((prev) => mergeCallRecordLists(prev, [optimisticPatch], 40));
+      }
+
       const rtdbUpdatePromise = updateCallInRtdb({
         callId,
         participantIds,
         status,
         durationSeconds: safeDuration,
-        answerSdp: typeof answerSdp === 'string' && answerSdp.trim().length > 0 ? answerSdp : undefined,
-        offerSdp:
-          typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0
-            ? renegotiation.offerSdp
-            : undefined,
+        answerSdp: cleanAnswerSdp,
+        offerSdp: cleanOfferSdp,
         callType: renegotiation?.callType,
       });
       try {
@@ -4889,9 +4924,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           handleFirestoreError(err, OperationType.UPDATE, `call_records/${callId}`);
         }
       }
-      void rtdbUpdatePromise;
+      await rtdbUpdatePromise;
     },
-    [callRecords]
+    []
   );
 
   const uploadCustomWallpaper = useCallback(async (title: string, dataUrl: string) => {

@@ -11,6 +11,8 @@ import {
   stopOutgoingRingbackLoop,
   stopRingingLoop,
 } from '../lib/audioTones';
+import { isFreshIncomingCall, resolveOrderedCallParticipants } from '../lib/callSignaling';
+import { ensureFeaturePermissions } from '../lib/androidPermissions';
 
 interface SimulatedIncomingCall {
   callId: string;
@@ -46,8 +48,23 @@ function formatNowTimeLabel(): string {
 }
 
 export function IncomingCallOverlay() {
-  const { callRecords, userProfile, contacts, updateCallStatus, setActiveScreen, setActiveCallId } = usePkChat();
+  const {
+    firebaseUser,
+    callRecords,
+    userProfile,
+    contacts,
+    updateCallStatus,
+    setActiveScreen,
+    setActiveCallId,
+  } = usePkChat();
   const [simulatedCall, setSimulatedCall] = useState<SimulatedIncomingCall | null>(null);
+  const [nativePushCall, setNativePushCall] = useState<{
+    callId: string;
+    callerId?: string;
+    callerName: string;
+    callerPhone?: string;
+    callType: 'audio' | 'video';
+  } | null>(null);
   const [dismissedCallId, setDismissedCallId] = useState<string | null>(null);
   const [mutedRing, setMutedRing] = useState(false);
   const [ringingNow, setRingingNow] = useState<boolean>(() => isRingingActive());
@@ -81,29 +98,47 @@ export function IncomingCallOverlay() {
         isGroup: Boolean(detail?.isGroup),
       });
     };
+    const onNativeIncomingPush = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          callId?: string;
+          callerId?: string;
+          callerName?: string;
+          callerPhone?: string;
+          callType?: 'audio' | 'video';
+        }>
+      ).detail;
+      if (!detail?.callId) return;
+      setMutedRing(false);
+      setDismissedCallId(null);
+      setNativePushCall({
+        callId: detail.callId,
+        callerId: detail.callerId,
+        callerName: sanitizeIncomingDisplayName(detail.callerName),
+        callerPhone: detail.callerPhone?.trim() || undefined,
+        callType: detail.callType === 'video' ? 'video' : 'audio',
+      });
+    };
     window.addEventListener(RINGTONE_STATE_EVENT, onRingState);
     window.addEventListener('pkchat-simulate-incoming-call', onSimulateIncoming);
+    window.addEventListener('pkchat-native-incoming-call', onNativeIncomingPush);
     return () => {
       window.removeEventListener(RINGTONE_STATE_EVENT, onRingState);
       window.removeEventListener('pkchat-simulate-incoming-call', onSimulateIncoming);
+      window.removeEventListener('pkchat-native-incoming-call', onNativeIncomingPush);
     };
   }, []);
 
-  const currentUid = userProfile?.uid;
+  const currentUid = firebaseUser?.uid || userProfile?.uid;
   const realIncomingCall = currentUid
-    ? callRecords.find(
-        (c) =>
-          c.status === 'ringing' &&
-          c.callerId !== currentUid &&
-          c.callId !== dismissedCallId &&
-          Array.isArray(c.participantIds) &&
-          c.participantIds.includes(currentUid)
-      ) || null
+    ? callRecords.find((c) => isFreshIncomingCall(c, currentUid, dismissedCallId)) || null
     : null;
 
   const matchedContact = realIncomingCall
     ? contacts.find((c) => c.contactUid === realIncomingCall.callerId)
-    : null;
+    : nativePushCall?.callerId
+      ? contacts.find((c) => c.contactUid === nativePushCall.callerId)
+      : null;
 
   const activeIncoming = realIncomingCall
     ? {
@@ -116,17 +151,34 @@ export function IncomingCallOverlay() {
           undefined,
         callType: realIncomingCall.callType,
         isGroup: (realIncomingCall.participantIds?.length || 0) > 2,
+        participantIds: realIncomingCall.participantIds,
         offerSdp: realIncomingCall.offerSdp,
         isSimulated: false,
       }
-    : simulatedCall
+    : nativePushCall && nativePushCall.callId !== dismissedCallId
       ? {
-          ...simulatedCall,
-          callerId: '',
+          callId: nativePushCall.callId,
+          callerId: nativePushCall.callerId || '',
+          callerName: sanitizeIncomingDisplayName(matchedContact?.displayName || nativePushCall.callerName),
+          callerPhone: nativePushCall.callerPhone || matchedContact?.phoneMasked || undefined,
+          callType: nativePushCall.callType,
+          isGroup: false,
+          participantIds: resolveOrderedCallParticipants({
+            callerId: nativePushCall.callerId,
+            currentUid,
+          }),
           offerSdp: undefined as string | undefined,
-          isSimulated: true,
+          isSimulated: false,
         }
-      : null;
+      : simulatedCall
+        ? {
+            ...simulatedCall,
+            callerId: '',
+            participantIds: undefined as string[] | undefined,
+            offerSdp: undefined as string | undefined,
+            isSimulated: true,
+          }
+        : null;
 
   const activeCallKey = activeIncoming?.callId || null;
   const activeCallIsGroup = Boolean(activeIncoming?.isGroup);
@@ -360,8 +412,17 @@ export function IncomingCallOverlay() {
   const handleAnswer = () => {
     handledCallIdsRef.current.add(activeIncoming.callId);
     setMissedCallBanner(null);
+    setNativePushCall(null);
     stopRingingLoop();
     stopOutgoingRingbackLoop();
+    // Kick off Android mic/camera permission prompt immediately on user gesture so calls connect smoothly
+    void ensureFeaturePermissions(activeIncoming.callType === 'video' ? 'call_video' : 'call_audio').catch(() => {});
+
+    const orderedParticipants = resolveOrderedCallParticipants({
+      recordParticipants: activeIncoming.participantIds,
+      callerId: activeIncoming.callerId,
+      currentUid,
+    });
     const handoff = {
       callId: activeIncoming.callId,
       callerId: activeIncoming.callerId,
@@ -369,6 +430,7 @@ export function IncomingCallOverlay() {
       callerPhone: activeIncoming.callerPhone,
       callType: activeIncoming.callType,
       isGroup: activeIncoming.isGroup,
+      participantIds: orderedParticipants,
       offerSdp: activeIncoming.offerSdp,
       isSimulated: activeIncoming.isSimulated,
       answeredAtMs: Date.now(),
@@ -386,25 +448,45 @@ export function IncomingCallOverlay() {
     setActiveCallId(activeIncoming.callId);
     setActiveScreen(activeIncoming.callType === 'video' ? 'video_call' : 'audio_call');
     window.dispatchEvent(new CustomEvent('pkchat-call-answered', { detail: handoff }));
-    // Immediately mark active so caller transitions from Ringing to Connected right away;
+    // Immediately mark active with full participantIds so caller transitions from Ringing to Connected right away;
     // CallsView follows up with answerSdp once WebRTC ICE candidates finish gathering.
-    void updateCallStatus(activeIncoming.callId, 'active', 0).catch(() => {
+    void updateCallStatus(
+      activeIncoming.callId,
+      'active',
+      0,
+      undefined,
+      undefined,
+      orderedParticipants
+    ).catch(() => {
       // Navigate immediately even if status update completes asynchronously
     });
   };
 
   const handleDecline = async () => {
     handledCallIdsRef.current.add(activeIncoming.callId);
+    setNativePushCall(null);
     stopRingingLoop();
     stopOutgoingRingbackLoop();
     if (activeIncoming.isSimulated) {
       setSimulatedCall(null);
       return;
     }
+    const orderedParticipants = resolveOrderedCallParticipants({
+      recordParticipants: activeIncoming.participantIds,
+      callerId: activeIncoming.callerId,
+      currentUid,
+    });
     setDismissedCallId(activeIncoming.callId);
     setActiveCallId(null);
     try {
-      await updateCallStatus(activeIncoming.callId, 'ended', 0);
+      await updateCallStatus(
+        activeIncoming.callId,
+        'ended',
+        0,
+        undefined,
+        undefined,
+        orderedParticipants
+      );
     } catch {
       // dismiss locally on transient failure
     }

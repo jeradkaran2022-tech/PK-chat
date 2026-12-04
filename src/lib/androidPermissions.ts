@@ -30,6 +30,9 @@ interface PkAndroidPermissionsNativeBridge {
   requestCameraPermission?: () => void;
   requestAudioPermission?: () => void;
   requestCallPermissions?: (includeVideo: boolean) => void;
+  setCallAudioMode?: (active: boolean, speakerOn: boolean) => void;
+  startCallForegroundService?: (title: string, body: string, isVideo: boolean) => void;
+  stopCallForegroundService?: () => void;
   openFullScreenIntentSettings?: () => void;
   openAppSettings?: () => void;
 }
@@ -91,6 +94,53 @@ export function openAndroidAppSettings(): boolean {
   if (window.PkAndroidPermissions?.openAppSettings) {
     window.PkAndroidPermissions.openAppSettings();
     return true;
+  }
+  return false;
+}
+
+/**
+ * Configures native Android AudioManager (MODE_IN_COMMUNICATION + speaker/earpiece routing)
+ * so audio/video calls connect cleanly without requiring manual phone settings.
+ */
+export function setAndroidCallAudioMode(active: boolean, speakerOn: boolean): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.PkAndroidPermissions?.setCallAudioMode) {
+      window.PkAndroidPermissions.setCallAudioMode(Boolean(active), Boolean(speakerOn));
+      return true;
+    }
+  } catch {
+    // Non-fatal on web or restricted OEM ROMs
+  }
+  return false;
+}
+
+export function startAndroidCallForegroundService(
+  title: string,
+  body: string,
+  isVideo: boolean
+): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.PkAndroidPermissions?.startCallForegroundService) {
+      window.PkAndroidPermissions.startCallForegroundService(title, body, Boolean(isVideo));
+      return true;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return false;
+}
+
+export function stopAndroidCallForegroundService(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.PkAndroidPermissions?.stopCallForegroundService) {
+      window.PkAndroidPermissions.stopCallForegroundService();
+      return true;
+    }
+  } catch {
+    // Non-fatal
   }
   return false;
 }
@@ -183,7 +233,7 @@ export async function ensureFeaturePermissions(
     window.addEventListener('pkchat-android-permissions-result', onResult as EventListener);
     const timer = window.setTimeout(() => {
       finish(getAndroidPermissionStatus());
-    }, 8000);
+    }, 25000);
 
     try {
       if (feature === 'notifications') {

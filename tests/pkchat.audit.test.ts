@@ -2225,6 +2225,8 @@ async function main() {
       // Must preserve PK CHAT light-blue frosted glass / sky palette
       assert.ok(
         content.includes('backdrop-blur') ||
+          content.includes('backdrop-filter: blur') ||
+          content.includes('#dff3ff') ||
           content.includes('#d7efff') ||
           content.includes('#e3f3ff') ||
           content.includes('#dff1ff') ||
@@ -4852,6 +4854,158 @@ async function main() {
     assert.ok(statusSrc.includes('pkchat-open-status-author'));
     assert.ok(statusSrc.includes('returnScreenAfterViewerRef'));
     assert.ok(statusSrc.includes('markStatusViewed(activeStory.statusId)'));
+  });
+
+  await runCase('Outgoing & Incoming Audio/Video Calls: Android Permissions, WebView Auto-Grant, Immediate Post-Login Listener & Clock-Skew-Proof Signaling', async () => {
+    const callSig = await import('../src/lib/callSignaling');
+    const webrtcMod = await import('../src/lib/webrtcConfig');
+    const manifestSrc = fs.readFileSync(path.resolve('android/app/src/main/AndroidManifest.xml'), 'utf8');
+    const mainActSrc = fs.readFileSync(path.resolve('android/app/src/main/java/com/pkset/app/MainActivity.java'), 'utf8');
+    const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
+    const overlaySrc = fs.readFileSync(path.resolve('src/components/IncomingCallOverlay.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+    const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
+
+    // 1. All 6 required AndroidManifest permissions present
+    for (const perm of [
+      'android.permission.INTERNET',
+      'android.permission.ACCESS_NETWORK_STATE',
+      'android.permission.RECORD_AUDIO',
+      'android.permission.CAMERA',
+      'android.permission.MODIFY_AUDIO_SETTINGS',
+      'android.permission.POST_NOTIFICATIONS',
+    ]) {
+      assert.ok(manifestSrc.includes(perm), `Missing AndroidManifest permission ${perm}`);
+    }
+
+    // 2. MainActivity WebView auto-prompts/grants WebRTC mic & camera + routes call audio via AudioManager
+    assert.ok(mainActSrc.includes('class PkCallWebChromeClient extends BridgeWebChromeClient'));
+    assert.ok(mainActSrc.includes('public void onPermissionRequest(final PermissionRequest request)'));
+    assert.ok(mainActSrc.includes('PermissionRequest.RESOURCE_AUDIO_CAPTURE'));
+    assert.ok(mainActSrc.includes('PermissionRequest.RESOURCE_VIDEO_CAPTURE'));
+    assert.ok(mainActSrc.includes('setMediaPlaybackRequiresUserGesture(false)'));
+    assert.ok(mainActSrc.includes('AudioManager.MODE_IN_COMMUNICATION'));
+    assert.ok(mainActSrc.includes('public void setCallAudioMode(boolean active, boolean speakerOn)'));
+
+    // 3. Clock-skew-proof call record merge (active beats ringing & ended beats active even with earlier clock)
+    const callerCreated = {
+      callId: 'call_skew_1',
+      callerId: 'uid_caller',
+      callerName: 'Caller A',
+      participantIds: ['uid_caller', 'uid_receiver'],
+      callType: 'audio' as const,
+      status: 'ringing' as const,
+      sourceLanguage: 'en',
+      targetLanguage: 'ta',
+      durationSeconds: 0,
+      offerSdp: 'v=0\r\no=- offer',
+      createdAt: '2026-12-04T10:00:10.000Z',
+      updatedAt: '2026-12-04T10:00:10.000Z',
+    };
+    const receiverAnsweredEarlierClock = {
+      ...callerCreated,
+      status: 'active' as const,
+      offerSdp: undefined,
+      answerSdp: 'v=0\r\no=- answer',
+      updatedAt: '2026-12-04T10:00:05.000Z',
+    };
+    const mergedActive = callSig.mergeCallRecord(callerCreated, receiverAnsweredEarlierClock);
+    assert.equal(mergedActive.status, 'active');
+    assert.equal(mergedActive.offerSdp, 'v=0\r\no=- offer');
+    assert.equal(mergedActive.answerSdp, 'v=0\r\no=- answer');
+
+    const receiverEndedEarlierClock = {
+      ...mergedActive,
+      status: 'ended' as const,
+      durationSeconds: 42,
+      updatedAt: '2026-12-04T10:00:02.000Z',
+    };
+    const mergedEnded = callSig.mergeCallRecord(mergedActive, receiverEndedEarlierClock);
+    assert.equal(mergedEnded.status, 'ended');
+    assert.equal(mergedEnded.durationSeconds, 42);
+
+    // 4. Fresh incoming call filter accepts live ringing calls & ignores stale >2min historical docs
+    const nowMs = Date.parse('2026-12-04T10:00:30.000Z');
+    assert.equal(callSig.isFreshIncomingCall(callerCreated, 'uid_receiver', null, nowMs), true);
+    assert.equal(callSig.isFreshIncomingCall(callerCreated, 'uid_caller', null, nowMs), false);
+    const staleCall = { ...callerCreated, updatedAt: '2026-12-04T09:50:00.000Z' };
+    assert.equal(callSig.isFreshIncomingCall(staleCall, 'uid_receiver', null, nowMs), false);
+
+    // 5. Ordered participantIds preserves caller-first order for Firestore trickle ICE rules
+    assert.deepEqual(
+      callSig.resolveOrderedCallParticipants({
+        recordParticipants: ['uid_caller', 'uid_receiver'],
+        callerId: 'uid_caller',
+        currentUid: 'uid_receiver',
+      }),
+      ['uid_caller', 'uid_receiver']
+    );
+    assert.deepEqual(
+      callSig.resolveOrderedCallParticipants({
+        callerId: 'uid_caller',
+        currentUid: 'uid_receiver',
+      }),
+      ['uid_caller', 'uid_receiver']
+    );
+
+    // 6. WebRTC peer config, RTDB serverTimestamp & immediate post-login incoming call listener
+    const rtcCfg = webrtcMod.buildRtcPeerConfiguration();
+    assert.ok((rtcCfg.iceServers?.length || 0) >= 5);
+    assert.equal(rtcCfg.iceCandidatePoolSize, 4);
+    assert.ok(rtdbSrc.includes('rtdbServerTimestamp()'));
+    assert.ok(rtdbSrc.includes('rtdb_calls/${safeCallId}/participantIds'));
+    assert.ok(ctxSrc.includes('Dedicated incoming & active call signaling listener — starts IMMEDIATELY after login'));
+    assert.ok(ctxSrc.includes('mergeCallRecordLists'));
+    assert.ok(overlaySrc.includes('const currentUid = firebaseUser?.uid || userProfile?.uid;'));
+    assert.ok(overlaySrc.includes('pkchat-native-incoming-call'));
+    assert.ok(callsSrc.includes('acquireCallMediaStream'));
+    assert.ok(callsSrc.includes('completeCalleeWebRtcAnswer'));
+    assert.ok(callsSrc.includes('setAndroidCallAudioMode'));
+  });
+
+  await runCase('Streamlined Glassmorphic Shell: Always-Visible Header Weather Pill, Clean Chats Search/Filters & Frosted Updates/Calls', async () => {
+    const cssSrc = fs.readFileSync(path.resolve('src/index.css'), 'utf8');
+    const navSrc = fs.readFileSync(path.resolve('src/components/ScreenNavigator.tsx'), 'utf8');
+    const chatSrc = fs.readFileSync(path.resolve('src/components/ChatWorkspace.tsx'), 'utf8');
+    const statusSrc = fs.readFileSync(path.resolve('src/components/StatusUpdatesView.tsx'), 'utf8');
+    const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
+
+    // 1. Exact Light Sky-Blue Glassmorphism CSS tokens (--sky-bg, --glass-bg, --glass-border, .pk-glass-row)
+    assert.ok(cssSrc.includes('--sky-bg: linear-gradient(180deg, #dff3ff 0%, #c4e7ff 55%, #eaf7ff 100%)'));
+    assert.ok(cssSrc.includes('--glass-bg: rgba(255, 255, 255, 0.58)'));
+    assert.ok(cssSrc.includes('--glass-border: rgba(255, 255, 255, 0.85)'));
+    assert.ok(cssSrc.includes('.pk-glass-row'));
+
+    // 2. Live weather pill is always visible (inline-flex, not hidden on mobile) alongside PK Chat in frosted header
+    assert.ok(navSrc.includes('bg-white/58 dark:bg-[#0a192f]/90 backdrop-blur-[14px]'));
+    assert.ok(navSrc.includes('pk-weather-pill inline-flex'));
+    assert.ok(navSrc.includes('{weatherSnapshot.icon}'));
+    assert.ok(navSrc.includes('{weatherSnapshot.tempC}°C'));
+    assert.ok(navSrc.includes('· {weatherSnapshot.city}'));
+    assert.ok(navSrc.includes("new CustomEvent('pkchat-focus-search')"));
+
+    // 3. Chats tab leads cleanly with #chat-search input, All/Unread/Groups chips & frosted chat rows
+    assert.ok(chatSrc.includes('id="chat-search"'));
+    assert.ok(chatSrc.includes('placeholder="Search or start new chat..."'));
+    assert.ok(chatSrc.includes("(['all', 'unread', 'groups', 'direct'] as const)"));
+    assert.ok(chatSrc.includes('pk-glass-row'));
+
+    // 4. Updates and Calls views use Light Sky-Blue Glassmorphism surfaces and clean headings
+    assert.ok(statusSrc.includes('bg-white/58 dark:bg-[#111B21]/92 backdrop-blur-[14px]'));
+    assert.ok(statusSrc.includes('Recent updates'));
+    assert.ok(callsSrc.includes('bg-white/58 dark:bg-[#111B21]/92 backdrop-blur-[14px]'));
+    assert.ok(callsSrc.includes('Recent calls'));
+    assert.ok(callsSrc.includes('id="pk-dialer-section"'));
+    assert.ok(callsSrc.includes('id="dial-input"'));
+    assert.ok(callsSrc.includes("window.addEventListener('pkchat-dial-key'"));
+
+    // 5. Global switchTab / pressKey / backspaceKey / startCall / startPKCall bridge wired cleanly (no window.alert)
+    assert.ok(navSrc.includes('win.switchTab ='));
+    assert.ok(navSrc.includes('win.pressKey ='));
+    assert.ok(navSrc.includes('win.backspaceKey ='));
+    assert.ok(navSrc.includes('win.startCall ='));
+    assert.ok(navSrc.includes('win.startPKCall ='));
+    assert.equal(navSrc.includes('window.alert('), false);
   });
 
   const passedCount = results.filter((r) => r.passed).length;

@@ -2,14 +2,19 @@ package com.pkset.app;
 
 import android.Manifest;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
 import android.webkit.JavascriptInterface;
+import android.webkit.PermissionRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 import androidx.annotation.NonNull;
@@ -20,23 +25,31 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 
+import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 
 import java.util.ArrayList;
 import java.util.List;
 
 /**
  * Future-safe MainActivity for Android 8 (API 26) through Android 15/16+ (API 35/36+):
- * - Never blocks first launch with premature runtime permission popups; exposes a
- *   just-in-time JS bridge ("PkAndroidPermissions") so POST_NOTIFICATIONS, CAMERA,
- *   RECORD_AUDIO, BLUETOOTH_CONNECT, and Android 14+ USE_FULL_SCREEN_INTENT are
- *   requested gracefully only when the user actually triggers those features.
+ * - Exposes a just-in-time JS bridge ("PkAndroidPermissions") so RECORD_AUDIO, CAMERA,
+ *   BLUETOOTH_CONNECT, POST_NOTIFICATIONS, and Android 14+ USE_FULL_SCREEN_INTENT are
+ *   requested automatically when a call starts, without requiring manual phone settings.
+ * - Subclasses BridgeWebChromeClient so WebView getUserMedia() permission requests
+ *   automatically trigger runtime Android permission prompts if needed and immediately
+ *   grant WebRTC audio/video capture once allowed.
+ * - Routes WebRTC call audio cleanly via AudioManager (MODE_IN_COMMUNICATION + speaker/earpiece)
+ *   and allows remote call audio/video autoplay without user-gesture blocks.
  * - Injects exact WindowInsets (system bars + display cutouts) as CSS custom properties
- *   (--pk-android-inset-top/bottom/left/right) so older and newer Android OEM WebViews
- *   respect notches, punch-holes, and gesture navigation bars cleanly.
+ *   (--pk-android-inset-top/bottom/left/right).
  */
 public class MainActivity extends BridgeActivity {
     private static final int PK_RUNTIME_PERM_REQUEST_CODE = 41033;
+    private static final int PK_WEBVIEW_PERM_REQUEST_CODE = 41034;
+
+    private PermissionRequest pendingWebPermissionRequest = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -46,12 +59,38 @@ public class MainActivity extends BridgeActivity {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
         installSafeAreaInsetBridge();
         installPermissionJsBridge();
+        configureCallWebView();
     }
 
     @Override
     public void onResume() {
         super.onResume();
         syncRuntimeStatusToWeb();
+    }
+
+    @Override
+    public void onDestroy() {
+        if (pendingWebPermissionRequest != null) {
+            try {
+                pendingWebPermissionRequest.deny();
+            } catch (Exception ignored) {
+                // Ignore if already settled
+            }
+            pendingWebPermissionRequest = null;
+        }
+        applyCallAudioMode(false, false);
+        super.onDestroy();
+    }
+
+    private void configureCallWebView() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        WebView wv = getBridge().getWebView();
+        WebSettings settings = wv.getSettings();
+        if (settings != null) {
+            // Allow remote WebRTC audio & video streams to play immediately on connect
+            settings.setMediaPlaybackRequiresUserGesture(false);
+        }
+        wv.setWebChromeClient(new PkCallWebChromeClient(getBridge()));
     }
 
     private void installPermissionJsBridge() {
@@ -143,6 +182,132 @@ public class MainActivity extends BridgeActivity {
         ));
     }
 
+    private void resolvePendingWebPermissionRequest() {
+        final PermissionRequest req = pendingWebPermissionRequest;
+        pendingWebPermissionRequest = null;
+        if (req == null) return;
+
+        List<String> grantedResources = new ArrayList<>();
+        for (String res : req.getResources()) {
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) {
+                if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    grantedResources.add(res);
+                }
+            } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {
+                if (hasPermission(Manifest.permission.CAMERA)) {
+                    grantedResources.add(res);
+                }
+            } else {
+                grantedResources.add(res);
+            }
+        }
+
+        runOnUiThread(() -> {
+            try {
+                if (!grantedResources.isEmpty()) {
+                    req.grant(grantedResources.toArray(new String[0]));
+                } else {
+                    req.deny();
+                }
+            } catch (Exception ignored) {
+                // Request may already be cancelled if page navigated
+            }
+        });
+    }
+
+    private class PkCallWebChromeClient extends BridgeWebChromeClient {
+        PkCallWebChromeClient(Bridge bridge) {
+            super(bridge);
+        }
+
+        @Override
+        public void onPermissionRequest(final PermissionRequest request) {
+            if (request == null) return;
+
+            List<String> missingAndroidPerms = new ArrayList<>();
+            for (String res : request.getResources()) {
+                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                        && !hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    missingAndroidPerms.add(Manifest.permission.RECORD_AUDIO);
+                } else if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)
+                        && !hasPermission(Manifest.permission.CAMERA)) {
+                    missingAndroidPerms.add(Manifest.permission.CAMERA);
+                }
+            }
+
+            if (missingAndroidPerms.isEmpty()) {
+                runOnUiThread(() -> {
+                    try {
+                        request.grant(request.getResources());
+                    } catch (Exception ignored) {
+                        // Ignore if request already settled
+                    }
+                });
+                return;
+            }
+
+            // Deny any previous stale pending request before prompting for the new one
+            if (pendingWebPermissionRequest != null) {
+                try {
+                    pendingWebPermissionRequest.deny();
+                } catch (Exception ignored) {
+                    // Ignore
+                }
+            }
+            pendingWebPermissionRequest = request;
+
+            runOnUiThread(() -> ActivityCompat.requestPermissions(
+                    MainActivity.this,
+                    missingAndroidPerms.toArray(new String[0]),
+                    PK_WEBVIEW_PERM_REQUEST_CODE
+            ));
+        }
+
+        @Override
+        public void onPermissionRequestCanceled(PermissionRequest request) {
+            if (pendingWebPermissionRequest == request) {
+                pendingWebPermissionRequest = null;
+            }
+            super.onPermissionRequestCanceled(request);
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyCallAudioMode(boolean active, boolean speakerOn) {
+        try {
+            AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (active) {
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    boolean routed = false;
+                    int targetType = speakerOn
+                            ? AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                            : AudioDeviceInfo.TYPE_BUILTIN_EARPIECE;
+                    for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
+                        if (dev.getType() == targetType) {
+                            routed = am.setCommunicationDevice(dev);
+                            break;
+                        }
+                    }
+                    if (!routed) {
+                        am.setSpeakerphoneOn(speakerOn);
+                    }
+                } else {
+                    am.setSpeakerphoneOn(speakerOn);
+                }
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice();
+                }
+                am.setSpeakerphoneOn(false);
+                am.setMode(AudioManager.MODE_NORMAL);
+            }
+        } catch (Exception ignored) {
+            // Non-fatal on emulators or restricted OEM devices
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(
             int requestCode,
@@ -150,13 +315,16 @@ public class MainActivity extends BridgeActivity {
             @NonNull int[] grantResults
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == PK_RUNTIME_PERM_REQUEST_CODE) {
+        if (requestCode == PK_RUNTIME_PERM_REQUEST_CODE || requestCode == PK_WEBVIEW_PERM_REQUEST_CODE) {
             boolean allGranted = true;
             for (int result : grantResults) {
                 if (result != PackageManager.PERMISSION_GRANTED) {
                     allGranted = false;
                     break;
                 }
+            }
+            if (requestCode == PK_WEBVIEW_PERM_REQUEST_CODE || pendingWebPermissionRequest != null) {
+                resolvePendingWebPermissionRequest();
             }
             emitPermissionResultToWeb(allGranted);
         }
@@ -205,6 +373,41 @@ public class MainActivity extends BridgeActivity {
                 perms.add(Manifest.permission.POST_NOTIFICATIONS);
             }
             requestPermissionsIfNeeded(perms);
+        }
+
+        @JavascriptInterface
+        public void setCallAudioMode(boolean active, boolean speakerOn) {
+            runOnUiThread(() -> applyCallAudioMode(active, speakerOn));
+        }
+
+        @JavascriptInterface
+        public void startCallForegroundService(String title, String body, boolean isVideo) {
+            runOnUiThread(() -> {
+                try {
+                    // Android 14+ requires RECORD_AUDIO (and CAMERA for video) before starting call FGS
+                    if (!hasPermission(Manifest.permission.RECORD_AUDIO)) return;
+                    boolean allowVideoFgs = isVideo && hasPermission(Manifest.permission.CAMERA);
+                    Intent svcIntent = new Intent(MainActivity.this, PkCallForegroundService.class);
+                    svcIntent.putExtra("title", title != null ? title : "PK Chat Call Active");
+                    svcIntent.putExtra("body", body != null ? body : "Tap to return to your PK Chat call.");
+                    svcIntent.putExtra("isVideo", allowVideoFgs);
+                    ContextCompat.startForegroundService(MainActivity.this, svcIntent);
+                } catch (Exception ignored) {
+                    // Keep active WebRTC call running even if OEM blocks FGS
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void stopCallForegroundService() {
+            runOnUiThread(() -> {
+                try {
+                    Intent svcIntent = new Intent(MainActivity.this, PkCallForegroundService.class);
+                    stopService(svcIntent);
+                } catch (Exception ignored) {
+                    // Non-fatal
+                }
+            });
         }
 
         @JavascriptInterface

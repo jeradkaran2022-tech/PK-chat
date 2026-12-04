@@ -941,7 +941,7 @@ export function StatusUpdatesView() {
       )}
 
       {/* WhatsApp Status List: My status + Recent updates (sky-blue ring) + Viewed updates (grey ring) */}
-      <section className="rounded-2xl bg-white dark:bg-[#111B21] border border-sky-200/70 dark:border-[#222E35] overflow-hidden shadow-xs">
+      <section className="rounded-[18px] bg-white/58 dark:bg-[#111B21]/92 backdrop-blur-[14px] border border-white/85 dark:border-[#222E35] overflow-hidden shadow-sm">
         {/* My status Row */}
         <div className="px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-sky-50/50 dark:hover:bg-[#202C33]/70 transition-colors">
           <button
@@ -1074,9 +1074,9 @@ export function StatusUpdatesView() {
           </div>
         )}
 
-        {/* Recent updates (Green Ring) */}
-        <div className="px-3.5 py-2 bg-[#F0F2F5] dark:bg-[#0B141A] border-y border-slate-200/70 dark:border-[#222E35]">
-          <h2 className="text-[12px] font-semibold text-[#667781] dark:text-[#8696A0]">
+        {/* Recent updates (Sky-Blue Ring) */}
+        <div className="px-3.5 py-2 bg-[#0284c7]/8 dark:bg-[#0B141A] border-y border-white/75 dark:border-[#222E35]">
+          <h2 className="text-[12px] font-bold text-[#0369a1] dark:text-[#8696A0]">
             Recent updates
           </h2>
         </div>

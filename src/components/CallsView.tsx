@@ -68,6 +68,9 @@ import {
   needsFullScreenIntentApproval,
   openAndroidAppSettings,
   openAndroidFullScreenIntentSettings,
+  setAndroidCallAudioMode,
+  startAndroidCallForegroundService,
+  stopAndroidCallForegroundService,
 } from '../lib/androidPermissions';
 import {
   DEFAULT_RING_TIMEOUT_MS,
@@ -95,7 +98,11 @@ import {
   buildSilentBeautyCssFilter,
   computeSilentNaturalLightProfile,
 } from '../lib/silentBeautify';
-import { buildRtcIceServers, waitForIceGatheringComplete } from '../lib/webrtcConfig';
+import {
+  buildRtcPeerConfiguration,
+  waitForIceGatheringComplete,
+} from '../lib/webrtcConfig';
+import { resolveOrderedCallParticipants } from '../lib/callSignaling';
 import { LiveCallTurnEntry, SpeakingSpeedOption } from '../types/pkchat';
 
 const ACCENT_HINTS = [
@@ -176,8 +183,26 @@ export function CallsView() {
         }, 60);
       }
     };
+    const onDialKey = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ action: 'append' | 'backspace' | 'empty_error'; value?: string }>).detail;
+      if (!detail) return;
+      if (detail.action === 'append' && detail.value) {
+        setShowDialPad(true);
+        setDialNumber((prev) => `${prev}${detail.value}`.slice(0, 28));
+        setMediaError(null);
+      } else if (detail.action === 'backspace') {
+        setDialNumber((prev) => prev.slice(0, -1));
+      } else if (detail.action === 'empty_error') {
+        setShowDialPad(true);
+        setMediaError('தொலைபேசி எண்ணை உள்ளிடவும். (Please enter a phone number.)');
+      }
+    };
     window.addEventListener('pkchat-calls-mode', onCallsMode);
-    return () => window.removeEventListener('pkchat-calls-mode', onCallsMode);
+    window.addEventListener('pkchat-dial-key', onDialKey);
+    return () => {
+      window.removeEventListener('pkchat-calls-mode', onCallsMode);
+      window.removeEventListener('pkchat-dial-key', onDialKey);
+    };
   }, []);
   const [showSaveContactForm, setShowSaveContactForm] = useState(false);
   const [newContactName, setNewContactName] = useState('');
@@ -1039,8 +1064,11 @@ export function CallsView() {
     recorderOwnStreamRef.current = null;
     pcRef.current?.close();
     pcRef.current = null;
+    awaitingInitialOfferCallIdRef.current = null;
     audioQueueRef.current?.stopAll();
     sentenceBufferRef.current?.reset();
+    setAndroidCallAudioMode(false, false);
+    stopAndroidCallForegroundService();
   }, [stopCallRecording, stopContinuousSpeechRecognition, stopTrickleIceSync]);
 
   useEffect(() => {
@@ -1059,10 +1087,13 @@ export function CallsView() {
   useEffect(() => {
     speakerOnRef.current = speakerOn;
     setRingbackSpeakerMode(speakerOn);
+    if (callPhase !== 'idle') {
+      setAndroidCallAudioMode(true, speakerOn);
+    }
     if (remoteAudioRef.current) {
       remoteAudioRef.current.volume = speakerOn ? 1.0 : 0.72;
     }
-  }, [speakerOn]);
+  }, [speakerOn, callPhase]);
 
   useEffect(() => {
     activeCallIdRef.current = activeCall?.callId;
@@ -1201,6 +1232,190 @@ export function CallsView() {
   const callRecordsRef = useRef(callRecords);
   callRecordsRef.current = callRecords;
 
+  const awaitingInitialOfferCallIdRef = useRef<string | null>(null);
+  const lastSentOfferSdpRef = useRef<string | null>(null);
+  const lastAppliedOfferSdpRef = useRef<string | null>(null);
+  const lastSentAnswerSdpRef = useRef<string | null>(null);
+  const lastAppliedAnswerSdpRef = useRef<string | null>(null);
+
+  // Requests Android runtime permissions automatically and acquires audio/video tracks
+  // with progressive fallback so calls still connect smoothly even if HD constraints or camera fail.
+  const acquireCallMediaStream = useCallback(
+    async (
+      wantVideo: boolean,
+      facing: 'front' | 'back'
+    ): Promise<{ stream: MediaStream | null; errorMessage: string | null }> => {
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        return { stream: null, errorMessage: null };
+      }
+
+      const permCheck = await ensureFeaturePermissions(wantVideo ? 'call_video' : 'call_audio');
+      const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
+      const effective = conn?.effectiveType;
+      const adaptiveLowBw =
+        lowBandwidth || effective === '2g' || effective === 'slow-2g';
+
+      const primaryVideo: MediaTrackConstraints | boolean =
+        wantVideo && !adaptiveLowBw
+          ? effective === '3g'
+            ? {
+                facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
+                width: { ideal: 640 },
+                height: { ideal: 360 },
+                frameRate: { ideal: 20, max: 24 },
+              }
+            : {
+                facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+                frameRate: { ideal: 30 },
+              }
+          : false;
+
+      const audioConstraints: MediaTrackConstraints = {
+        noiseSuppression: noiseReduction,
+        echoCancellation: true,
+        autoGainControl: true,
+      };
+
+      const attempts: MediaStreamConstraints[] = [
+        { audio: audioConstraints, video: primaryVideo },
+      ];
+      if (wantVideo) {
+        attempts.push({ audio: true, video: true });
+        attempts.push({ audio: true, video: false });
+      } else {
+        attempts.push({ audio: true, video: false });
+      }
+
+      let lastErr: unknown = null;
+      for (let i = 0; i < attempts.length; i += 1) {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
+          return {
+            stream,
+            errorMessage:
+              wantVideo && stream.getVideoTracks().length === 0
+                ? 'Camera unavailable — connected with voice audio.'
+                : null,
+          };
+        } catch (err) {
+          lastErr = err;
+          // Brief pause on first failure in case Android WebView just finished granting runtime permission
+          if (i === 0) {
+            await new Promise((resolve) => window.setTimeout(resolve, 180));
+            try {
+              const retried = await navigator.mediaDevices.getUserMedia(attempts[0]);
+              return { stream: retried, errorMessage: null };
+            } catch (retryErr) {
+              lastErr = retryErr;
+            }
+          }
+        }
+      }
+
+      const fallbackMessage =
+        permCheck.nativeAndroid && !permCheck.granted && permCheck.deniedMessage
+          ? permCheck.deniedMessage
+          : formatMediaPermissionError(lastErr, wantVideo ? 'camera_and_mic' : 'microphone');
+      return { stream: null, errorMessage: fallbackMessage };
+    },
+    [lowBandwidth, noiseReduction]
+  );
+
+  const completeCalleeWebRtcAnswer = useCallback(
+    async (
+      callId: string,
+      remoteOfferSdp: string,
+      calleeParticipants: string[],
+      localStream: MediaStream | null,
+      wantVideo: boolean
+    ) => {
+      if (typeof RTCPeerConnection === 'undefined' || !remoteOfferSdp) return;
+      try {
+        awaitingInitialOfferCallIdRef.current = null;
+        stopTrickleIceSync();
+        pcRef.current?.close();
+        const pc = new RTCPeerConnection(buildRtcPeerConfiguration());
+        pcRef.current = pc;
+        attachRemoteTracksToPeerConnection(pc);
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          const candInit = event.candidate.toJSON();
+          const meta = activeIceMetaRef.current;
+          if (meta) {
+            void publishLocalIceCandidate(meta.callId, meta.participantIds, candInit);
+          } else {
+            queuedLocalIceRef.current.push(candInit);
+          }
+        };
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+            stopOutgoingRingbackLoop();
+            setCallState('active');
+            setCallPhase('connected');
+            setCallStatusLabel('Connected');
+            if (remoteAudioRef.current) {
+              remoteAudioRef.current.play().catch(() => {});
+            }
+          } else if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore if peer already closed
+            }
+          }
+        };
+        startTrickleIceSync(callId, calleeParticipants, pc);
+        if (localStream) {
+          localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
+        } else if (typeof pc.addTransceiver === 'function') {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+          if (wantVideo) {
+            pc.addTransceiver('video', { direction: 'recvonly' });
+          }
+        }
+        await pc.setRemoteDescription(
+          new RTCSessionDescription({ type: 'offer', sdp: remoteOfferSdp })
+        );
+        lastAppliedOfferSdpRef.current = remoteOfferSdp;
+        await flushPendingRemoteIce(pc);
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        await waitForIceGatheringComplete(pc, 1200);
+        const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
+        if (!isUnmountedRef.current && sessionCallIdRef.current === callId) {
+          lastSentAnswerSdpRef.current = finalAnswerSdp || null;
+          await updateCallStatusRef.current(
+            callId,
+            'active',
+            0,
+            finalAnswerSdp,
+            undefined,
+            calleeParticipants
+          );
+        }
+      } catch {
+        // Even if WebRTC answer fails on restricted browser, keep active call status clean
+        void updateCallStatusRef.current(
+          callId,
+          'active',
+          0,
+          undefined,
+          undefined,
+          calleeParticipants
+        ).catch(() => {});
+      }
+    },
+    [
+      attachRemoteTracksToPeerConnection,
+      flushPendingRemoteIce,
+      publishLocalIceCandidate,
+      startTrickleIceSync,
+      stopTrickleIceSync,
+    ]
+  );
+
   const applyAnsweredCallHandoff = useCallback(
     async (handoff: {
       callId: string;
@@ -1209,6 +1424,7 @@ export function CallsView() {
       callerPhone?: string;
       callType: 'audio' | 'video';
       isGroup?: boolean;
+      participantIds?: string[];
       offerSdp?: string;
       isSimulated?: boolean;
       answeredAtMs?: number;
@@ -1247,126 +1463,64 @@ export function CallsView() {
       setCameraOff(!wantVideo);
       setSpeakerOn(wantVideo);
       setRingbackSpeakerMode(wantVideo);
+      setAndroidCallAudioMode(true, wantVideo);
+      startAndroidCallForegroundService(
+        wantVideo ? `PK Chat Video · ${label}` : `PK Chat Call · ${label}`,
+        'Call connected — tap to return to PK Chat.',
+        wantVideo
+      );
       setShowCallOverlay(true);
 
-      const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
-      const effective = conn?.effectiveType;
-      const adaptiveLowBw =
-        lowBandwidth || effective === '2g' || effective === 'slow-2g';
-      const videoConstraints: MediaTrackConstraints | boolean =
-        wantVideo && !adaptiveLowBw
-          ? effective === '3g'
-            ? {
-                facingMode: { ideal: 'user' },
-                width: { ideal: 640 },
-                height: { ideal: 360 },
-                frameRate: { ideal: 20, max: 24 },
-              }
-            : {
-                facingMode: { ideal: 'user' },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 30 },
-              }
-          : false;
-
       let localStream = streamRef.current;
-      if (!localStream && navigator.mediaDevices?.getUserMedia) {
-        try {
-          const permCheck = await ensureFeaturePermissions(wantVideo ? 'call_video' : 'call_audio');
-          if (permCheck.nativeAndroid && !permCheck.granted && permCheck.deniedMessage) {
-            setMediaError(permCheck.deniedMessage);
-          }
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              noiseSuppression: noiseReduction,
-              echoCancellation: true,
-            },
-            video: videoConstraints,
-          });
-          if (isUnmountedRef.current) {
-            stream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          streamRef.current = stream;
-          localStream = stream;
+      if (!localStream) {
+        const acquired = await acquireCallMediaStream(wantVideo, 'front');
+        if (isUnmountedRef.current) {
+          acquired.stream?.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (acquired.errorMessage) {
+          setMediaError(acquired.errorMessage);
+        }
+        if (acquired.stream) {
+          streamRef.current = acquired.stream;
+          localStream = acquired.stream;
           if (overlayVideoRef.current && wantVideo) {
-            overlayVideoRef.current.srcObject = stream;
+            overlayVideoRef.current.srcObject = acquired.stream;
             overlayVideoRef.current.play().catch(() => {});
           }
           if (localVideoRef.current && wantVideo) {
-            localVideoRef.current.srcObject = stream;
+            localVideoRef.current.srcObject = acquired.stream;
           }
-        } catch (mediaErr) {
-          setMediaError(
-            formatMediaPermissionError(mediaErr, wantVideo ? 'camera_and_mic' : 'microphone')
-          );
         }
       }
 
-      // Complete real two-way WebRTC answer handshake + trickle ICE when offerSdp is present on Firestore call_records
+      // Complete real two-way WebRTC answer handshake + trickle ICE when offerSdp is present
       if (!handoff.isSimulated && typeof RTCPeerConnection !== 'undefined') {
         const recordFromStore = callRecordsRef.current.find((c) => c.callId === handoff.callId);
         const remoteOfferSdp = handoff.offerSdp || recordFromStore?.offerSdp;
-        const calleeParticipants = Array.from(
-          new Set(
-            [
-              ...(recordFromStore?.participantIds || []),
-              handoff.callerId || '',
-              auth.currentUser?.uid || userProfile?.uid || '',
-            ].filter(Boolean)
-          )
-        );
+        const calleeParticipants = resolveOrderedCallParticipants({
+          recordParticipants: recordFromStore?.participantIds || handoff.participantIds,
+          callerId: handoff.callerId || recordFromStore?.callerId,
+          currentUid: auth.currentUser?.uid || userProfile?.uid || '',
+        });
         if (remoteOfferSdp) {
-          try {
-            stopTrickleIceSync();
-            pcRef.current?.close();
-            const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
-            pcRef.current = pc;
-            attachRemoteTracksToPeerConnection(pc);
-            pc.onicecandidate = (event) => {
-              if (!event.candidate) return;
-              const candInit = event.candidate.toJSON();
-              const meta = activeIceMetaRef.current;
-              if (meta) {
-                void publishLocalIceCandidate(meta.callId, meta.participantIds, candInit);
-              } else {
-                queuedLocalIceRef.current.push(candInit);
-              }
-            };
-            startTrickleIceSync(handoff.callId, calleeParticipants, pc);
-            if (localStream) {
-              localStream.getTracks().forEach((track) => pc.addTrack(track, localStream!));
-            }
-            await pc.setRemoteDescription(
-              new RTCSessionDescription({ type: 'offer', sdp: remoteOfferSdp })
-            );
-            lastAppliedOfferSdpRef.current = remoteOfferSdp;
-            await flushPendingRemoteIce(pc);
-            const answer = await pc.createAnswer();
-            await pc.setLocalDescription(answer);
-            await waitForIceGatheringComplete(pc, 1200);
-            const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
-            if (!isUnmountedRef.current && sessionCallIdRef.current === handoff.callId) {
-              lastSentAnswerSdpRef.current = finalAnswerSdp || null;
-              await updateCallStatusRef.current(handoff.callId, 'active', 0, finalAnswerSdp);
-            }
-          } catch {
-            // Even if WebRTC answer fails on restricted browser, keep active call status clean
-            void updateCallStatusRef.current(handoff.callId, 'active', 0).catch(() => {});
-          }
+          await completeCalleeWebRtcAnswer(
+            handoff.callId,
+            remoteOfferSdp,
+            calleeParticipants,
+            localStream,
+            wantVideo
+          );
+        } else {
+          // Wait for offerSdp to arrive via Firestore/RTDB activeCall listener
+          awaitingInitialOfferCallIdRef.current = handoff.callId;
         }
       }
     },
     [
-      attachRemoteTracksToPeerConnection,
-      flushPendingRemoteIce,
-      lowBandwidth,
-      noiseReduction,
-      publishLocalIceCandidate,
+      acquireCallMediaStream,
+      completeCalleeWebRtcAnswer,
       setActiveCallId,
-      startTrickleIceSync,
-      stopTrickleIceSync,
       userProfile?.uid,
     ]
   );
@@ -1380,6 +1534,7 @@ export function CallsView() {
         callerPhone?: string;
         callType: 'audio' | 'video';
         isGroup?: boolean;
+        participantIds?: string[];
         offerSdp?: string;
         isSimulated?: boolean;
         answeredAtMs?: number;
@@ -1400,6 +1555,7 @@ export function CallsView() {
           callerPhone?: string;
           callType: 'audio' | 'video';
           isGroup?: boolean;
+          participantIds?: string[];
           offerSdp?: string;
           isSimulated?: boolean;
           answeredAtMs?: number;
@@ -1416,18 +1572,36 @@ export function CallsView() {
     };
   }, [applyAnsweredCallHandoff]);
 
-  const lastSentOfferSdpRef = useRef<string | null>(null);
-  const lastAppliedOfferSdpRef = useRef<string | null>(null);
-  const lastSentAnswerSdpRef = useRef<string | null>(null);
-  const lastAppliedAnswerSdpRef = useRef<string | null>(null);
-
-  // Listen for real remote peer acceptance & mid-call video renegotiation (Firestore activeCall)
+  // Listen for real remote peer acceptance, late initial offerSdp (callee), & mid-call video renegotiation
   useEffect(() => {
     if (!activeCall) return;
     // Ignore stale/unrelated historical call documents so a previous ended call never terminates a new call
     if (sessionCallIdRef.current && activeCall.callId !== sessionCallIdRef.current) {
       return;
     }
+
+    // Late-arriving offerSdp on callee side (e.g., answered from push notification before snapshot finished)
+    if (
+      awaitingInitialOfferCallIdRef.current === activeCall.callId &&
+      activeCall.offerSdp &&
+      activeCall.callerId !== (auth.currentUser?.uid || userProfile?.uid) &&
+      !pcRef.current
+    ) {
+      const calleeParticipants = resolveOrderedCallParticipants({
+        recordParticipants: activeCall.participantIds,
+        callerId: activeCall.callerId,
+        currentUid: auth.currentUser?.uid || userProfile?.uid || '',
+      });
+      void completeCalleeWebRtcAnswer(
+        activeCall.callId,
+        activeCall.offerSdp,
+        calleeParticipants,
+        streamRef.current,
+        activeCall.callType === 'video'
+      );
+      return;
+    }
+
     if (
       activeCall.answerSdp &&
       activeCall.answerSdp !== lastSentAnswerSdpRef.current &&
@@ -1459,6 +1633,7 @@ export function CallsView() {
         setActiveScreen('video_call');
         setSpeakerOn(true);
         setRingbackSpeakerMode(true);
+        setAndroidCallAudioMode(true, true);
       }
       void (async () => {
         try {
@@ -1474,7 +1649,14 @@ export function CallsView() {
           const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
           if (!isUnmountedRef.current && sessionCallIdRef.current === activeCall.callId && finalAnswerSdp) {
             lastSentAnswerSdpRef.current = finalAnswerSdp;
-            await updateCallStatusRef.current(activeCall.callId, 'active', durationSec, finalAnswerSdp);
+            await updateCallStatusRef.current(
+              activeCall.callId,
+              'active',
+              durationSec,
+              finalAnswerSdp,
+              undefined,
+              activeCall.participantIds
+            );
           }
         } catch {
           // Keep active audio/video session uninterrupted on transient renegotiation error
@@ -1495,6 +1677,7 @@ export function CallsView() {
       !isLocalPreview
     ) {
       sessionCallIdRef.current = null;
+      awaitingInitialOfferCallIdRef.current = null;
       lastSentOfferSdpRef.current = null;
       lastAppliedOfferSdpRef.current = null;
       lastSentAnswerSdpRef.current = null;
@@ -1514,11 +1697,13 @@ export function CallsView() {
     activeCall?.answerSdp,
     activeCall?.status,
     callPhase,
+    completeCalleeWebRtcAnswer,
     durationSec,
     flushPendingRemoteIce,
     isLocalPreview,
     setActiveScreen,
     stopMediaTracks,
+    userProfile?.uid,
   ]);
 
   const handleStartLiveCall = useCallback(async (
@@ -1683,78 +1868,84 @@ export function CallsView() {
       return;
     }
 
+    setAndroidCallAudioMode(true, targetIsVideo || speakerOn);
+    startAndroidCallForegroundService(
+      targetIsVideo
+        ? `PK Chat Video · ${sanitizeCallLabel(resolvedLabel)}`
+        : `PK Chat Call · ${sanitizeCallLabel(resolvedLabel)}`,
+      'Calling — tap to return to PK Chat.',
+      targetIsVideo
+    );
+
     try {
-      const permCheck = await ensureFeaturePermissions(targetIsVideo ? 'call_video' : 'call_audio');
-      if (permCheck.nativeAndroid && !permCheck.granted && permCheck.deniedMessage) {
-        setMediaError(permCheck.deniedMessage);
+      await ensureFeaturePermissions(targetIsVideo ? 'call_video' : 'call_audio');
+      const acquired = await acquireCallMediaStream(targetIsVideo, activeFacing);
+      if (acquired.errorMessage) {
+        setMediaError(acquired.errorMessage);
       }
-      const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
-      const effective = conn?.effectiveType;
-      const adaptiveLowBw =
-        lowBandwidth || effective === '2g' || effective === 'slow-2g';
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          noiseSuppression: noiseReduction,
-          echoCancellation: true,
-        },
-        video:
-          targetIsVideo && !adaptiveLowBw
-            ? effective === '3g'
-              ? {
-                  facingMode: { ideal: activeFacing === 'front' ? 'user' : 'environment' },
-                  width: { ideal: 640 },
-                  height: { ideal: 360 },
-                  frameRate: { ideal: 20, max: 24 },
-                }
-              : {
-                  facingMode: { ideal: activeFacing === 'front' ? 'user' : 'environment' },
-                  width: { ideal: 1280 },
-                  height: { ideal: 720 },
-                  frameRate: { ideal: 30 },
-                }
-            : false,
-      });
-      streamRef.current = stream;
-      if (localVideoRef.current && targetIsVideo) {
-        localVideoRef.current.srcObject = stream;
-      }
-      if (overlayVideoRef.current && targetIsVideo) {
-        overlayVideoRef.current.srcObject = stream;
-        overlayVideoRef.current.play().catch(() => {});
+      const stream = acquired.stream;
+      if (stream) {
+        streamRef.current = stream;
+        if (localVideoRef.current && targetIsVideo) {
+          localVideoRef.current.srcObject = stream;
+        }
+        if (overlayVideoRef.current && targetIsVideo) {
+          overlayVideoRef.current.srcObject = stream;
+          overlayVideoRef.current.play().catch(() => {});
+        }
       }
 
-      stopTrickleIceSync();
-      const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
-      attachRemoteTracksToPeerConnection(pc);
-      pc.onicecandidate = (event) => {
-        if (!event.candidate) return;
-        const candInit = event.candidate.toJSON();
-        const meta = activeIceMetaRef.current;
-        if (meta) {
-          void publishLocalIceCandidate(meta.callId, meta.participantIds, candInit);
-        } else {
-          queuedLocalIceRef.current.push(candInit);
+      if (typeof RTCPeerConnection !== 'undefined') {
+        stopTrickleIceSync();
+        pcRef.current?.close();
+        const pc = new RTCPeerConnection(buildRtcPeerConfiguration());
+        attachRemoteTracksToPeerConnection(pc);
+        pc.onicecandidate = (event) => {
+          if (!event.candidate) return;
+          const candInit = event.candidate.toJSON();
+          const meta = activeIceMetaRef.current;
+          if (meta) {
+            void publishLocalIceCandidate(meta.callId, meta.participantIds, candInit);
+          } else {
+            queuedLocalIceRef.current.push(candInit);
+          }
+        };
+        pc.oniceconnectionstatechange = () => {
+          if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+            stopOutgoingRingbackLoop();
+            setIsLocalPreview(false);
+            setCallState('active');
+            setCallPhase('connected');
+            setCallStatusLabel('Connected');
+            if (remoteAudioRef.current) {
+              remoteAudioRef.current.play().catch(() => {});
+            }
+          } else if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore if peer closed
+            }
+          }
+        };
+        if (stream && stream.getTracks().length > 0) {
+          stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+        } else if (typeof pc.addTransceiver === 'function') {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+          if (targetIsVideo) {
+            pc.addTransceiver('video', { direction: 'recvonly' });
+          }
         }
-      };
-      pc.oniceconnectionstatechange = () => {
-        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-          stopOutgoingRingbackLoop();
-          setIsLocalPreview(false);
-          setCallState('active');
-          setCallPhase('connected');
-          setCallStatusLabel('Connected');
-        }
-      };
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      await waitForIceGatheringComplete(pc, 1200);
-      pcRef.current = pc;
-      offerSdp = pc.localDescription?.sdp || offer.sdp;
-      lastSentOfferSdpRef.current = offerSdp || null;
-      lastAppliedOfferSdpRef.current = null;
-      lastSentAnswerSdpRef.current = null;
-      lastAppliedAnswerSdpRef.current = null;
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        await waitForIceGatheringComplete(pc, 1200);
+        pcRef.current = pc;
+        offerSdp = pc.localDescription?.sdp || offer.sdp;
+        lastSentOfferSdpRef.current = offerSdp || null;
+        lastAppliedOfferSdpRef.current = null;
+        lastSentAnswerSdpRef.current = null;
+        lastAppliedAnswerSdpRef.current = null;
+      }
     } catch (mediaErr) {
       setMediaError(
         formatMediaPermissionError(mediaErr, targetIsVideo ? 'camera_and_mic' : 'microphone')
@@ -1811,6 +2002,7 @@ export function CallsView() {
       setCallState('idle');
     }
   }, [
+    acquireCallMediaStream,
     attachRemoteTracksToPeerConnection,
     contacts,
     dialNumber,
@@ -1819,9 +2011,7 @@ export function CallsView() {
     intentionalDataOff,
     isVideo,
     lookupUserByPhone,
-    lowBandwidth,
     networkOnline,
-    noiseReduction,
     publishLocalIceCandidate,
     speakerBLangCode,
     speakerOn,
@@ -1881,8 +2071,10 @@ export function CallsView() {
     setCameraOff(false);
     setSpeakerOn(true);
     setRingbackSpeakerMode(true);
+    setAndroidCallAudioMode(true, true);
     if (!navigator.mediaDevices?.getUserMedia) return;
     try {
+      await ensureFeaturePermissions('call_video');
       const hasLiveVideo = Boolean(
         streamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
       );
@@ -1925,7 +2117,7 @@ export function CallsView() {
         localVideoRef.current.play().catch(() => {});
       }
 
-      // Send live WebRTC video renegotiation offer to remote peer over Firestore call_records
+      // Send live WebRTC video renegotiation offer to remote peer over Firestore + RTDB
       const activeCallIdToUpgrade = sessionCallIdRef.current || activeCall?.callId;
       if (
         activeCallIdToUpgrade &&
@@ -1945,7 +2137,8 @@ export function CallsView() {
               'active',
               durationSec,
               undefined,
-              { callType: 'video', offerSdp: newOfferSdp }
+              { callType: 'video', offerSdp: newOfferSdp },
+              activeCall?.participantIds
             );
           }
         } catch {
@@ -1955,12 +2148,16 @@ export function CallsView() {
     } catch {
       setMediaError('Camera access is required to switch to video.');
     }
-  }, [activeCall?.callId, cameraFacing, durationSec, setActiveScreen]);
+  }, [activeCall?.callId, activeCall?.participantIds, cameraFacing, durationSec, setActiveScreen]);
 
   const handleEndCall = async () => {
     sentenceBufferRef.current?.flushNow();
     const callIdToEnd = sessionCallIdRef.current || activeCall?.callId;
+    const endParticipants =
+      activeCall?.participantIds ||
+      callRecordsRef.current.find((c) => c.callId === callIdToEnd)?.participantIds;
     sessionCallIdRef.current = null;
+    awaitingInitialOfferCallIdRef.current = null;
     lastSentOfferSdpRef.current = null;
     lastAppliedOfferSdpRef.current = null;
     lastSentAnswerSdpRef.current = null;
@@ -1975,7 +2172,7 @@ export function CallsView() {
     setCallState('ended');
     if (callIdToEnd) {
       try {
-        await updateCallStatus(callIdToEnd, 'ended', durationSec);
+        await updateCallStatus(callIdToEnd, 'ended', durationSec, undefined, undefined, endParticipants);
       } catch {
         // Call tracks are already stopped cleanly locally.
       }
@@ -3026,8 +3223,8 @@ export function CallsView() {
           </div>
         </div>
 
-        {/* WhatsApp "Create call link" + "Recent" Call History List */}
-        <section className="rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] overflow-hidden shadow-xs">
+        {/* WhatsApp "Create call link" + "Recent calls" Call History List */}
+        <section className="rounded-[18px] bg-white/58 dark:bg-[#111B21]/92 backdrop-blur-[14px] border border-white/85 dark:border-[#222E35] overflow-hidden shadow-sm">
           <button
             type="button"
             onClick={() => {
@@ -3088,11 +3285,11 @@ export function CallsView() {
           )}
 
           {/* Recent Call History Section */}
-          <div className="px-4 py-2 bg-[#F0F2F5] dark:bg-[#0B141A] border-y border-slate-200/70 dark:border-[#222E35] flex items-center justify-between">
-            <h2 className="text-[12px] font-semibold text-[#667781] dark:text-[#8696A0]">
-              Recent
+          <div className="px-4 py-2 bg-[#0284c7]/8 dark:bg-[#0B141A] border-y border-white/75 dark:border-[#222E35] flex items-center justify-between">
+            <h2 className="text-[12px] font-bold text-[#0369a1] dark:text-[#8696A0]">
+              Recent calls
             </h2>
-            <span className="text-[11px] text-[#667781] dark:text-[#8696A0]">
+            <span className="text-[11px] font-semibold text-[#0369a1]/80 dark:text-[#8696A0]">
               {callRecords.length} {callRecords.length === 1 ? 'call' : 'calls'}
             </span>
           </div>
@@ -3341,7 +3538,7 @@ export function CallsView() {
       {showDialPad && (
         <div
           id="pk-dialer-section"
-          className="relative overflow-hidden p-5 sm:p-6 rounded-[28px] bg-white dark:bg-[#111B21] border border-slate-200 dark:border-[#222E35] shadow-lg w-full max-w-md mx-auto space-y-4"
+          className="relative overflow-hidden p-5 sm:p-6 rounded-[24px] bg-white/62 dark:bg-[#111B21]/92 backdrop-blur-[14px] border border-white/85 dark:border-[#222E35] shadow-lg w-full max-w-md mx-auto space-y-4"
         >
           <div className="relative z-10 space-y-3.5">
           {/* WhatsApp Mode Switcher: Numeric Dial Pad vs PK Chat Contact Picker */}
@@ -3425,6 +3622,7 @@ export function CallsView() {
           <div className="max-w-[300px] mx-auto space-y-2.5">
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl bg-sky-50/80 dark:bg-[#202C33] border border-sky-200/80 dark:border-[#2A3942]">
               <input
+                id="dial-input"
                 type="tel"
                 value={dialNumber}
                 onChange={(e) => setDialNumber(e.target.value.replace(/[^\d+*# -]/g, ''))}

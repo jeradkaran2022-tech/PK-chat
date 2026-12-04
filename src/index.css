@@ -2,7 +2,15 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
+  /* Light Sky-Blue Glassmorphism (Strictly NO green) */
   :root {
+    --sky-bg: linear-gradient(180deg, #dff3ff 0%, #c4e7ff 55%, #eaf7ff 100%);
+    --glass-bg: rgba(255, 255, 255, 0.58);
+    --glass-border: rgba(255, 255, 255, 0.85);
+    --sky-accent: #0284c7;
+    --sky-accent-dark: #0369a1;
+    --ink-main: #0f172a;
+    --ink-muted: #475569;
     --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif;
     --font-sans: 'DM Sans', system-ui, -apple-system, 'Apple Color Emoji', 'Noto Color Emoji', 'Segoe UI Emoji', sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -19,13 +27,10 @@
     letter-spacing: -0.005em;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
-    background-color: #d7efff;
-    background-image:
-      radial-gradient(circle at 12% 10%, rgba(125, 211, 252, 0.58) 0%, transparent 48%),
-      radial-gradient(circle at 88% 16%, rgba(56, 189, 248, 0.4) 0%, transparent 48%),
-      radial-gradient(circle at 50% 88%, rgba(14, 165, 233, 0.24) 0%, transparent 56%),
-      linear-gradient(155deg, #e5f5ff 0%, #cdeaff 48%, #e8f7ff 100%);
+    background-color: #dff3ff;
+    background-image: var(--sky-bg);
     background-attachment: fixed;
+    color: var(--ink-main);
   }
 
   button, a {
@@ -44,17 +49,29 @@
 }
 
 .pk-glass {
-  background: rgba(235, 247, 255, 0.62);
-  backdrop-filter: blur(16px) saturate(145%);
-  -webkit-backdrop-filter: blur(16px) saturate(145%);
-  border: 1px solid rgba(255, 255, 255, 0.62);
-  box-shadow: 0 8px 28px rgba(2, 132, 199, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  background: var(--glass-bg);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 8px 24px rgba(2, 132, 199, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.78);
 }
 
 .dark .pk-glass {
   background: rgba(15, 23, 42, 0.66);
   border: 1px solid rgba(56, 189, 248, 0.22);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.pk-glass-row {
+  background: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.75);
+}
+
+.dark .pk-glass-row {
+  background: rgba(17, 27, 33, 0.92);
+  border: 1px solid #222E35;
 }
 
 .pk-glass-marble {

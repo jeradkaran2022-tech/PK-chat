@@ -3855,331 +3855,64 @@ export function ChatWorkspace() {
     );
   }
 
-  // Screen 10: Chat List Screen (Clean WhatsApp Mobile Proportions)
+  // Screen 10: Chat List Screen (Clean Streamlined WhatsApp Mobile Proportions + Sky-Blue Glass)
   if (activeScreen === 'chat_list') {
     return (
-      <div className="relative min-h-full p-3.5 sm:p-5 lg:p-8 space-y-4">
-        <div className="relative z-10 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-[22px] sm:text-2xl font-bold text-slate-900 dark:text-white tracking-tight">
-              Chats
-            </h1>
-            <p className="text-[13px] text-slate-600 dark:text-slate-300">
-              Auto-translating into {userProfile?.preferredLanguageName || 'English'}
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={async () => {
-                if (!userProfile) return;
-                setChatActionError(null);
-                try {
-                  await startDirectChat(userProfile);
-                } catch (err) {
-                  setChatActionError(
-                    err instanceof Error ? err.message : 'Unable to start 1-to-1 chat.'
-                  );
-                }
-              }}
-              className="min-h-[42px] px-4 py-2 rounded-2xl bg-gradient-to-r from-[#0284c7] to-[#0072ff] hover:brightness-110 text-white text-[13px] font-semibold whitespace-nowrap shadow-xs"
-            >
-              + New Chat
-            </button>
-            <button
-              onClick={() => setShowNewGroup(true)}
-              className="min-h-[42px] px-4 py-2 rounded-2xl bg-white/80 dark:bg-slate-800/80 backdrop-blur-xl border border-sky-200/80 dark:border-slate-700 text-slate-900 dark:text-white text-[13px] font-semibold whitespace-nowrap"
-            >
-              + Group
-            </button>
-          </div>
-        </div>
-
-        {/* Compact WhatsApp-Exact Status Stories Strip (My Status + Contact Rings) */}
-        <section
-          aria-label="Status Stories"
-          className="stories-container rounded-2xl bg-[#e3f3ff]/82 dark:bg-white/[0.04] backdrop-blur-2xl border border-[#7dd3fc]/70 dark:border-[#00c6ff]/20 px-3 py-2 flex items-center gap-3 overflow-x-auto shadow-xs"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              if (userProfile?.uid && statusGroups.myStatuses.length > 0) {
-                openAuthorStatusViewer(userProfile.uid, 'chat_list');
-              } else {
-                setActiveScreen('status_updates');
-              }
-            }}
-            className="flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center"
-          >
-            <div
-              className={`relative p-[2px] rounded-full group-hover:scale-105 transition-transform ${
-                statusGroups.myStatuses.length > 0
-                  ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
-                  : 'bg-sky-200/70 dark:bg-slate-700'
-              }`}
-            >
-              <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
-                <UserAvatar
-                  src={profileMedia?.avatarDataUrl || userProfile?.avatarUrl}
-                  name={userProfile?.fullName}
-                  size="sm"
-                />
-              </div>
-              <span className="absolute -bottom-0.5 -right-0.5 px-1 py-0.5 rounded-full bg-[#0284c7] text-white border border-white dark:border-slate-900 text-[8px] font-bold leading-none">
-                {statusGroups.myStatuses.length > 0 ? `${totalMyStatusViews}` : '+'}
-              </span>
+      <div className="relative min-h-full p-3 sm:p-5 lg:p-8 space-y-3">
+        <div className="relative z-10 space-y-3">
+          {/* Primary Glass Search Bar + Desktop Quick Create Actions */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1 max-w-xl">
+              <Search className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="chat-search"
+                ref={chatSearchInputRef}
+                type="search"
+                value={chatSearchQuery}
+                onChange={(e) => setChatSearchQuery(e.target.value)}
+                placeholder="Search or start new chat..."
+                className="w-full pl-10 pr-4 py-2.5 rounded-[20px] bg-white/58 dark:bg-white/[0.05] backdrop-blur-[14px] border border-white/85 dark:border-[#00c6ff]/30 text-[14px] text-[#0f172a] dark:text-white placeholder:text-[#475569] dark:placeholder:text-slate-400 shadow-xs focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+              />
             </div>
-            <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate max-w-[60px] leading-tight">
-              My status
-            </span>
-          </button>
-
-          {[...statusGroups.recentGroups, ...statusGroups.viewedGroups].map((grp) => (
-            <button
-              key={grp.userId}
-              type="button"
-              onClick={() => openAuthorStatusViewer(grp.userId, 'chat_list')}
-              className="flex flex-col items-center gap-1 min-w-[60px] shrink-0 group text-center"
-            >
-              <div
-                className={`p-[2px] rounded-full transition-transform group-hover:scale-105 ${
-                  grp.hasUnseen
-                    ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
-                    : 'bg-[#7DD3FC]/80 dark:bg-sky-800/70'
-                }`}
+            <div className="hidden sm:flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!userProfile) return;
+                  setChatActionError(null);
+                  try {
+                    await startDirectChat(userProfile);
+                  } catch (err) {
+                    setChatActionError(
+                      err instanceof Error ? err.message : 'Unable to start 1-to-1 chat.'
+                    );
+                  }
+                }}
+                className="min-h-[40px] px-3.5 py-2 rounded-2xl pk-sky-glass-btn text-[13px] font-semibold whitespace-nowrap"
               >
-                <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
-                  <UserAvatar src={grp.authorAvatar} name={grp.authorName} size="sm" />
-                </div>
-              </div>
-              <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[60px] leading-tight">
-                {grp.authorName.split(' ')[0]}
-              </span>
-            </button>
-          ))}
-
-          <button
-            type="button"
-            onClick={() => setActiveScreen('status_updates')}
-            className="ml-auto px-3 py-1.5 rounded-full bg-sky-50 dark:bg-[#00c6ff]/15 border border-[#bae6fd] dark:border-[#00c6ff]/35 text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-semibold whitespace-nowrap shrink-0 hover:brightness-110"
-          >
-            Open Updates ({statuses.length}) →
-          </button>
-        </section>
-
-        {/* Compact Frosted Quick-Action Bar (Official Inbox, Personal SOS Contacts, Live Class Swipe Hint, Celebrations) */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            onClick={openOfficialInboxAndMarkRead}
-            className="min-h-[40px] px-3.5 py-2 rounded-2xl pk-glass text-[12px] font-semibold text-[#0369a1] dark:text-[#38bdf8] whitespace-nowrap inline-flex items-center gap-1.5 shrink-0"
-          >
-            <span>🛡️</span>
-            <span>PK Chat Official Broadcast · <span translate="no">Prashanth Keransiya</span></span>
-            {unreadOfficialCount > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold">
-                {unreadOfficialCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveScreen('sos_emergency')}
-            className="min-h-[40px] px-3.5 py-2 rounded-2xl bg-rose-50/85 dark:bg-rose-950/50 backdrop-blur-xl border border-rose-200/80 dark:border-rose-700/50 text-rose-700 dark:text-rose-200 text-[12px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Shield className="w-3.5 h-3.5" />
-            <span>SOS Contacts ({emergencyContacts.length}/3)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowQuickCelebrations((v) => !v)}
-            className="min-h-[40px] px-3.5 py-2 rounded-2xl pk-glass text-[12px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap inline-flex items-center gap-1.5 shrink-0"
-          >
-            <Smile className="w-3.5 h-3.5 text-[#0284c7]" />
-            <span>{showQuickCelebrations ? 'Hide Greetings' : 'Celebrations & Emojis'}</span>
-          </button>
-        </div>
-
-        {/* Floating Viber Emoji Overlay Layer */}
-        {floatingEmojis.length > 0 && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-x-0 bottom-20 h-64 z-[65] overflow-hidden"
-          >
-            {floatingEmojis.map((fe) => (
-              <span
-                key={fe.id}
-                className="animate-pk-viber-float absolute bottom-2 text-3xl select-none"
-                style={{ left: `${fe.leftPct}%` }}
+                + New Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewGroup(true)}
+                className="min-h-[40px] px-3.5 py-2 rounded-2xl bg-white/58 dark:bg-slate-800/80 backdrop-blur-[14px] border border-white/85 dark:border-slate-700 text-[#0f172a] dark:text-white text-[13px] font-semibold whitespace-nowrap hover:border-[#0284c7] transition-colors"
               >
-                {fe.emoji}
-              </span>
-            ))}
-          </div>
-        )}
-
-        {/* Collapsible 3D Greeting Cards & Animated Emojis Drawer */}
-        {showQuickCelebrations && (
-          <div className="rounded-2xl pk-glass p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-bold text-[#0284c7] dark:text-[#38bdf8] flex items-center gap-1.5">
-                <Smile className="w-4 h-4" />
-                <span>Celebrations &amp; Special Days ({quickSendFestivalCards.length})</span>
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowTajTributeModal(true)}
-                  className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-neutral-900 via-rose-900 to-[#e50914] border border-amber-400/60 text-amber-300 hover:brightness-110 text-[11px] font-bold inline-flex items-center gap-1"
-                >
-                  <span>🏛️</span>
-                  <span>Taj Mahal Tribute</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveScreen('profile')}
-                  className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-[#bae6fd] text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-semibold"
-                >
-                  {autoReplyEnabled ? 'Auto-Reply: ON' : 'Auto-Reply'}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {(
-                [
-                  { id: 'all', label: `All (${FESTIVAL_3D_CARDS.length})` },
-                  { id: 'family', label: 'Family & Friends' },
-                  { id: 'milestone', label: 'Birthdays & Milestones' },
-                  { id: 'global', label: 'New Year' },
-                  { id: 'special', label: 'Special' },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFestivalQuickFilter(tab.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                    festivalQuickFilter === tab.id
-                      ? 'bg-[#0284c7] text-white dark:bg-[#38bdf8] dark:text-slate-950'
-                      : 'bg-white/75 dark:bg-slate-900 text-[#0369a1] dark:text-slate-300'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2 max-h-56 overflow-y-auto pr-1">
-              {quickSendFestivalCards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={async () => {
-                    const targetChat = directChats[0] || null;
-                    const targetGroup = !targetChat ? groupChats[0] || null : null;
-                    const targetId = targetChat?.chatId || targetGroup?.groupId;
-                    if (!targetId) {
-                      setChatActionError('Create or select a conversation below before sending a card.');
-                      return;
-                    }
-                    setChatActionError(null);
-                    try {
-                      await sendMessage({
-                        chatId: targetId,
-                        chatType: targetGroup ? 'group' : 'direct',
-                        participantIds: targetGroup
-                          ? targetGroup.memberIds
-                          : targetChat?.participantIds || [userProfile?.uid || ''],
-                        text: card.text,
-                        messageType: 'text',
-                        e2eeEnabled: Boolean(targetChat?.e2eeEnabled),
-                      });
-                      setChatSecurityToast(`${card.title} sent securely!`);
-                      setActiveChat(targetId, targetGroup ? 'group' : 'direct');
-                      setActiveScreen(targetGroup ? 'group_chat' : 'individual_chat');
-                    } catch (err) {
-                      setChatActionError(err instanceof Error ? err.message : 'Unable to send card.');
-                    }
-                  }}
-                  className="rounded-xl bg-white/80 dark:bg-slate-900 hover:bg-sky-50 border border-sky-200/80 dark:border-slate-700 py-2 px-1.5 text-center transition-colors flex flex-col items-center gap-0.5"
-                >
-                  <span className="text-lg">{card.emoji}</span>
-                  <span className="text-[10px] font-bold text-[#0369a1] dark:text-sky-300 truncate max-w-full">
-                    {card.shortLabel}
-                  </span>
-                </button>
-              ))}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-200/60 dark:border-slate-800">
-              <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                Floating Emojis:
-              </span>
-              {(['❤️', '😂', '😍', '🎉', '🔥', '👍', '🕊️'] as const).map((em) => (
-                <button
-                  key={em}
-                  type="button"
-                  onClick={() => spawnViberEmoji(em)}
-                  aria-label={`Launch floating ${em} emoji`}
-                  className="w-9 h-9 rounded-full bg-white/80 dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-lg flex items-center justify-center active:scale-95"
-                >
-                  {em}
-                </button>
-              ))}
+                + Group
+              </button>
             </div>
           </div>
-        )}
 
-      {chatSecurityToast && (
-        <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-[#bae6fd] dark:border-sky-800 flex items-center justify-between gap-3 text-xs text-[#0369a1] dark:text-sky-200 font-medium">
-          <span>{chatSecurityToast}</span>
-          <button
-            type="button"
-            onClick={() => setChatSecurityToast(null)}
-            className="font-semibold underline shrink-0"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-        {chatActionError && (
-          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200">
-            <span>{chatActionError}</span>
-            <button
-              type="button"
-              onClick={() => setChatActionError(null)}
-              className="font-semibold underline shrink-0"
-            >
-              Dismiss
-            </button>
-          </div>
-        )}
-
-        {/* Search & Enterprise Filter Tabs (All | Unread | Direct | Groups + Calls | SOS Chain) */}
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={chatSearchInputRef}
-              type="search"
-              value={chatSearchQuery}
-              onChange={(e) => setChatSearchQuery(e.target.value)}
-              placeholder="Search chats, contacts, or groups..."
-              className="w-full pl-9 pr-3.5 py-2.5 rounded-2xl bg-[#e3f3ff]/82 dark:bg-white/[0.04] backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-[#00c6ff]/30 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#00c6ff]"
-            />
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {(['all', 'unread', 'direct', 'groups'] as const).map((tab) => (
+          {/* Clean Single-Row Glass Filter Chips (All | Unread | Groups | Direct) */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {(['all', 'unread', 'groups', 'direct'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
                 onClick={() => setChatFilter(tab)}
-                className={`px-4 py-1.5 rounded-full text-xs font-semibold capitalize transition-all ${
+                className={`px-4 py-1.5 rounded-full text-xs font-semibold capitalize whitespace-nowrap shrink-0 border transition-all ${
                   chatFilter === tab
-                    ? 'bg-gradient-to-r from-[#0284c7] to-[#0072ff] dark:from-[#00c6ff] dark:to-[#0072ff] text-white shadow-[0_0_12px_rgba(0,198,255,0.4)]'
-                    : 'bg-[#e3f3ff]/78 dark:bg-white/[0.04] backdrop-blur-lg border border-[#7dd3fc]/75 dark:border-[#00c6ff]/30 text-slate-700 dark:text-white hover:border-[#00c6ff]'
+                    ? 'bg-[#0284c7] text-white border-[#0284c7] shadow-[0_2px_10px_rgba(2,132,199,0.28)]'
+                    : 'bg-white/50 dark:bg-white/[0.05] backdrop-blur-md border-[#0284c7]/25 dark:border-[#00c6ff]/30 text-[#475569] dark:text-white hover:border-[#0284c7]'
                 }`}
               >
                 {tab}
@@ -4187,20 +3920,278 @@ export function ChatWorkspace() {
             ))}
             <button
               type="button"
-              onClick={() => setActiveScreen('audio_call')}
-              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-[#e3f3ff]/78 dark:bg-white/[0.04] backdrop-blur-lg border border-[#7dd3fc]/75 dark:border-[#00c6ff]/30 text-[#0284c7] dark:text-[#38bdf8] hover:border-[#00c6ff] transition-colors"
+              onClick={() => setShowNewGroup(true)}
+              className="sm:hidden px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 bg-white/50 dark:bg-white/[0.05] backdrop-blur-md border border-[#0284c7]/25 dark:border-[#00c6ff]/30 text-[#0369a1] dark:text-[#38bdf8]"
             >
-              📞 Calls
+              + Group
             </button>
             <button
               type="button"
-              onClick={() => setActiveScreen('sos_emergency')}
-              className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-500/40 text-rose-600 dark:text-rose-300 hover:brightness-110 transition-colors"
+              onClick={() => setShowQuickCelebrations((v) => !v)}
+              className={`ml-auto px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 border transition-colors ${
+                showQuickCelebrations
+                  ? 'bg-[#0284c7]/14 dark:bg-sky-900/50 border-[#0284c7]/35 text-[#0369a1] dark:text-[#38bdf8]'
+                  : 'bg-white/50 dark:bg-white/[0.05] backdrop-blur-md border-[#0284c7]/25 dark:border-[#00c6ff]/30 text-[#475569] dark:text-slate-300'
+              }`}
+              title="Greetings, Status Shortcuts & Official Broadcast"
             >
-              🚨 SOS Chain
+              <Smile className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8]" />
+              <span>{showQuickCelebrations ? 'Hide Tools' : 'Tools'}</span>
             </button>
           </div>
-        </div>
+
+          {/* Floating Viber Emoji Overlay Layer */}
+          {floatingEmojis.length > 0 && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed inset-x-0 bottom-20 h-64 z-[65] overflow-hidden"
+            >
+              {floatingEmojis.map((fe) => (
+                <span
+                  key={fe.id}
+                  className="animate-pk-viber-float absolute bottom-2 text-3xl select-none"
+                  style={{ left: `${fe.leftPct}%` }}
+                >
+                  {fe.emoji}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* Collapsible Tools Drawer (Status Stories Strip, Official Broadcast, SOS Contacts & 3D Greetings) */}
+          {showQuickCelebrations && (
+            <div className="rounded-2xl pk-glass p-3.5 space-y-3">
+              {/* Quick Status Stories Strip */}
+              <section
+                aria-label="Status Stories"
+                className="stories-container rounded-xl bg-white/65 dark:bg-white/[0.04] border border-sky-200/70 dark:border-[#00c6ff]/20 px-2.5 py-2 flex items-center gap-3 overflow-x-auto"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (userProfile?.uid && statusGroups.myStatuses.length > 0) {
+                      openAuthorStatusViewer(userProfile.uid, 'chat_list');
+                    } else {
+                      setActiveScreen('status_updates');
+                    }
+                  }}
+                  className="flex flex-col items-center gap-1 min-w-[56px] shrink-0 group text-center"
+                >
+                  <div
+                    className={`relative p-[2px] rounded-full group-hover:scale-105 transition-transform ${
+                      statusGroups.myStatuses.length > 0
+                        ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
+                        : 'bg-sky-200/70 dark:bg-slate-700'
+                    }`}
+                  >
+                    <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
+                      <UserAvatar
+                        src={profileMedia?.avatarDataUrl || userProfile?.avatarUrl}
+                        name={userProfile?.fullName}
+                        size="sm"
+                      />
+                    </div>
+                    <span className="absolute -bottom-0.5 -right-0.5 px-1 py-0.5 rounded-full bg-[#0284c7] text-white border border-white dark:border-slate-900 text-[8px] font-bold leading-none">
+                      {statusGroups.myStatuses.length > 0 ? `${totalMyStatusViews}` : '+'}
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate max-w-[56px] leading-tight">
+                    My status
+                  </span>
+                </button>
+
+                {[...statusGroups.recentGroups, ...statusGroups.viewedGroups].map((grp) => (
+                  <button
+                    key={grp.userId}
+                    type="button"
+                    onClick={() => openAuthorStatusViewer(grp.userId, 'chat_list')}
+                    className="flex flex-col items-center gap-1 min-w-[56px] shrink-0 group text-center"
+                  >
+                    <div
+                      className={`p-[2px] rounded-full transition-transform group-hover:scale-105 ${
+                        grp.hasUnseen
+                          ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
+                          : 'bg-[#7DD3FC]/80 dark:bg-sky-800/70'
+                      }`}
+                    >
+                      <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
+                        <UserAvatar src={grp.authorAvatar} name={grp.authorName} size="sm" />
+                      </div>
+                    </div>
+                    <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[56px] leading-tight">
+                      {grp.authorName.split(' ')[0]}
+                    </span>
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('status_updates')}
+                  className="ml-auto px-3 py-1.5 rounded-full bg-sky-50 dark:bg-[#00c6ff]/15 border border-[#bae6fd] dark:border-[#00c6ff]/35 text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-semibold whitespace-nowrap shrink-0 hover:brightness-110"
+                >
+                  Open Updates ({statuses.length}) →
+                </button>
+              </section>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={openOfficialInboxAndMarkRead}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900 border border-sky-200/80 dark:border-slate-700 text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8] whitespace-nowrap inline-flex items-center gap-1.5"
+                >
+                  <span>🛡️</span>
+                  <span>PK Chat Official Broadcast · <span translate="no">Prashanth Keransiya</span></span>
+                  {unreadOfficialCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold">
+                      {unreadOfficialCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('sos_emergency')}
+                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50/90 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-700/50 text-rose-700 dark:text-rose-200 text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>SOS Contacts ({emergencyContacts.length}/3)</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-[#0284c7] dark:text-[#38bdf8] flex items-center gap-1.5">
+                  <Smile className="w-4 h-4" />
+                  <span>Celebrations &amp; Special Days ({quickSendFestivalCards.length})</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowTajTributeModal(true)}
+                    className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-neutral-900 via-rose-900 to-[#e50914] border border-amber-400/60 text-amber-300 hover:brightness-110 text-[11px] font-bold inline-flex items-center gap-1"
+                  >
+                    <span>🏛️</span>
+                    <span>Taj Mahal Tribute</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveScreen('profile')}
+                    className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-[#bae6fd] text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-semibold"
+                  >
+                    {autoReplyEnabled ? 'Auto-Reply: ON' : 'Auto-Reply'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    { id: 'all', label: `All (${FESTIVAL_3D_CARDS.length})` },
+                    { id: 'family', label: 'Family & Friends' },
+                    { id: 'milestone', label: 'Birthdays & Milestones' },
+                    { id: 'global', label: 'New Year' },
+                    { id: 'special', label: 'Special' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setFestivalQuickFilter(tab.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
+                      festivalQuickFilter === tab.id
+                        ? 'bg-[#0284c7] text-white dark:bg-[#38bdf8] dark:text-slate-950'
+                        : 'bg-white/75 dark:bg-slate-900 text-[#0369a1] dark:text-slate-300'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2 max-h-56 overflow-y-auto pr-1">
+                {quickSendFestivalCards.map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={async () => {
+                      const targetChat = directChats[0] || null;
+                      const targetGroup = !targetChat ? groupChats[0] || null : null;
+                      const targetId = targetChat?.chatId || targetGroup?.groupId;
+                      if (!targetId) {
+                        setChatActionError('Create or select a conversation below before sending a card.');
+                        return;
+                      }
+                      setChatActionError(null);
+                      try {
+                        await sendMessage({
+                          chatId: targetId,
+                          chatType: targetGroup ? 'group' : 'direct',
+                          participantIds: targetGroup
+                            ? targetGroup.memberIds
+                            : targetChat?.participantIds || [userProfile?.uid || ''],
+                          text: card.text,
+                          messageType: 'text',
+                          e2eeEnabled: Boolean(targetChat?.e2eeEnabled),
+                        });
+                        setChatSecurityToast(`${card.title} sent securely!`);
+                        setActiveChat(targetId, targetGroup ? 'group' : 'direct');
+                        setActiveScreen(targetGroup ? 'group_chat' : 'individual_chat');
+                      } catch (err) {
+                        setChatActionError(err instanceof Error ? err.message : 'Unable to send card.');
+                      }
+                    }}
+                    className="rounded-xl bg-white/80 dark:bg-slate-900 hover:bg-sky-50 border border-sky-200/80 dark:border-slate-700 py-2 px-1.5 text-center transition-colors flex flex-col items-center gap-0.5"
+                  >
+                    <span className="text-lg">{card.emoji}</span>
+                    <span className="text-[10px] font-bold text-[#0369a1] dark:text-sky-300 truncate max-w-full">
+                      {card.shortLabel}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-200/60 dark:border-slate-800">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Floating Emojis:
+                </span>
+                {(['❤️', '😂', '😍', '🎉', '🔥', '👍', '🕊️'] as const).map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => spawnViberEmoji(em)}
+                    aria-label={`Launch floating ${em} emoji`}
+                    className="w-9 h-9 rounded-full bg-white/80 dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-lg flex items-center justify-center active:scale-95"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {chatSecurityToast && (
+            <div className="p-3 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-[#bae6fd] dark:border-sky-800 flex items-center justify-between gap-3 text-xs text-[#0369a1] dark:text-sky-200 font-medium">
+              <span>{chatSecurityToast}</span>
+              <button
+                type="button"
+                onClick={() => setChatSecurityToast(null)}
+                className="font-semibold underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {chatActionError && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 flex items-center justify-between gap-3 text-xs text-rose-800 dark:text-rose-200">
+              <span>{chatActionError}</span>
+              <button
+                type="button"
+                onClick={() => setChatActionError(null)}
+                className="font-semibold underline shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
 
         <div className="space-y-3">
           {/* Locked Chats Folder at Top of Chats Tab */}
@@ -4239,7 +4230,7 @@ export function ChatWorkspace() {
             <button
               type="button"
               onClick={openOfficialInboxAndMarkRead}
-              className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
+              className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
             >
               <div className="flex items-center gap-3.5 min-w-0 flex-1">
                 <div className="relative shrink-0">
@@ -4349,7 +4340,7 @@ export function ChatWorkspace() {
                       openChatRow();
                     }
                   }}
-                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                 >
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     <ChatListAvatarWithStatusRing
@@ -4447,7 +4438,7 @@ export function ChatWorkspace() {
                   setActiveChat(grp.groupId, 'group');
                   setActiveScreen('group_chat');
                 }}
-                className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] hover:bg-sky-50/60 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
+                className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
               >
                 <div className="flex items-center gap-3.5 min-w-0 flex-1">
                   <UserAvatar isGroup name={grp.name} size="md" className="!w-[48px] !h-[48px]" />
@@ -4485,7 +4476,7 @@ export function ChatWorkspace() {
               ))}
 
           {directChats.length === 0 && groupChats.length === 0 && (
-            <div className="p-8 rounded-2xl bg-white dark:bg-[#111B21] border border-slate-200/80 dark:border-[#222E35] text-center text-sm text-[#667781] dark:text-[#8696A0]">
+            <div className="p-8 rounded-[14px] pk-glass-row text-center text-sm text-[#475569] dark:text-[#8696A0]">
               No chats found. Tap the sky-blue New Chat button below to start messaging.
             </div>
           )}
