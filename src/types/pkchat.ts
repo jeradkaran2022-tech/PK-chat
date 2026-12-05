@@ -214,7 +214,7 @@ export interface CallRecord {
   targetPhone?: string;
   participantIds: string[];
   callType: 'audio' | 'video';
-  status: 'ringing' | 'active' | 'ended' | 'missed';
+  status: 'ringing' | 'active' | 'declined' | 'ended' | 'missed';
   sourceLanguage: string;
   targetLanguage: string;
   durationSeconds: number;

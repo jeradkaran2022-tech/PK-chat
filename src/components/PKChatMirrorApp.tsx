@@ -8,6 +8,7 @@ import {
   resolveFestivalGreetings,
 } from '../lib/pkMirrorEngine';
 import { usePkChat } from '../context/PkChatContext';
+import { renderMonogramAvatarDataUrl } from '../lib/chatMediaUtils';
 
 export {
   PKChatSoundEngine,
@@ -64,89 +65,98 @@ export const PKChatMirrorApp: React.FC = () => {
     villageOrArea: pkCtx.consentedLocation?.city || 'Colombo Central',
   }));
 
-  const statuses = [
-    { name: 'Your Status', avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=YourStatus', ring: true },
-    { name: 'Anish', avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Anish', ring: true },
-    { name: 'Kavi', avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Kavi', ring: true },
-    { name: 'App Updates', avatar: 'https://api.dicebear.com/9.x/shapes/svg?seed=PKUpdates', ring: true },
-    { name: 'Community', avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Community', ring: true },
-  ];
+  const makeLocalAvatar = (label: string, bgStart: string, bgEnd: string) =>
+    renderMonogramAvatarDataUrl(label, { bgStart, bgEnd, accent: '#38BDF8' });
 
-  const chats: ChatItem[] = [
-    {
-      id: '1',
-      name: 'Jerad prasanth',
-      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Jerad',
-      lastMessage: "We're checking how your message delivery is running.",
-      time: '10:08 AM',
-      badgeText: '1-3',
-      category: 'All',
-      online: true,
-    },
-    {
-      id: '2',
-      name: 'PK Support',
-      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=PKSupport',
-      lastMessage: 'We can receive messaging and live conversation.',
-      time: '10:08 AM',
-      badgeText: '1-3',
-      category: 'All',
-      online: true,
-      verified: true,
-    },
-    {
-      id: '3',
-      name: 'Aadhil',
-      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Aadhil',
-      lastMessage: 'You are now connected in PK Chat.',
-      time: '10:08 AM',
-      badgeText: '1-3',
-      category: 'All',
-      online: true,
-    },
-    {
-      id: '4',
-      name: 'Devinrannil',
-      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Devin',
-      lastMessage: 'Heyo minna 😊 Thanks for sending that update.',
-      time: '11:09 AM',
-      badgeText: '1-3',
-      category: 'All',
-      online: true,
-    },
-    {
-      id: '5',
-      name: 'PK Live Class Study Group',
-      avatar: 'https://api.dicebear.com/9.x/shapes/svg?seed=PKClass',
-      lastMessage: 'Today 7:00 PM Live Session · Multi-Language Notes Ready',
-      time: '11:15 AM',
-      badgeText: 'Group',
-      category: 'Groups',
-      online: true,
-      verified: true,
-    },
-    {
-      id: '6',
-      name: 'PK Voice & Video Desk',
-      avatar: 'https://api.dicebear.com/9.x/avataaars/svg?seed=Calls',
-      lastMessage: 'HD Audio & Video translation enabled · Tap ringtone test',
-      time: '11:20 AM',
-      badgeText: 'HD',
-      category: 'Calls',
-      online: true,
-    },
-    {
-      id: '7',
-      name: 'Trusted Family SOS Circle',
-      avatar: 'https://api.dicebear.com/9.x/shapes/svg?seed=SOSCircle',
-      lastMessage: 'Verified local government safety & GPS emergency relay ready.',
-      time: 'Active',
-      badgeText: 'SOS',
-      category: 'SOS',
-      online: true,
-      verified: true,
-    },
-  ];
+  const statuses = useMemo(
+    () => [
+      { name: 'Your Status', avatar: makeLocalAvatar('Your Status', '#0284C7', '#0369A1'), ring: true },
+      { name: 'Anish', avatar: makeLocalAvatar('Anish', '#0369A1', '#0C4A6E'), ring: true },
+      { name: 'Kavi', avatar: makeLocalAvatar('Kavi', '#0EA5E9', '#0284C7'), ring: true },
+      { name: 'App Updates', avatar: makeLocalAvatar('PK Updates', '#01123A', '#0284C7'), ring: true },
+      { name: 'Community', avatar: makeLocalAvatar('Community', '#0284C7', '#1D4ED8'), ring: true },
+    ],
+    []
+  );
+
+  const chats: ChatItem[] = useMemo(
+    () => [
+      {
+        id: '1',
+        name: 'Jerad prasanth',
+        avatar: makeLocalAvatar('Jerad prasanth', '#0284C7', '#0369A1'),
+        lastMessage: "We're checking how your message delivery is running.",
+        time: '10:08 AM',
+        badgeText: '1-3',
+        category: 'All',
+        online: true,
+      },
+      {
+        id: '2',
+        name: 'PK Support',
+        avatar: makeLocalAvatar('PK Support', '#01123A', '#0284C7'),
+        lastMessage: 'We can receive messaging and live conversation.',
+        time: '10:08 AM',
+        badgeText: '1-3',
+        category: 'All',
+        online: true,
+        verified: true,
+      },
+      {
+        id: '3',
+        name: 'Aadhil',
+        avatar: makeLocalAvatar('Aadhil', '#0369A1', '#075985'),
+        lastMessage: 'You are now connected in PK Chat.',
+        time: '10:08 AM',
+        badgeText: '1-3',
+        category: 'All',
+        online: true,
+      },
+      {
+        id: '4',
+        name: 'Devinrannil',
+        avatar: makeLocalAvatar('Devinrannil', '#0EA5E9', '#0369A1'),
+        lastMessage: 'Heyo minna 😊 Thanks for sending that update.',
+        time: '11:09 AM',
+        badgeText: '1-3',
+        category: 'All',
+        online: true,
+      },
+      {
+        id: '5',
+        name: 'PK Live Class Study Group',
+        avatar: makeLocalAvatar('PK Live', '#0284C7', '#1E3A8A'),
+        lastMessage: 'Today 7:00 PM Live Session · Multi-Language Notes Ready',
+        time: '11:15 AM',
+        badgeText: 'Group',
+        category: 'Groups',
+        online: true,
+        verified: true,
+      },
+      {
+        id: '6',
+        name: 'PK Voice & Video Desk',
+        avatar: makeLocalAvatar('PK Calls', '#0369A1', '#0284C7'),
+        lastMessage: 'HD Audio & Video translation enabled · Tap ringtone test',
+        time: '11:20 AM',
+        badgeText: 'HD',
+        category: 'Calls',
+        online: true,
+      },
+      {
+        id: '7',
+        name: 'Trusted Family SOS Circle',
+        avatar: makeLocalAvatar('SOS Circle', '#0F172A', '#0284C7'),
+        lastMessage: 'Verified local government safety & GPS emergency relay ready.',
+        time: 'Active',
+        badgeText: 'SOS',
+        category: 'SOS',
+        online: true,
+        verified: true,
+      },
+    ],
+    []
+  );
 
   // Combine verified live disaster alerts (when country matches) + hierarchical sample bulletins
   const allAlerts = useMemo<VerifiedDisasterAlert[]>(() => {

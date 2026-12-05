@@ -23,6 +23,7 @@ import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { AppI18nProvider } from './lib/i18n';
 import { BRAND_LOGO_URL, PK_WORLD_PEACE_WALLPAPER_URL } from './data/constants';
 import { initRemoteAppConfigSync } from './lib/remoteAppConfig';
+import { initRuntimeSelfHealShield } from './lib/runtimeSelfHealShield';
 
 const ONBOARDING_SCREENS = new Set([
   'splash',
@@ -183,12 +184,14 @@ function PkChatRouter() {
 
 export default function App() {
   useEffect(() => {
+    const stopSelfHeal = initRuntimeSelfHealShield();
     const stopRemoteConfig = initRemoteAppConfigSync();
     if (typeof window !== 'undefined' && PK_WORLD_PEACE_WALLPAPER_URL) {
       const img = new window.Image();
       img.src = PK_WORLD_PEACE_WALLPAPER_URL;
     }
     return () => {
+      stopSelfHeal();
       stopRemoteConfig();
     };
   }, []);

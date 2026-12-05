@@ -1,6 +1,13 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { CallRecord, ChatMessage, PhoneDirectoryEntry } from '../types/pkchat';
-import { getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
+import type {
+  CallRecord,
+  ChatMessage,
+  PhoneDirectoryEntry,
+  StatusReactionRecord,
+  StatusUpdate,
+  StatusViewerRecord,
+} from '../types/pkchat';
+import { CHAT_MEDIA_BUCKET, getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
 import { sanitizeLocalPhoneNumber } from './pkLocalProfile';
 
 export type SupabaseCallSignalEvent =
@@ -10,7 +17,27 @@ export type SupabaseCallSignalEvent =
   | 'call-ended'
   | 'webrtc-offer'
   | 'webrtc-answer'
-  | 'ice-candidate';
+  | 'ice-candidate'
+  | 'call-language-sync'
+  | 'call-speech-turn';
+
+export interface SupabaseCallSpeechTurnPayload {
+  turnId: string;
+  sequenceId: number;
+  senderId: string;
+  speakerName: string;
+  originalText: string;
+  speakerLanguageCode?: string;
+  sentAtIso?: string;
+}
+
+export interface SupabaseCallLanguageSyncPayload {
+  senderId: string;
+  languageCode: string;
+  languageName?: string;
+  country?: string;
+  sentAtIso?: string;
+}
 
 export interface SupabaseCallSignalPayload {
   callId: string;
@@ -28,6 +55,14 @@ export interface SupabaseCallSignalPayload {
   offerSdp?: string;
   answerSdp?: string;
   candidate?: string;
+  languageCode?: string;
+  languageName?: string;
+  country?: string;
+  turnId?: string;
+  sequenceId?: number;
+  originalText?: string;
+  speakerName?: string;
+  speakerLanguageCode?: string;
   sentAtIso?: string;
 }
 
@@ -135,14 +170,30 @@ export async function savePhoneProfileToSupabase(
     const { error } = await client
       .from('user_profiles')
       .upsert(row, { onConflict: 'uid' });
-    return { synced: !error };
+    // Also mirror phone & discoverable fields cleanly into unified `public.profiles`
+    const { error: profErr } = await client.from('profiles').upsert(
+      {
+        id: safeUid,
+        display_name: row.full_name,
+        full_name: row.full_name,
+        phone_number: cleanPhone,
+        country: row.country,
+        dial_code: row.dial_code,
+        preferred_language: row.preferred_language,
+        preferred_language_name: row.preferred_language_name,
+        discoverable: row.discoverable,
+        updated_at: row.updated_at,
+      },
+      { onConflict: 'id' }
+    );
+    return { synced: !error || !profErr };
   } catch {
     return { synced: false };
   }
 }
 
 /**
- * Fetches a previously saved phone profile from Supabase `user_profiles` if present.
+ * Fetches a previously saved phone profile from Supabase `user_profiles` (falling back cleanly to `profiles`).
  */
 export async function fetchPhoneProfileFromSupabase(
   uid: string
@@ -156,19 +207,41 @@ export async function fetchPhoneProfileFromSupabase(
       .select('uid,phone_number,full_name,country,dial_code,preferred_language,preferred_language_name,discoverable,updated_at')
       .eq('uid', safeUid)
       .maybeSingle();
-    if (error || !data || typeof data.phone_number !== 'string') return null;
-    const cleanPhone = sanitizeLocalPhoneNumber(data.phone_number);
+    if (!error && data && typeof data.phone_number === 'string') {
+      const cleanPhone = sanitizeLocalPhoneNumber(data.phone_number);
+      if (cleanPhone) {
+        return {
+          uid: safeUid,
+          phoneNumber: cleanPhone,
+          fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
+          country: String(data.country || 'Sri Lanka').slice(0, 80),
+          dialCode: String(data.dial_code || '+94').slice(0, 12),
+          preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
+          preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
+          discoverable: data.discoverable !== false,
+          updatedAtIso: String(data.updated_at || new Date().toISOString()),
+        };
+      }
+    }
+
+    const { data: pData, error: pErr } = await client
+      .from('profiles')
+      .select('id,phone_number,display_name,full_name,country,dial_code,preferred_language,preferred_language_name,discoverable,updated_at')
+      .eq('id', safeUid)
+      .maybeSingle();
+    if (pErr || !pData || typeof pData.phone_number !== 'string') return null;
+    const cleanPhone = sanitizeLocalPhoneNumber(pData.phone_number);
     if (!cleanPhone) return null;
     return {
       uid: safeUid,
       phoneNumber: cleanPhone,
-      fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
-      country: String(data.country || 'Sri Lanka').slice(0, 80),
-      dialCode: String(data.dial_code || '+94').slice(0, 12),
-      preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
-      preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
-      discoverable: data.discoverable !== false,
-      updatedAtIso: String(data.updated_at || new Date().toISOString()),
+      fullName: String(pData.display_name || pData.full_name || 'PK Chat User').slice(0, 100),
+      country: String(pData.country || 'Sri Lanka').slice(0, 80),
+      dialCode: String(pData.dial_code || '+94').slice(0, 12),
+      preferredLanguage: String(pData.preferred_language || 'en').slice(0, 16),
+      preferredLanguageName: String(pData.preferred_language_name || 'English').slice(0, 64),
+      discoverable: pData.discoverable !== false,
+      updatedAtIso: String(pData.updated_at || new Date().toISOString()),
     };
   } catch {
     return null;
@@ -188,19 +261,635 @@ export async function lookupPhoneProfileInSupabase(
       .eq('phone_number', cleanPhone)
       .eq('discoverable', true)
       .maybeSingle();
-    if (error || !data || !data.uid) return null;
+    if (!error && data && data.uid) {
+      return {
+        phoneHash: sanitizeSupabaseChannelKey(cleanPhone),
+        userId: String(data.uid),
+        fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
+        country: String(data.country || 'Sri Lanka').slice(0, 80),
+        preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
+        preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
+        discoverable: true,
+      };
+    }
+
+    const { data: pData, error: pErr } = await client
+      .from('profiles')
+      .select('id,phone_number,display_name,full_name,country,preferred_language,preferred_language_name,discoverable')
+      .eq('phone_number', cleanPhone)
+      .maybeSingle();
+    if (pErr || !pData || !pData.id || pData.discoverable === false) return null;
     return {
       phoneHash: sanitizeSupabaseChannelKey(cleanPhone),
-      userId: String(data.uid),
-      fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
-      country: String(data.country || 'Sri Lanka').slice(0, 80),
-      preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
-      preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
+      userId: String(pData.id),
+      fullName: String(pData.display_name || pData.full_name || 'PK Chat User').slice(0, 100),
+      country: String(pData.country || 'Sri Lanka').slice(0, 80),
+      preferredLanguage: String(pData.preferred_language || 'en').slice(0, 16),
+      preferredLanguageName: String(pData.preferred_language_name || 'English').slice(0, 64),
       discoverable: true,
     };
   } catch {
     return null;
   }
+}
+
+export interface SupabaseProfileRecord {
+  uid: string;
+  displayName: string;
+  phoneNumber?: string;
+  avatarUrl?: string;
+  about?: string;
+  bio?: string;
+  statusMessage?: string;
+  country?: string;
+  dialCode?: string;
+  preferredLanguage?: string;
+  preferredLanguageName?: string;
+  updatedAtIso?: string;
+}
+
+function sanitizeSafeAvatarForDb(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (isValidHttpsMediaUrl(trimmed)) return trimmed;
+  if (trimmed.startsWith('data:image/') && trimmed.length <= 280000) return trimmed;
+  return undefined;
+}
+
+/**
+ * Saves or updates a user's editable profile (Display Name, Phone Number, About, Photo)
+ * to Supabase `profiles` table (plus `user_profiles` fallback when a phone number is present).
+ */
+export async function saveProfileToSupabase(
+  profile: SupabaseProfileRecord
+): Promise<{ synced: boolean }> {
+  const safeUid = sanitizeSupabaseChannelKey(profile.uid);
+  if (!safeUid) return { synced: false };
+
+  const cleanName = String(profile.displayName || 'PK Chat User').trim().slice(0, 100);
+  const cleanPhone = profile.phoneNumber ? sanitizeLocalPhoneNumber(profile.phoneNumber) : '';
+  const safeAvatar = sanitizeSafeAvatarForDb(profile.avatarUrl);
+  const nowIso = profile.updatedAtIso || new Date().toISOString();
+
+  let synced = false;
+  try {
+    const client = getSupabaseClient();
+    const row: Record<string, unknown> = {
+      id: safeUid,
+      display_name: cleanName,
+      full_name: cleanName,
+      ...(cleanPhone ? { phone_number: cleanPhone } : {}),
+      ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
+      ...(profile.about !== undefined ? { about: String(profile.about).slice(0, 140) } : {}),
+      ...(profile.bio !== undefined ? { bio: String(profile.bio).slice(0, 300) } : {}),
+      ...(profile.statusMessage !== undefined
+        ? { status_message: String(profile.statusMessage).slice(0, 100) }
+        : {}),
+      ...(profile.country ? { country: String(profile.country).slice(0, 80) } : {}),
+      ...(profile.dialCode ? { dial_code: String(profile.dialCode).slice(0, 12) } : {}),
+      ...(profile.preferredLanguage
+        ? { preferred_language: String(profile.preferredLanguage).slice(0, 16) }
+        : {}),
+      ...(profile.preferredLanguageName
+        ? { preferred_language_name: String(profile.preferredLanguageName).slice(0, 64) }
+        : {}),
+      updated_at: nowIso,
+    };
+    const { error } = await client.from('profiles').upsert(row, { onConflict: 'id' });
+    if (!error) {
+      synced = true;
+    } else {
+      // Fallback for profiles schemas without preferred_language columns yet
+      const fallbackRow: Record<string, unknown> = {
+        id: safeUid,
+        display_name: cleanName,
+        ...(cleanPhone ? { phone_number: cleanPhone } : {}),
+        ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
+        ...(profile.country ? { country: String(profile.country).slice(0, 80) } : {}),
+        ...(profile.dialCode ? { dial_code: String(profile.dialCode).slice(0, 12) } : {}),
+        updated_at: nowIso,
+      };
+      const { error: fbErr } = await client
+        .from('profiles')
+        .upsert(fallbackRow, { onConflict: 'id' });
+      if (!fbErr) {
+        synced = true;
+      } else {
+        const minimalRow: Record<string, unknown> = {
+          id: safeUid,
+          display_name: cleanName,
+          ...(cleanPhone ? { phone_number: cleanPhone } : {}),
+          ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
+          updated_at: nowIso,
+        };
+        const { error: minErr } = await client
+          .from('profiles')
+          .upsert(minimalRow, { onConflict: 'id' });
+        if (!minErr) synced = true;
+      }
+    }
+  } catch {
+    // Non-fatal fallback below
+  }
+
+  if (cleanPhone) {
+    const phoneSync = await savePhoneProfileToSupabase({
+      uid: safeUid,
+      phoneNumber: cleanPhone,
+      fullName: cleanName,
+      country: profile.country || 'Sri Lanka',
+      dialCode: profile.dialCode || '+94',
+      preferredLanguage: profile.preferredLanguage || 'en',
+      preferredLanguageName: profile.preferredLanguageName || 'English',
+      discoverable: true,
+      updatedAtIso: nowIso,
+    });
+    if (phoneSync.synced) synced = true;
+  }
+
+  return { synced };
+}
+
+/**
+ * Fetches a user's live profile (Display Name, Phone Number, Avatar, About) from Supabase `profiles`,
+ * falling back cleanly to `user_profiles`.
+ */
+export async function fetchProfileFromSupabase(params: {
+  uid?: string;
+  phoneNumber?: string;
+}): Promise<SupabaseProfileRecord | null> {
+  const safeUid = params.uid ? sanitizeSupabaseChannelKey(params.uid) : '';
+  const cleanPhone = params.phoneNumber ? sanitizeLocalPhoneNumber(params.phoneNumber) : '';
+  if (!safeUid && !cleanPhone) return null;
+
+  try {
+    const client = getSupabaseClient();
+    let row: Record<string, unknown> | null = null;
+
+    if (safeUid) {
+      const { data, error } = await client
+        .from('profiles')
+        .select('*')
+        .eq('id', safeUid)
+        .maybeSingle();
+      if (!error && data) {
+        row = data as Record<string, unknown>;
+      }
+    }
+
+    if (!row && cleanPhone) {
+      const { data, error } = await client
+        .from('profiles')
+        .select('*')
+        .eq('phone_number', cleanPhone)
+        .maybeSingle();
+      if (!error && data) {
+        row = data as Record<string, unknown>;
+      }
+    }
+
+    if (row) {
+      const resolvedUid = String(row.id || row.uid || safeUid || '').trim();
+      const resolvedName = String(
+        row.display_name || row.full_name || row.username || 'PK Chat User'
+      )
+        .trim()
+        .slice(0, 100);
+      const resolvedPhone =
+        typeof row.phone_number === 'string' && row.phone_number.trim()
+          ? sanitizeLocalPhoneNumber(row.phone_number)
+          : cleanPhone || undefined;
+      const resolvedAvatar =
+        typeof row.avatar_url === 'string'
+          ? sanitizeSafeAvatarForDb(row.avatar_url)
+          : undefined;
+      return {
+        uid: resolvedUid,
+        displayName: resolvedName || 'PK Chat User',
+        ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
+        ...(resolvedAvatar ? { avatarUrl: resolvedAvatar } : {}),
+        ...(typeof row.about === 'string' ? { about: row.about.slice(0, 140) } : {}),
+        ...(typeof row.bio === 'string' ? { bio: row.bio.slice(0, 300) } : {}),
+        ...(typeof row.status_message === 'string'
+          ? { statusMessage: row.status_message.slice(0, 100) }
+          : {}),
+        ...(typeof row.country === 'string' ? { country: row.country.slice(0, 80) } : {}),
+        ...(typeof row.dial_code === 'string' ? { dialCode: row.dial_code.slice(0, 12) } : {}),
+        ...(typeof row.preferred_language === 'string' && row.preferred_language.trim()
+          ? { preferredLanguage: row.preferred_language.trim().slice(0, 16) }
+          : {}),
+        ...(typeof row.preferred_language_name === 'string' && row.preferred_language_name.trim()
+          ? { preferredLanguageName: row.preferred_language_name.trim().slice(0, 64) }
+          : {}),
+        ...(typeof row.updated_at === 'string' ? { updatedAtIso: row.updated_at } : {}),
+      };
+    }
+
+    // Fallback to user_profiles table
+    if (safeUid) {
+      const legacy = await fetchPhoneProfileFromSupabase(safeUid);
+      if (legacy) {
+        return {
+          uid: legacy.uid,
+          displayName: legacy.fullName,
+          phoneNumber: legacy.phoneNumber,
+          country: legacy.country,
+          dialCode: legacy.dialCode,
+          preferredLanguage: legacy.preferredLanguage,
+          preferredLanguageName: legacy.preferredLanguageName,
+          updatedAtIso: legacy.updatedAtIso,
+        };
+      }
+    }
+    if (cleanPhone) {
+      const byPhone = await lookupPhoneProfileInSupabase(cleanPhone);
+      if (byPhone) {
+        return {
+          uid: byPhone.userId,
+          displayName: byPhone.fullName,
+          phoneNumber: cleanPhone,
+          country: byPhone.country,
+          preferredLanguage: byPhone.preferredLanguage,
+          preferredLanguageName: byPhone.preferredLanguageName,
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+const STATUS_MEDIA_BUCKETS = ['statuses', CHAT_MEDIA_BUCKET, VOICE_MESSAGES_BUCKET] as const;
+const MAX_STATUS_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
+const MAX_STATUS_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024;
+
+export async function uploadStatusMediaToSupabaseStorage(params: {
+  uid: string;
+  blob: Blob;
+  mimeType: string;
+  mediaType: 'image' | 'video';
+}): Promise<{ publicUrl: string; storagePath: string } | null> {
+  const maxBytes =
+    params.mediaType === 'image' ? MAX_STATUS_IMAGE_UPLOAD_BYTES : MAX_STATUS_VIDEO_UPLOAD_BYTES;
+  if (!params.blob || params.blob.size === 0 || params.blob.size > maxBytes) {
+    return null;
+  }
+
+  const safeUid = sanitizeSupabaseChannelKey(params.uid);
+  if (!safeUid) return null;
+
+  const baseMime = String(params.mimeType || params.blob.type || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+  const safeMime =
+    params.mediaType === 'image'
+      ? ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(baseMime)
+        ? baseMime
+        : 'image/jpeg'
+      : ['video/mp4', 'video/webm', 'video/quicktime'].includes(baseMime)
+        ? baseMime
+        : 'video/mp4';
+
+  const ext =
+    safeMime === 'image/png'
+      ? 'png'
+      : safeMime === 'image/webp'
+        ? 'webp'
+        : safeMime === 'image/gif'
+          ? 'gif'
+          : safeMime === 'video/webm'
+            ? 'webm'
+            : safeMime === 'video/quicktime'
+              ? 'mov'
+              : params.mediaType === 'video'
+                ? 'mp4'
+                : 'jpg';
+
+  const objectKey = `status_${safeUid}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const client = getSupabaseClient();
+
+  for (const bucket of STATUS_MEDIA_BUCKETS) {
+    try {
+      const { error } = await client.storage.from(bucket).upload(objectKey, params.blob, {
+        contentType: safeMime,
+        cacheControl: '86400',
+        upsert: false,
+      });
+      if (error) continue;
+      const { data } = client.storage.from(bucket).getPublicUrl(objectKey);
+      if (data?.publicUrl && isValidHttpsMediaUrl(data.publicUrl)) {
+        return {
+          publicUrl: data.publicUrl,
+          storagePath: `${bucket}/${objectKey}`,
+        };
+      }
+    } catch {
+      // Try next bucket
+    }
+  }
+  return null;
+}
+
+interface SupabaseStatusRow {
+  status_id?: string;
+  id?: string;
+  user_id?: string;
+  author_name?: string;
+  author_avatar?: string | null;
+  media_type?: string;
+  text_content?: string | null;
+  background_color?: string | null;
+  font_style?: string | null;
+  media_url?: string | null;
+  media_mime_type?: string | null;
+  storage_path?: string | null;
+  caption?: string | null;
+  privacy_mode?: string | null;
+  authorized_viewer_ids?: string[] | null;
+  excluded_viewer_ids?: string[] | null;
+  allowed_viewer_ids?: string[] | null;
+  viewed_by_uids?: string[] | null;
+  viewers?: StatusViewerRecord[] | null;
+  reactions?: StatusReactionRecord[] | null;
+  created_at?: string;
+  expires_at?: string;
+}
+
+function mapSupabaseRowToStatusUpdate(row: SupabaseStatusRow): StatusUpdate | null {
+  const statusId = String(row.status_id || row.id || '').trim();
+  const userId = String(row.user_id || '').trim();
+  if (!statusId || !userId) return null;
+
+  const rawType = String(row.media_type || 'text');
+  const mediaType: StatusUpdate['mediaType'] =
+    rawType === 'image' || rawType === 'video' ? rawType : 'text';
+  const rawUrl = typeof row.media_url === 'string' ? row.media_url.trim() : '';
+  const safeMediaUrl =
+    isValidHttpsMediaUrl(rawUrl) || (rawUrl.startsWith('data:image/') && rawUrl.length <= 320000)
+      ? rawUrl
+      : undefined;
+
+  const createdAt =
+    typeof row.created_at === 'string' && row.created_at
+      ? row.created_at
+      : new Date().toISOString();
+  const expiresAt =
+    typeof row.expires_at === 'string' && row.expires_at
+      ? row.expires_at
+      : new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+
+  return {
+    statusId,
+    userId,
+    authorName: String(row.author_name || 'PK Chat User').slice(0, 100),
+    authorAvatar: sanitizeSafeAvatarForDb(row.author_avatar || undefined) || '',
+    mediaType,
+    ...(mediaType === 'text'
+      ? {
+          textContent: String(row.text_content || '').slice(0, 700),
+          backgroundColor: String(row.background_color || '#0284c7').slice(0, 32),
+          fontStyle:
+            row.font_style === 'serif' || row.font_style === 'mono' ? row.font_style : 'sans',
+        }
+      : {
+          mediaUrl: safeMediaUrl,
+          mediaMimeType: row.media_mime_type ? String(row.media_mime_type).slice(0, 80) : undefined,
+          storagePath: row.storage_path ? String(row.storage_path).slice(0, 260) : undefined,
+          caption: row.caption ? String(row.caption).slice(0, 500) : undefined,
+        }),
+    privacyMode:
+      row.privacy_mode === 'contacts_except' || row.privacy_mode === 'only_share_with'
+        ? row.privacy_mode
+        : 'contacts',
+    authorizedViewerIds: Array.isArray(row.authorized_viewer_ids)
+      ? row.authorized_viewer_ids.filter((v): v is string => typeof v === 'string').slice(0, 200)
+      : [userId],
+    excludedViewerIds: Array.isArray(row.excluded_viewer_ids)
+      ? row.excluded_viewer_ids.filter((v): v is string => typeof v === 'string').slice(0, 200)
+      : [],
+    allowedViewerIds: Array.isArray(row.allowed_viewer_ids)
+      ? row.allowed_viewer_ids.filter((v): v is string => typeof v === 'string').slice(0, 200)
+      : [],
+    viewedByUids: Array.isArray(row.viewed_by_uids)
+      ? row.viewed_by_uids.filter((v): v is string => typeof v === 'string').slice(0, 200)
+      : [],
+    viewers: Array.isArray(row.viewers) ? row.viewers.slice(0, 200) : [],
+    reactions: Array.isArray(row.reactions) ? row.reactions.slice(0, 200) : [],
+    createdAt,
+    expiresAt,
+  };
+}
+
+function mapStatusUpdateToSupabaseRow(status: StatusUpdate): SupabaseStatusRow {
+  const toIso = (val: unknown, fallbackMs: number): string => {
+    if (typeof val === 'string' && !Number.isNaN(Date.parse(val))) return val;
+    if (typeof val === 'number' && Number.isFinite(val)) return new Date(val).toISOString();
+    if (val && typeof val === 'object' && typeof (val as { toMillis?: () => number }).toMillis === 'function') {
+      return new Date((val as { toMillis: () => number }).toMillis()).toISOString();
+    }
+    return new Date(fallbackMs).toISOString();
+  };
+
+  return {
+    status_id: status.statusId.slice(0, 128),
+    user_id: status.userId.slice(0, 128),
+    author_name: String(status.authorName || 'PK Chat User').slice(0, 100),
+    author_avatar: sanitizeSafeAvatarForDb(status.authorAvatar) || null,
+    media_type: status.mediaType,
+    text_content: status.textContent ? status.textContent.slice(0, 700) : null,
+    background_color: status.backgroundColor ? status.backgroundColor.slice(0, 32) : null,
+    font_style: status.fontStyle || null,
+    media_url: status.mediaUrl || null,
+    media_mime_type: status.mediaMimeType ? status.mediaMimeType.slice(0, 80) : null,
+    storage_path: status.storagePath ? status.storagePath.slice(0, 260) : null,
+    caption: status.caption ? status.caption.slice(0, 500) : null,
+    privacy_mode: status.privacyMode || 'contacts',
+    authorized_viewer_ids: (status.authorizedViewerIds || [status.userId]).slice(0, 200),
+    excluded_viewer_ids: (status.excludedViewerIds || []).slice(0, 200),
+    allowed_viewer_ids: (status.allowedViewerIds || []).slice(0, 200),
+    viewed_by_uids: (status.viewedByUids || []).slice(0, 200),
+    viewers: (status.viewers || []).slice(0, 200),
+    reactions: (status.reactions || []).slice(0, 200),
+    created_at: toIso(status.createdAt, Date.now()),
+    expires_at: toIso(status.expiresAt, Date.now() + 24 * 60 * 60 * 1000),
+  };
+}
+
+const GLOBAL_STATUS_TOPIC = 'pkchat:statuses:live';
+
+export async function publishStatusToSupabase(status: StatusUpdate): Promise<boolean> {
+  const row = mapStatusUpdateToSupabaseRow(status);
+  let broadcastOk = false;
+  try {
+    const ch = await getOrJoinBroadcastChannel(GLOBAL_STATUS_TOPIC);
+    if (ch) {
+      await ch.send({ type: 'broadcast', event: 'new-status', payload: row });
+      broadcastOk = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  let dbOk = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('statuses')
+      .upsert(row, { onConflict: 'status_id' });
+    if (!error) dbOk = true;
+  } catch {
+    // Non-fatal
+  }
+  return dbOk || broadcastOk;
+}
+
+export async function updateStatusInSupabase(status: StatusUpdate): Promise<boolean> {
+  const row = mapStatusUpdateToSupabaseRow(status);
+  try {
+    const ch = await getOrJoinBroadcastChannel(GLOBAL_STATUS_TOPIC);
+    if (ch) {
+      await ch.send({ type: 'broadcast', event: 'update-status', payload: row });
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('statuses')
+      .update({
+        privacy_mode: row.privacy_mode,
+        authorized_viewer_ids: row.authorized_viewer_ids,
+        excluded_viewer_ids: row.excluded_viewer_ids,
+        allowed_viewer_ids: row.allowed_viewer_ids,
+        viewed_by_uids: row.viewed_by_uids,
+        viewers: row.viewers,
+        reactions: row.reactions,
+      })
+      .eq('status_id', row.status_id);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteStatusInSupabase(
+  statusId: string,
+  storagePath?: string
+): Promise<boolean> {
+  const cleanId = String(statusId || '').trim();
+  if (!cleanId) return false;
+
+  try {
+    const ch = await getOrJoinBroadcastChannel(GLOBAL_STATUS_TOPIC);
+    if (ch) {
+      await ch.send({
+        type: 'broadcast',
+        event: 'delete-status',
+        payload: { status_id: cleanId },
+      });
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const client = getSupabaseClient();
+    if (storagePath && storagePath.includes('/')) {
+      const slashIdx = storagePath.indexOf('/');
+      const bucket = storagePath.slice(0, slashIdx);
+      const pathInBucket = storagePath.slice(slashIdx + 1);
+      if (
+        (bucket === 'statuses' || bucket === CHAT_MEDIA_BUCKET || bucket === VOICE_MESSAGES_BUCKET) &&
+        pathInBucket
+      ) {
+        await client.storage.from(bucket).remove([pathInBucket]).catch(() => {});
+      }
+    }
+    const { error } = await client.from('statuses').delete().eq('status_id', cleanId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchActiveStatusesFromSupabase(): Promise<StatusUpdate[]> {
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('statuses')
+      .select('*')
+      .gt('expires_at', new Date().toISOString())
+      .order('created_at', { ascending: true })
+      .limit(120);
+    if (error || !Array.isArray(data)) return [];
+    return data
+      .map((r) => mapSupabaseRowToStatusUpdate(r as SupabaseStatusRow))
+      .filter((s): s is StatusUpdate => s !== null);
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeStatusesFromSupabase(handlers: {
+  onUpsert: (status: StatusUpdate) => void;
+  onDelete: (statusId: string) => void;
+}): () => void {
+  const client = getSupabaseClient();
+  const dbChannel = client
+    .channel(`${GLOBAL_STATUS_TOPIC}:db_${Math.random().toString(36).slice(2, 7)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'statuses' },
+      (payload) => {
+        if (payload.eventType === 'DELETE') {
+          const oldRec = (payload.old || {}) as SupabaseStatusRow;
+          const delId = String(oldRec.status_id || oldRec.id || '').trim();
+          if (delId) handlers.onDelete(delId);
+          return;
+        }
+        const mapped = mapSupabaseRowToStatusUpdate((payload.new || {}) as SupabaseStatusRow);
+        if (mapped) handlers.onUpsert(mapped);
+      }
+    )
+    .subscribe();
+
+  const broadcastChannel = client
+    .channel(GLOBAL_STATUS_TOPIC, {
+      config: { broadcast: { self: false } },
+    })
+    .on('broadcast', { event: 'new-status' }, (msg) => {
+      const mapped = mapSupabaseRowToStatusUpdate((msg.payload || {}) as SupabaseStatusRow);
+      if (mapped) handlers.onUpsert(mapped);
+    })
+    .on('broadcast', { event: 'update-status' }, (msg) => {
+      const mapped = mapSupabaseRowToStatusUpdate((msg.payload || {}) as SupabaseStatusRow);
+      if (mapped) handlers.onUpsert(mapped);
+    })
+    .on('broadcast', { event: 'delete-status' }, (msg) => {
+      const rec = (msg.payload || {}) as SupabaseStatusRow;
+      const delId = String(rec.status_id || rec.id || '').trim();
+      if (delId) handlers.onDelete(delId);
+    })
+    .subscribe();
+
+  return () => {
+    activeBroadcastChannels.delete(GLOBAL_STATUS_TOPIC);
+    try {
+      void client.removeChannel(dbChannel);
+    } catch {
+      // ignore
+    }
+    try {
+      void client.removeChannel(broadcastChannel);
+    } catch {
+      // ignore
+    }
+  };
 }
 
 function mapSupabaseRowToChatMessage(row: SupabaseMessageRow): ChatMessage | null {
@@ -429,9 +1118,65 @@ export async function fetchChatMessagesFromSupabase(
   }
 }
 
+export async function markMessageReadInSupabase(params: {
+  chatId: string;
+  messageId: string;
+  deliveredTo: string[];
+  readBy: string[];
+}): Promise<boolean> {
+  const safeChatId = sanitizeSupabaseChannelKey(params.chatId);
+  const cleanMsgId = String(params.messageId || '').trim();
+  if (!safeChatId || !cleanMsgId) return false;
+
+  const cleanDelivered = Array.from(new Set(params.deliveredTo.filter(Boolean))).slice(0, 100);
+  const cleanReadBy = Array.from(new Set(params.readBy.filter(Boolean))).slice(0, 100);
+
+  let broadcastOk = false;
+  try {
+    const ch = await getOrJoinBroadcastChannel(`pkchat:chat:${safeChatId}`);
+    if (ch) {
+      await ch.send({
+        type: 'broadcast',
+        event: 'message-read',
+        payload: {
+          chat_id: params.chatId,
+          message_id: cleanMsgId,
+          delivered_to: cleanDelivered,
+          read_by: cleanReadBy,
+        },
+      });
+      broadcastOk = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  let dbOk = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('messages')
+      .update({
+        delivered_to: cleanDelivered,
+        read_by: cleanReadBy,
+      })
+      .eq('message_id', cleanMsgId);
+    if (!error) dbOk = true;
+  } catch {
+    // Non-fatal
+  }
+
+  return dbOk || broadcastOk;
+}
+
 export function subscribeChatMessagesFromSupabase(
   chatId: string,
-  onMessage: (message: ChatMessage) => void
+  onMessage: (message: ChatMessage) => void,
+  onReadReceipt?: (receipt: {
+    messageId: string;
+    deliveredTo: string[];
+    readBy: string[];
+  }) => void
 ): () => void {
   const safeChatId = sanitizeSupabaseChannelKey(chatId);
   if (!safeChatId) return () => {};
@@ -439,6 +1184,19 @@ export function subscribeChatMessagesFromSupabase(
   const safeFilterChatId = String(chatId || '').trim().replace(/[^a-zA-Z0-9_:@.-]/g, '');
   const sharedTopic = `pkchat:chat:${safeChatId}`;
   const client = getSupabaseClient();
+  const handleReceiptPayload = (raw: Record<string, unknown>) => {
+    if (!onReadReceipt) return;
+    const messageId = String(raw.message_id || raw.id || '').trim();
+    if (!messageId) return;
+    const deliveredTo = Array.isArray(raw.delivered_to)
+      ? raw.delivered_to.filter((id): id is string => typeof id === 'string').slice(0, 100)
+      : [];
+    const readBy = Array.isArray(raw.read_by)
+      ? raw.read_by.filter((id): id is string => typeof id === 'string').slice(0, 100)
+      : [];
+    onReadReceipt({ messageId, deliveredTo, readBy });
+  };
+
   const channel = client
     .channel(`${sharedTopic}:sub_${Math.random().toString(36).slice(2, 7)}`, {
       config: { broadcast: { self: false } },
@@ -456,9 +1214,25 @@ export function subscribeChatMessagesFromSupabase(
         if (mapped) onMessage(mapped);
       }
     )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+        filter: `chat_id=eq.${safeFilterChatId}`,
+      },
+      (payload) => {
+        handleReceiptPayload((payload.new || {}) as Record<string, unknown>);
+      }
+    )
     .on('broadcast', { event: 'new-message' }, (payload) => {
       const mapped = mapSupabaseRowToChatMessage((payload.payload || {}) as SupabaseMessageRow);
       if (mapped && mapped.chatId === chatId) onMessage(mapped);
+    })
+    .on('broadcast', { event: 'message-read' }, (payload) => {
+      const rec = (payload.payload || {}) as Record<string, unknown>;
+      if (rec.chat_id === chatId) handleReceiptPayload(rec);
     })
     .subscribe();
 
@@ -469,6 +1243,10 @@ export function subscribeChatMessagesFromSupabase(
     .on('broadcast', { event: 'new-message' }, (payload) => {
       const mapped = mapSupabaseRowToChatMessage((payload.payload || {}) as SupabaseMessageRow);
       if (mapped && mapped.chatId === chatId) onMessage(mapped);
+    })
+    .on('broadcast', { event: 'message-read' }, (payload) => {
+      const rec = (payload.payload || {}) as Record<string, unknown>;
+      if (rec.chat_id === chatId) handleReceiptPayload(rec);
     })
     .subscribe();
 
@@ -523,6 +1301,30 @@ export async function broadcastSupabaseCallSignal(
     ...(typeof payload.candidate === 'string' && payload.candidate.length > 0
       ? { candidate: payload.candidate.slice(0, 4096) }
       : {}),
+    ...(typeof payload.languageCode === 'string' && payload.languageCode.trim().length > 0
+      ? { languageCode: payload.languageCode.trim().slice(0, 16) }
+      : {}),
+    ...(typeof payload.languageName === 'string' && payload.languageName.trim().length > 0
+      ? { languageName: payload.languageName.trim().slice(0, 64) }
+      : {}),
+    ...(typeof payload.country === 'string' && payload.country.trim().length > 0
+      ? { country: payload.country.trim().slice(0, 80) }
+      : {}),
+    ...(typeof payload.turnId === 'string' && payload.turnId.trim().length > 0
+      ? { turnId: payload.turnId.trim().slice(0, 96) }
+      : {}),
+    ...(typeof payload.sequenceId === 'number' && Number.isFinite(payload.sequenceId)
+      ? { sequenceId: Math.max(0, Math.floor(payload.sequenceId)) }
+      : {}),
+    ...(typeof payload.originalText === 'string' && payload.originalText.trim().length > 0
+      ? { originalText: payload.originalText.trim().slice(0, 2000) }
+      : {}),
+    ...(typeof payload.speakerName === 'string' && payload.speakerName.trim().length > 0
+      ? { speakerName: payload.speakerName.trim().slice(0, 100) }
+      : {}),
+    ...(typeof payload.speakerLanguageCode === 'string' && payload.speakerLanguageCode.trim().length > 0
+      ? { speakerLanguageCode: payload.speakerLanguageCode.trim().slice(0, 16) }
+      : {}),
     sentAtIso: new Date().toISOString(),
   };
 
@@ -556,7 +1358,258 @@ const ALL_CALL_SIGNAL_EVENTS: readonly SupabaseCallSignalEvent[] = [
   'webrtc-offer',
   'webrtc-answer',
   'ice-candidate',
+  'call-language-sync',
+  'call-speech-turn',
 ] as const;
+
+interface SupabaseCallRow {
+  call_id?: string;
+  id?: string;
+  caller_id?: string;
+  caller_name?: string;
+  caller_phone?: string | null;
+  callee_id?: string | null;
+  target_name?: string | null;
+  target_phone?: string | null;
+  participant_ids?: string[] | null;
+  call_type?: string;
+  status?: string;
+  source_language?: string | null;
+  target_language?: string | null;
+  duration_seconds?: number | null;
+  offer_sdp?: string | null;
+  answer_sdp?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function normalizeCallStatus(raw?: string | null): CallRecord['status'] {
+  if (raw === 'active' || raw === 'declined' || raw === 'ended' || raw === 'missed') {
+    return raw;
+  }
+  if (raw === 'rejected') return 'declined';
+  return 'ringing';
+}
+
+export function mapSupabaseRowToCallRecord(row: SupabaseCallRow): CallRecord | null {
+  const callId = String(row.call_id || row.id || '').trim();
+  const callerId = String(row.caller_id || '').trim();
+  if (!callId || !callerId) return null;
+
+  const participantIds = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(row.participant_ids)
+          ? row.participant_ids.filter((id): id is string => typeof id === 'string')
+          : []),
+        callerId,
+        typeof row.callee_id === 'string' ? row.callee_id.trim() : '',
+      ].filter(Boolean)
+    )
+  ).slice(0, 20);
+
+  const nowIso = new Date().toISOString();
+  const createdAt = typeof row.created_at === 'string' && row.created_at ? row.created_at : nowIso;
+  const updatedAt = typeof row.updated_at === 'string' && row.updated_at ? row.updated_at : createdAt;
+
+  return {
+    callId: callId.slice(0, 128),
+    callerId: callerId.slice(0, 128),
+    callerName: String(row.caller_name || 'PK Chat Caller').slice(0, 100),
+    ...(typeof row.caller_phone === 'string' && row.caller_phone.trim()
+      ? { callerPhone: row.caller_phone.trim().slice(0, 32) }
+      : {}),
+    ...(typeof row.target_name === 'string' && row.target_name.trim()
+      ? { targetName: row.target_name.trim().slice(0, 100) }
+      : {}),
+    ...(typeof row.target_phone === 'string' && row.target_phone.trim()
+      ? { targetPhone: row.target_phone.trim().slice(0, 32) }
+      : {}),
+    participantIds,
+    callType: row.call_type === 'video' ? 'video' : 'audio',
+    status: normalizeCallStatus(row.status),
+    sourceLanguage: String(row.source_language || 'en').slice(0, 16),
+    targetLanguage: String(row.target_language || 'en').slice(0, 16),
+    durationSeconds:
+      typeof row.duration_seconds === 'number' && Number.isFinite(row.duration_seconds)
+        ? Math.max(0, Math.min(86400, Math.floor(row.duration_seconds)))
+        : 0,
+    ...(typeof row.offer_sdp === 'string' && row.offer_sdp.trim().length > 0
+      ? { offerSdp: row.offer_sdp.slice(0, 32000) }
+      : {}),
+    ...(typeof row.answer_sdp === 'string' && row.answer_sdp.trim().length > 0
+      ? { answerSdp: row.answer_sdp.slice(0, 32000) }
+      : {}),
+    createdAt,
+    updatedAt,
+  };
+}
+
+export async function upsertCallToSupabase(call: {
+  callId: string;
+  callerId: string;
+  callerName: string;
+  callerPhone?: string;
+  targetName?: string;
+  targetPhone?: string;
+  participantIds: string[];
+  callType: 'audio' | 'video';
+  status: CallRecord['status'];
+  sourceLanguage?: string;
+  targetLanguage?: string;
+  durationSeconds?: number;
+  offerSdp?: string;
+  answerSdp?: string;
+}): Promise<boolean> {
+  const cleanCallId = String(call.callId || '').trim().slice(0, 128);
+  const cleanCallerId = String(call.callerId || '').trim().slice(0, 128);
+  if (!cleanCallId || !cleanCallerId) return false;
+
+  const participants = Array.from(
+    new Set([cleanCallerId, ...(call.participantIds || []).filter(Boolean)])
+  ).slice(0, 20);
+  const calleeId = participants.find((id) => id !== cleanCallerId) || null;
+  const nowIso = new Date().toISOString();
+
+  const fullRow: SupabaseCallRow = {
+    call_id: cleanCallId,
+    caller_id: cleanCallerId,
+    caller_name: String(call.callerName || 'PK Chat User').slice(0, 100),
+    caller_phone: call.callerPhone ? call.callerPhone.slice(0, 32) : null,
+    callee_id: calleeId,
+    target_name: call.targetName ? call.targetName.slice(0, 100) : null,
+    target_phone: call.targetPhone ? call.targetPhone.slice(0, 32) : null,
+    participant_ids: participants,
+    call_type: call.callType === 'video' ? 'video' : 'audio',
+    status: normalizeCallStatus(call.status),
+    source_language: String(call.sourceLanguage || 'en').slice(0, 16),
+    target_language: String(call.targetLanguage || 'en').slice(0, 16),
+    duration_seconds: Math.max(0, Math.min(86400, Math.floor(call.durationSeconds || 0))),
+    offer_sdp: call.offerSdp ? call.offerSdp.slice(0, 32000) : null,
+    answer_sdp: call.answerSdp ? call.answerSdp.slice(0, 32000) : null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client.from('calls').upsert(fullRow, { onConflict: 'call_id' });
+    if (!error) return true;
+
+    // Fallback for minimal `calls` schemas
+    const minimalRow: Record<string, unknown> = {
+      call_id: cleanCallId,
+      caller_id: cleanCallerId,
+      callee_id: calleeId,
+      call_type: call.callType === 'video' ? 'video' : 'audio',
+      status: normalizeCallStatus(call.status),
+      ...(call.offerSdp ? { offer_sdp: call.offerSdp.slice(0, 32000) } : {}),
+      ...(call.answerSdp ? { answer_sdp: call.answerSdp.slice(0, 32000) } : {}),
+      updated_at: nowIso,
+    };
+    const { error: minErr } = await client
+      .from('calls')
+      .upsert(minimalRow, { onConflict: 'call_id' });
+    return !minErr;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateCallInSupabase(params: {
+  callId: string;
+  status: CallRecord['status'];
+  durationSeconds?: number;
+  answerSdp?: string;
+  offerSdp?: string;
+  callType?: 'audio' | 'video';
+  sourceLanguage?: string;
+  targetLanguage?: string;
+}): Promise<boolean> {
+  const cleanCallId = String(params.callId || '').trim().slice(0, 128);
+  if (!cleanCallId) return false;
+
+  const nowIso = new Date().toISOString();
+  const patch: Record<string, unknown> = {
+    status: normalizeCallStatus(params.status),
+    updated_at: nowIso,
+  };
+  if (typeof params.durationSeconds === 'number' && Number.isFinite(params.durationSeconds)) {
+    patch.duration_seconds = Math.max(0, Math.min(86400, Math.floor(params.durationSeconds)));
+  }
+  if (typeof params.answerSdp === 'string' && params.answerSdp.trim().length > 0) {
+    patch.answer_sdp = params.answerSdp.slice(0, 32000);
+  }
+  if (typeof params.offerSdp === 'string' && params.offerSdp.trim().length > 0) {
+    patch.offer_sdp = params.offerSdp.slice(0, 32000);
+  }
+  if (params.callType === 'audio' || params.callType === 'video') {
+    patch.call_type = params.callType;
+  }
+  if (typeof params.sourceLanguage === 'string' && params.sourceLanguage.trim().length >= 2) {
+    patch.source_language = params.sourceLanguage.trim().slice(0, 16);
+  }
+  if (typeof params.targetLanguage === 'string' && params.targetLanguage.trim().length >= 2) {
+    patch.target_language = params.targetLanguage.trim().slice(0, 16);
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client.from('calls').update(patch).eq('call_id', cleanCallId);
+    if (!error) return true;
+
+    const minimalPatch: Record<string, unknown> = {
+      status: normalizeCallStatus(params.status),
+      ...(patch.answer_sdp ? { answer_sdp: patch.answer_sdp } : {}),
+      ...(patch.offer_sdp ? { offer_sdp: patch.offer_sdp } : {}),
+      ...(patch.source_language ? { source_language: patch.source_language } : {}),
+      ...(patch.target_language ? { target_language: patch.target_language } : {}),
+      updated_at: nowIso,
+    };
+    const { error: minErr } = await client
+      .from('calls')
+      .update(minimalPatch)
+      .eq('call_id', cleanCallId);
+    return !minErr;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchRecentCallsFromSupabase(
+  uid: string,
+  phoneNumber?: string
+): Promise<CallRecord[]> {
+  const safeUid = sanitizeSupabaseChannelKey(uid);
+  if (!safeUid) return [];
+  const phoneKey = phoneNumber
+    ? `phone_${phoneNumber.replace(/\D/g, '').slice(-15)}`
+    : '';
+
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('calls')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(40);
+    if (error || !Array.isArray(data)) return [];
+    return data
+      .map((r) => mapSupabaseRowToCallRecord(r as SupabaseCallRow))
+      .filter((rec): rec is CallRecord => {
+        if (!rec) return false;
+        const involvesUid =
+          rec.callerId === uid ||
+          rec.callerId === safeUid ||
+          rec.participantIds.includes(uid) ||
+          rec.participantIds.includes(safeUid) ||
+          (phoneKey.length > 6 && rec.participantIds.includes(phoneKey));
+        return involvesUid;
+      });
+  } catch {
+    return [];
+  }
+}
 
 export function mapSupabaseSignalToCallRecord(
   event: SupabaseCallSignalEvent,
@@ -564,12 +1617,16 @@ export function mapSupabaseSignalToCallRecord(
   recipientUid: string
 ): CallRecord | null {
   if (!payload?.callId || !payload?.senderId) return null;
-  if (event === 'ice-candidate') return null;
+  if (event === 'ice-candidate' || event === 'call-language-sync' || event === 'call-speech-turn') {
+    return null;
+  }
 
   let status: CallRecord['status'] = 'ringing';
   if (event === 'call-accepted' || event === 'webrtc-answer') {
     status = 'active';
-  } else if (event === 'call-declined' || event === 'call-ended') {
+  } else if (event === 'call-declined') {
+    status = 'declined';
+  } else if (event === 'call-ended') {
     status = 'ended';
   }
 
@@ -604,36 +1661,159 @@ export function mapSupabaseSignalToCallRecord(
 
 export function subscribeUserCallSignalsFromSupabase(
   uid: string,
-  onSignal: (event: SupabaseCallSignalEvent, payload: SupabaseCallSignalPayload, record: CallRecord | null) => void
+  onSignal: (event: SupabaseCallSignalEvent, payload: SupabaseCallSignalPayload, record: CallRecord | null) => void,
+  options?: { phoneNumber?: string }
 ): () => void {
   const safeUid = sanitizeSupabaseChannelKey(uid);
   if (!safeUid) return () => {};
 
   const client = getSupabaseClient();
   const topic = buildUserCallSignalTopic(safeUid);
-  let channel = client.channel(topic, {
-    config: { broadcast: { self: false } },
-  });
+  const cleanDigits = (options?.phoneNumber || '').replace(/\D/g, '');
+  const phoneKey = cleanDigits.length >= 6 ? `phone_${cleanDigits.slice(-15)}` : '';
+  const channelsToRemove: RealtimeChannel[] = [];
+  const topicsToDelete: string[] = [topic];
 
-  for (const eventName of ALL_CALL_SIGNAL_EVENTS) {
-    channel = channel.on('broadcast', { event: eventName }, (msg) => {
-      const payload = (msg.payload || {}) as SupabaseCallSignalPayload;
-      if (!payload.callId || !payload.senderId || payload.senderId === uid) return;
-      const record = mapSupabaseSignalToCallRecord(eventName, payload, uid);
-      onSignal(eventName, payload, record);
-    });
+  const attachBroadcastListeners = (ch: RealtimeChannel): RealtimeChannel => {
+    let cur = ch;
+    for (const eventName of ALL_CALL_SIGNAL_EVENTS) {
+      cur = cur.on('broadcast', { event: eventName }, (msg) => {
+        const payload = (msg.payload || {}) as SupabaseCallSignalPayload;
+        if (!payload.callId || !payload.senderId || payload.senderId === uid) return;
+        const record = mapSupabaseSignalToCallRecord(eventName, payload, uid);
+        onSignal(eventName, payload, record);
+      });
+    }
+    return cur;
+  };
+
+  const userChannel = attachBroadcastListeners(
+    client.channel(topic, {
+      config: { broadcast: { self: false } },
+    })
+  );
+  userChannel.subscribe();
+  channelsToRemove.push(userChannel);
+
+  if (phoneKey) {
+    const phoneTopic = buildUserCallSignalTopic(phoneKey);
+    topicsToDelete.push(phoneTopic);
+    const phoneChannel = attachBroadcastListeners(
+      client.channel(phoneTopic, {
+        config: { broadcast: { self: false } },
+      })
+    );
+    phoneChannel.subscribe();
+    channelsToRemove.push(phoneChannel);
   }
 
-  channel.subscribe();
+  // Also subscribe to Supabase `calls` table changes so invites, answers, declines, and hangups
+  // never miss even if a Realtime broadcast happened during brief mobile backgrounding.
+  const dbChannel = client
+    .channel(`${topic}:db_${Math.random().toString(36).slice(2, 7)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'calls' },
+      (change) => {
+        if (change.eventType !== 'INSERT' && change.eventType !== 'UPDATE') return;
+        const record = mapSupabaseRowToCallRecord((change.new || {}) as SupabaseCallRow);
+        if (!record) return;
+        const involvesMe =
+          record.callerId === uid ||
+          record.callerId === safeUid ||
+          record.participantIds.includes(uid) ||
+          record.participantIds.includes(safeUid) ||
+          (phoneKey.length > 6 && record.participantIds.includes(phoneKey));
+        if (!involvesMe) return;
+
+        // Normalize participantIds to include this user's active uid when matched via phone key
+        const normalizedRecord: CallRecord = record.participantIds.includes(uid)
+          ? record
+          : { ...record, participantIds: [...record.participantIds, uid] };
+
+        const mappedEvent: SupabaseCallSignalEvent =
+          normalizedRecord.status === 'active'
+            ? normalizedRecord.answerSdp
+              ? 'webrtc-answer'
+              : 'call-accepted'
+            : normalizedRecord.status === 'declined'
+              ? 'call-declined'
+              : normalizedRecord.status === 'ended' || normalizedRecord.status === 'missed'
+                ? 'call-ended'
+                : 'incoming-call';
+
+        onSignal(
+          mappedEvent,
+          {
+            callId: normalizedRecord.callId,
+            senderId: normalizedRecord.callerId,
+            callerId: normalizedRecord.callerId,
+            callerName: normalizedRecord.callerName,
+            callerPhone: normalizedRecord.callerPhone,
+            targetName: normalizedRecord.targetName,
+            targetPhone: normalizedRecord.targetPhone,
+            participantIds: normalizedRecord.participantIds,
+            callType: normalizedRecord.callType,
+            durationSeconds: normalizedRecord.durationSeconds,
+            offerSdp: normalizedRecord.offerSdp,
+            answerSdp: normalizedRecord.answerSdp,
+            sentAtIso: String(normalizedRecord.updatedAt || new Date().toISOString()),
+          },
+          normalizedRecord
+        );
+      }
+    )
+    .subscribe();
+  channelsToRemove.push(dbChannel);
 
   return () => {
-    activeBroadcastChannels.delete(topic);
-    try {
-      void client.removeChannel(channel);
-    } catch {
-      // ignore cleanup errors
-    }
+    topicsToDelete.forEach((t) => activeBroadcastChannels.delete(t));
+    channelsToRemove.forEach((ch) => {
+      try {
+        void client.removeChannel(ch);
+      } catch {
+        // ignore cleanup errors
+      }
+    });
   };
+}
+
+export async function broadcastCallLanguageSyncToSupabase(params: {
+  callId: string;
+  senderId: string;
+  languageCode: string;
+  languageName?: string;
+  country?: string;
+}): Promise<boolean> {
+  if (!params.callId || !params.senderId || !params.languageCode) return false;
+  return broadcastSupabaseCallSignal(buildActiveCallSignalTopic(params.callId), 'call-language-sync', {
+    callId: params.callId,
+    senderId: params.senderId,
+    languageCode: params.languageCode.trim().slice(0, 16),
+    languageName: params.languageName?.trim().slice(0, 64),
+    country: params.country?.trim().slice(0, 80),
+  });
+}
+
+export async function broadcastCallSpeechTurnToSupabase(params: {
+  callId: string;
+  senderId: string;
+  turnId: string;
+  sequenceId: number;
+  speakerName: string;
+  originalText: string;
+  speakerLanguageCode?: string;
+}): Promise<boolean> {
+  if (!params.callId || !params.senderId || !params.originalText.trim()) return false;
+  return broadcastSupabaseCallSignal(buildActiveCallSignalTopic(params.callId), 'call-speech-turn', {
+    callId: params.callId,
+    senderId: params.senderId,
+    turnId: params.turnId.slice(0, 96),
+    sequenceId: Math.max(0, Math.floor(params.sequenceId)),
+    speakerName: params.speakerName.trim().slice(0, 100),
+    originalText: params.originalText.trim().slice(0, 2000),
+    speakerLanguageCode: params.speakerLanguageCode?.trim().slice(0, 16),
+  });
 }
 
 export function subscribeCallPeerSignalsFromSupabase(
@@ -646,6 +1826,9 @@ export function subscribeCallPeerSignalsFromSupabase(
     onAccepted?: () => void;
     onDeclined?: () => void;
     onEnded?: () => void;
+    onLanguageSync?: (sync: SupabaseCallLanguageSyncPayload) => void;
+    onSpeechTurn?: (turn: SupabaseCallSpeechTurnPayload) => void;
+    onCallLanguagesUpdated?: (sourceLanguage: string, targetLanguage: string) => void;
   }
 ): () => void {
   const safeCallId = sanitizeSupabaseChannelKey(callId);
@@ -653,6 +1836,7 @@ export function subscribeCallPeerSignalsFromSupabase(
 
   const client = getSupabaseClient();
   const topic = buildActiveCallSignalTopic(safeCallId);
+  const safeFilterCallId = String(callId || '').trim().replace(/[^a-zA-Z0-9_:@.-]/g, '');
   let seq = 0;
 
   const channel = client
@@ -678,6 +1862,12 @@ export function subscribeCallPeerSignalsFromSupabase(
     .on('broadcast', { event: 'call-accepted' }, (msg) => {
       const payload = (msg.payload || {}) as SupabaseCallSignalPayload;
       if (payload.callId !== callId || payload.senderId === myUid) return;
+      if (payload.targetLanguage || payload.sourceLanguage) {
+        handlers.onCallLanguagesUpdated?.(
+          payload.sourceLanguage || 'en',
+          payload.targetLanguage || 'en'
+        );
+      }
       handlers.onAccepted?.();
     })
     .on('broadcast', { event: 'call-declined' }, (msg) => {
@@ -690,7 +1880,88 @@ export function subscribeCallPeerSignalsFromSupabase(
       if (payload.callId !== callId || payload.senderId === myUid) return;
       handlers.onEnded?.();
     })
+    .on('broadcast', { event: 'call-language-sync' }, (msg) => {
+      const payload = (msg.payload || {}) as SupabaseCallSignalPayload;
+      if (
+        payload.callId !== callId ||
+        !payload.senderId ||
+        payload.senderId === myUid ||
+        !payload.languageCode
+      ) {
+        return;
+      }
+      handlers.onLanguageSync?.({
+        senderId: payload.senderId,
+        languageCode: payload.languageCode,
+        languageName: payload.languageName,
+        country: payload.country,
+        sentAtIso: payload.sentAtIso,
+      });
+    })
+    .on('broadcast', { event: 'call-speech-turn' }, (msg) => {
+      const payload = (msg.payload || {}) as SupabaseCallSignalPayload;
+      if (
+        payload.callId !== callId ||
+        !payload.senderId ||
+        payload.senderId === myUid ||
+        !payload.originalText?.trim()
+      ) {
+        return;
+      }
+      seq += 1;
+      handlers.onSpeechTurn?.({
+        turnId: payload.turnId || `remote_turn_${Date.now()}_${seq}`,
+        sequenceId: typeof payload.sequenceId === 'number' ? payload.sequenceId : seq,
+        senderId: payload.senderId,
+        speakerName: payload.speakerName || 'Remote Caller',
+        originalText: payload.originalText.trim(),
+        speakerLanguageCode: payload.speakerLanguageCode,
+        sentAtIso: payload.sentAtIso,
+      });
+    })
     .subscribe();
+
+  const dbChannel = safeFilterCallId
+    ? client
+        .channel(`${topic}:db_${Math.random().toString(36).slice(2, 7)}`)
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'calls',
+            filter: `call_id=eq.${safeFilterCallId}`,
+          },
+          (change) => {
+            const rec = mapSupabaseRowToCallRecord((change.new || {}) as SupabaseCallRow);
+            if (!rec || rec.callId !== callId) return;
+            if (rec.sourceLanguage || rec.targetLanguage) {
+              handlers.onCallLanguagesUpdated?.(
+                rec.sourceLanguage || 'en',
+                rec.targetLanguage || 'en'
+              );
+            }
+            if (rec.status === 'declined') {
+              handlers.onDeclined?.();
+              return;
+            }
+            if (rec.status === 'ended' || rec.status === 'missed') {
+              handlers.onEnded?.();
+              return;
+            }
+            if (rec.answerSdp) {
+              handlers.onAnswer?.(rec.answerSdp);
+            }
+            if (rec.offerSdp) {
+              handlers.onOffer?.(rec.offerSdp, rec.callType);
+            }
+            if (rec.status === 'active') {
+              handlers.onAccepted?.();
+            }
+          }
+        )
+        .subscribe()
+    : null;
 
   return () => {
     activeBroadcastChannels.delete(topic);
@@ -699,5 +1970,13 @@ export function subscribeCallPeerSignalsFromSupabase(
     } catch {
       // ignore cleanup errors
     }
+    if (dbChannel) {
+      try {
+        void client.removeChannel(dbChannel);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
   };
 }
+

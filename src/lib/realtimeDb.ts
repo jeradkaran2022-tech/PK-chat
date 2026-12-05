@@ -1,5 +1,7 @@
 import { CallRecord, ChatMessage, StatusUpdate } from '../types/pkchat';
 import {
+  broadcastCallLanguageSyncToSupabase,
+  broadcastCallSpeechTurnToSupabase,
   broadcastSupabaseCallSignal,
   buildActiveCallSignalTopic,
   buildUserCallSignalTopic,
@@ -7,6 +9,10 @@ import {
   subscribeCallPeerSignalsFromSupabase,
   subscribeChatMessagesFromSupabase,
   subscribeUserCallSignalsFromSupabase,
+  type SupabaseCallLanguageSyncPayload,
+  type SupabaseCallSpeechTurnPayload,
+  updateCallInSupabase,
+  upsertCallToSupabase,
 } from './supabaseRealtime';
 import { getSupabaseClient } from './supabaseClient';
 
@@ -126,10 +132,35 @@ export async function publishCallToRtdb(call: RtdbCallInput): Promise<boolean> {
     offerSdp: call.offerSdp,
     answerSdp: call.answerSdp,
   };
-  const targets = participants.filter((pid) => pid !== call.callerId);
+  const targetTopics = new Set<string>(
+    participants
+      .filter((pid) => pid !== call.callerId)
+      .map((pid) => buildUserCallSignalTopic(pid))
+  );
+  const targetDigits = (call.targetPhone || '').replace(/\D/g, '');
+  if (targetDigits.length >= 6) {
+    targetTopics.add(buildUserCallSignalTopic(`phone_${targetDigits.slice(-15)}`));
+  }
+
   await Promise.allSettled([
-    ...targets.map((pid) =>
-      broadcastSupabaseCallSignal(buildUserCallSignalTopic(pid), 'incoming-call', payload)
+    upsertCallToSupabase({
+      callId: call.callId,
+      callerId: call.callerId,
+      callerName: call.callerName,
+      callerPhone: call.callerPhone,
+      targetName: call.targetName,
+      targetPhone: call.targetPhone,
+      participantIds: participants,
+      callType: call.callType,
+      status: call.status,
+      sourceLanguage: call.sourceLanguage,
+      targetLanguage: call.targetLanguage,
+      durationSeconds: call.durationSeconds,
+      offerSdp: call.offerSdp,
+      answerSdp: call.answerSdp,
+    }),
+    ...Array.from(targetTopics).map((topic) =>
+      broadcastSupabaseCallSignal(topic, 'incoming-call', payload)
     ),
     ...(call.offerSdp
       ? [
@@ -146,38 +177,62 @@ export async function publishCallToRtdb(call: RtdbCallInput): Promise<boolean> {
 
 export async function updateCallInRtdb(params: {
   callId: string;
+  senderId?: string;
   participantIds: string[];
   status: CallRecord['status'];
   durationSeconds?: number;
   answerSdp?: string;
   offerSdp?: string;
   callType?: 'audio' | 'video';
+  sourceLanguage?: string;
+  targetLanguage?: string;
 }): Promise<boolean> {
-  const senderId = params.participantIds[0] || 'pkchat_local_user';
+  const senderId =
+    (params.senderId && params.senderId.trim()) ||
+    params.participantIds[0] ||
+    'pkchat_local_user';
   const event =
     params.status === 'active'
       ? params.answerSdp
         ? 'webrtc-answer'
-        : 'call-accepted'
-      : params.status === 'ended' || params.status === 'missed'
-        ? 'call-ended'
         : params.offerSdp
           ? 'webrtc-offer'
-          : 'incoming-call';
+          : 'call-accepted'
+      : params.status === 'declined'
+        ? 'call-declined'
+        : params.status === 'ended' || params.status === 'missed'
+          ? 'call-ended'
+          : params.offerSdp
+            ? 'webrtc-offer'
+            : 'incoming-call';
 
   const payload = {
     callId: params.callId,
     senderId,
     participantIds: params.participantIds,
     callType: params.callType,
+    sourceLanguage: params.sourceLanguage,
+    targetLanguage: params.targetLanguage,
     durationSeconds: params.durationSeconds,
     answerSdp: params.answerSdp,
     offerSdp: params.offerSdp,
   };
 
+  const remoteParticipants = params.participantIds.filter((pid) => pid && pid !== senderId);
+
   await Promise.allSettled([
+    updateCallInSupabase({
+      callId: params.callId,
+      status: params.status,
+      durationSeconds: params.durationSeconds,
+      answerSdp: params.answerSdp,
+      offerSdp: params.offerSdp,
+      callType: params.callType,
+      sourceLanguage: params.sourceLanguage,
+      targetLanguage: params.targetLanguage,
+    }),
     broadcastSupabaseCallSignal(buildActiveCallSignalTopic(params.callId), event, payload),
-    ...params.participantIds.map((pid) =>
+    ...remoteParticipants.map((pid) =>
       broadcastSupabaseCallSignal(buildUserCallSignalTopic(pid), event, payload)
     ),
   ]);
@@ -214,6 +269,46 @@ export function subscribeIceCandidatesFromRtdb(
   return subscribeCallPeerSignalsFromSupabase(callId, currentUid, {
     onIceCandidate: onCandidate,
   });
+}
+
+export async function broadcastCallLanguageSyncInRtdb(params: {
+  callId: string;
+  senderId: string;
+  languageCode: string;
+  languageName?: string;
+  country?: string;
+}): Promise<boolean> {
+  return broadcastCallLanguageSyncToSupabase(params);
+}
+
+export async function broadcastCallSpeechTurnInRtdb(params: {
+  callId: string;
+  senderId: string;
+  turnId: string;
+  sequenceId: number;
+  speakerName: string;
+  originalText: string;
+  speakerLanguageCode?: string;
+}): Promise<boolean> {
+  return broadcastCallSpeechTurnToSupabase(params);
+}
+
+export function subscribeCallPeerSignalsFromRtdb(
+  callId: string,
+  currentUid: string,
+  handlers: {
+    onIceCandidate?: (candId: string, candidateJson: string) => void;
+    onOffer?: (offerSdp: string, callType?: 'audio' | 'video') => void;
+    onAnswer?: (answerSdp: string) => void;
+    onAccepted?: () => void;
+    onDeclined?: () => void;
+    onEnded?: () => void;
+    onLanguageSync?: (sync: SupabaseCallLanguageSyncPayload) => void;
+    onSpeechTurn?: (turn: SupabaseCallSpeechTurnPayload) => void;
+    onCallLanguagesUpdated?: (sourceLanguage: string, targetLanguage: string) => void;
+  }
+): () => void {
+  return subscribeCallPeerSignalsFromSupabase(callId, currentUid, handlers);
 }
 
 export async function saveCompressedStatusImageToRtdb(params: {

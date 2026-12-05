@@ -6,6 +6,7 @@ import {
   BellOff,
   BellPlus,
   CalendarClock,
+  CalendarDays,
   Camera,
   Check,
   CheckCheck,
@@ -25,6 +26,7 @@ import {
   Image as ImageIcon,
   Lock,
   MapPin,
+  MessageSquare,
   MessageSquarePlus,
   Mic,
   MoreVertical,
@@ -35,6 +37,7 @@ import {
   Phone,
   Pin,
   Play,
+  Plus,
   QrCode,
   Radio,
   Reply,
@@ -43,8 +46,10 @@ import {
   Share2,
   Shield,
   ShieldCheck,
+  ShoppingBag,
   Smile,
   Star,
+  Store,
   Trash2,
   Unlock,
   User,
@@ -52,6 +57,7 @@ import {
   Video,
   Volume2,
   X,
+  Zap,
   ZoomIn,
 } from 'lucide-react';
 import {
@@ -61,7 +67,7 @@ import {
   STICKERS,
 } from '../data/constants';
 import { usePkChat } from '../context/PkChatContext';
-import { ChatMessage, DirectChat, PhoneDirectoryEntry } from '../types/pkchat';
+import { ChatMessage, DirectChat, PhoneDirectoryEntry, UserProfile } from '../types/pkchat';
 import {
   generateCelebrationGreeting,
   synthesizeTranslatedSpeech,
@@ -73,7 +79,10 @@ import {
   isNativeAndroidBridgeAvailable,
   openAndroidAppSettings,
 } from '../lib/androidPermissions';
-import { uploadVoiceMessageToSupabase } from '../lib/supabaseRealtime';
+import {
+  fetchProfileFromSupabase,
+  uploadVoiceMessageToSupabase,
+} from '../lib/supabaseRealtime';
 import {
   CHAT_ANIMATION_META,
   CelebrationCategory,
@@ -172,6 +181,7 @@ import {
 } from '../lib/securityShield';
 import { playNotificationTone } from '../lib/audioTones';
 import { UserAvatar, sanitizeUserAvatarUrl } from './UserAvatar';
+import { ChatAttachmentSheetModal, ChatAttachModalMode } from './ChatAttachmentSheetModal';
 import {
   BRAND_THEME_EVENT,
   LightBrandTheme,
@@ -1055,6 +1065,88 @@ export function ChatWorkspace() {
   const [chatThemeBusy, setChatThemeBusy] = useState(false);
   const themePhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [showContactInfoModal, setShowContactInfoModal] = useState(false);
+  const [contactProfileTarget, setContactProfileTarget] = useState<{
+    uid?: string;
+    name: string;
+    phone?: string;
+    avatar?: string;
+    about?: string;
+    country?: string;
+    isOnline?: boolean;
+    isGroup?: boolean;
+    memberCount?: number;
+    fromChatHeader?: boolean;
+  } | null>(null);
+  const [contactProfileLoading, setContactProfileLoading] = useState(false);
+
+  const openContactInfoProfile = (target: {
+    uid?: string;
+    name: string;
+    phone?: string;
+    avatar?: string;
+    about?: string;
+    country?: string;
+    isOnline?: boolean;
+    isGroup?: boolean;
+    memberCount?: number;
+    fromChatHeader?: boolean;
+  }) => {
+    const matchedSaved = target.uid
+      ? contacts.find((c) => c.contactUid === target.uid)
+      : undefined;
+    const matchedDir = target.uid
+      ? directoryProfiles.find((p) => p.uid === target.uid)
+      : undefined;
+    const initialPhone = target.phone || matchedSaved?.phoneMasked || '';
+    const initialAvatar =
+      target.avatar ||
+      (target.uid ? profileMediaCache[target.uid]?.avatarDataUrl : '') ||
+      matchedDir?.avatarUrl ||
+      '';
+    const initialAbout =
+      target.about ||
+      (target.uid ? profileMediaCache[target.uid]?.about : '') ||
+      matchedDir?.about ||
+      '';
+    const initialCountry = target.country || matchedSaved?.country || matchedDir?.country || '';
+
+    setContactProfileTarget({
+      ...target,
+      phone: initialPhone || undefined,
+      avatar: initialAvatar || undefined,
+      about: initialAbout || undefined,
+      country: initialCountry || undefined,
+    });
+    setShowContactInfoModal(true);
+
+    if (!target.isGroup && (target.uid || initialPhone)) {
+      setContactProfileLoading(true);
+      void fetchProfileFromSupabase({
+        uid: target.uid,
+        phoneNumber: initialPhone || undefined,
+      })
+        .then((remote) => {
+          if (!remote) return;
+          setContactProfileTarget((prev) => {
+            if (!prev) return prev;
+            if (target.uid && prev.uid && prev.uid !== target.uid) return prev;
+            return {
+              ...prev,
+              name: remote.displayName || prev.name,
+              phone: remote.phoneNumber || prev.phone,
+              avatar: remote.avatarUrl || prev.avatar,
+              about: remote.about || remote.statusMessage || prev.about,
+              country: remote.country || prev.country,
+            };
+          });
+        })
+        .finally(() => {
+          setContactProfileLoading(false);
+        });
+    } else {
+      setContactProfileLoading(false);
+    }
+  };
   const [showMediaDocsModal, setShowMediaDocsModal] = useState(false);
   const [mediaDocsTab, setMediaDocsTab] = useState<'media' | 'links' | 'docs'>('media');
   const [showInChatSearch, setShowInChatSearch] = useState(false);
@@ -1190,6 +1282,7 @@ export function ChatWorkspace() {
   const markedReadIdsRef = useRef<Set<string>>(new Set());
 
   const [showAttachMenu, setShowAttachMenu] = useState(false);
+  const [attachModalMode, setAttachModalMode] = useState<ChatAttachModalMode | null>(null);
   const [attachingBusy, setAttachingBusy] = useState(false);
   const [mediaUploadProgress, setMediaUploadProgress] = useState<{
     phase: 'scanning' | 'metadata' | 'uploading';
@@ -2012,6 +2105,22 @@ export function ChatWorkspace() {
     }
   };
 
+  const handleSendAttachmentText = async (text: string) => {
+    if (!currentChatId || !text.trim()) return;
+    const participantIds =
+      activeScreen === 'group_chat'
+        ? activeGroupChat?.memberIds || [userProfile?.uid || '']
+        : activeDirectChat?.participantIds || [userProfile?.uid || ''];
+    await sendMessage({
+      chatId: currentChatId,
+      chatType: activeScreen === 'group_chat' ? 'group' : 'direct',
+      participantIds,
+      text: text.trim(),
+      messageType: 'text',
+      e2eeEnabled: false,
+    });
+  };
+
   const handleToggleReaction = async (messageId: string, emoji: string) => {
     if (!currentChatId || !userProfile?.uid) return;
     const safeUidKey = userProfile.uid.replace(/[.#$/[\]\s]/g, '_');
@@ -2122,18 +2231,46 @@ export function ChatWorkspace() {
       setChatActionError(avScan.blockedReason || 'Blocked by Cyber Shield Anti-Malware scan.');
       return;
     }
-    const useSensitiveBlur = pendingConsentPresetRef.current;
     pendingConsentPresetRef.current = false;
     setAttachingBusy(true);
     try {
-      const compressed = await compressChatPhoto(file);
+      let mediaPreviewData = '';
+      let mediaMimeType = file.type || 'image/jpeg';
+      let sizeLabel = formatFileSize(file.size);
+
+      // Prefer cross-server Supabase Storage for crisp, error-free delivery across devices/APKs
+      if (userProfile?.uid) {
+        try {
+          const uploaded = await uploadChatMediaFile({
+            uid: userProfile.uid,
+            kind: 'img',
+            blobOrFile: file,
+            fileName: file.name || `photo_${Date.now()}.jpg`,
+            mimeType: mediaMimeType,
+          });
+          if (uploaded?.url) {
+            mediaPreviewData = uploaded.url;
+            mediaMimeType = uploaded.mimeType || mediaMimeType;
+          }
+        } catch {
+          // Seamlessly fall back to compressed inline delivery below
+        }
+      }
+
+      if (!mediaPreviewData) {
+        const compressed = await compressChatPhoto(file);
+        mediaPreviewData = compressed.dataUrl;
+        mediaMimeType = compressed.mimeType;
+        sizeLabel = compressed.sizeLabel;
+      }
+
       setPendingAttachment({
         messageType: 'image',
         mediaName: file.name || `photo_${Date.now()}.jpg`,
-        mediaMimeType: compressed.mimeType,
-        mediaPreviewData: compressed.dataUrl,
-        sizeLabel: `${compressed.sizeLabel} · ${avScan.badge}`,
-        requireConsentBlur: useSensitiveBlur,
+        mediaMimeType,
+        mediaPreviewData,
+        sizeLabel: `${sizeLabel} · ${avScan.badge}`,
+        requireConsentBlur: false,
       });
     } catch (err) {
       setChatActionError(err instanceof Error ? err.message : 'Could not prepare selected photo.');
@@ -2225,7 +2362,6 @@ export function ChatWorkspace() {
 
     const controller = new AbortController();
     uploadAbortControllerRef.current = controller;
-    const useSensitiveBlur = pendingConsentPresetRef.current;
     pendingConsentPresetRef.current = false;
 
     try {
@@ -2254,7 +2390,17 @@ export function ChatWorkspace() {
         loadedBytes: 0,
         totalBytes: file.size,
       });
-      const videoMeta = await inspectVideoFileMetadata(file);
+      let videoDurationLabel = 'Video';
+      try {
+        const videoMeta = await inspectVideoFileMetadata(file);
+        videoDurationLabel = videoMeta.durationLabel;
+      } catch (metaErr) {
+        const metaMsg = metaErr instanceof Error ? metaErr.message : '';
+        // Only hard-block if the file explicitly exceeds 4h or 2GB limits; allow mobile codecs whose metadata couldn't pre-decode
+        if (/4 hours|2 GB|empty/i.test(metaMsg)) {
+          throw metaErr;
+        }
+      }
 
       setMediaUploadProgress({
         phase: 'uploading',
@@ -2286,9 +2432,9 @@ export function ChatWorkspace() {
         mediaName: file.name,
         mediaMimeType: uploaded.mimeType,
         mediaPreviewData: uploaded.url,
-        durationLabel: videoMeta.durationLabel,
-        sizeLabel: `${formatFileSize(file.size)} · ${videoMeta.durationLabel} · ${avScan.badge}`,
-        requireConsentBlur: useSensitiveBlur,
+        durationLabel: videoDurationLabel,
+        sizeLabel: `${formatFileSize(file.size)} · ${videoDurationLabel} · ${avScan.badge}`,
+        requireConsentBlur: false,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to attach video clip.';
@@ -2357,7 +2503,11 @@ export function ChatWorkspace() {
       startedAtMs: Date.now(),
     };
     (window as unknown as { __pkPendingOutgoingCall?: typeof payload }).__pkPendingOutgoingCall = payload;
-    window.dispatchEvent(new CustomEvent('pkchat-open-fullscreen-call', { detail: payload }));
+    setActiveScreen(params.callType === 'video' ? 'video_call' : 'audio_call');
+    window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: payload }));
+    window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: payload }));
+    }, 50);
   };
 
   const sendRecordedVoiceBlob = async (blob: Blob, previewUrlToRevoke?: string) => {
@@ -3397,56 +3547,56 @@ export function ChatWorkspace() {
     );
 
     return (
-      <div className="p-4 lg:p-8 space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="p-4 lg:p-8 max-w-4xl mx-auto space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-              International Contacts
+            <h1 className="text-[22px] font-bold text-[#0C2D48] dark:text-white tracking-tight">
+              Select Contact
             </h1>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Connect across countries. Messages automatically adapt to each contact&apos;s preferred language.
+            <p className="text-xs font-medium text-[#0369A1]/80 dark:text-slate-400">
+              {contacts.length + filteredDir.length} PK Chat contacts · Messages automatically adapt to each contact&apos;s language
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 self-start">
             <button
               type="button"
               onClick={() => setQrModalTab('scan_code')}
-              className="px-4 py-2.5 rounded-xl bg-[#e3f3ff]/82 dark:bg-slate-900 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-700 hover:border-[#0284c7] text-[#0284c7] dark:text-[#38bdf8] text-sm font-medium flex items-center gap-2 whitespace-nowrap shadow-sm"
+              className="px-4 py-2.5 rounded-full pk-marble-surface hover:brightness-105 text-[#0284c7] dark:text-[#38bdf8] text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all"
             >
               <QrCode className="w-4 h-4" />
               <span>Scan QR</span>
             </button>
             <button
               onClick={() => setShowAddContact(true)}
-              className="px-4 py-2.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-medium flex items-center gap-2 whitespace-nowrap"
+              className="px-4 py-2.5 rounded-full pk-sky-glass-btn text-xs font-semibold flex items-center gap-2 whitespace-nowrap transition-all"
             >
               <UserPlus className="w-4 h-4" />
-              <span>Add Contact</span>
+              <span>New Contact</span>
             </button>
           </div>
         </div>
 
         <div className="relative max-w-md">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-[#0369A1]/70 dark:text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by name, country, or language..."
-            className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#eef8ff]/88 dark:bg-slate-900 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 text-sm"
+            placeholder="Search name, phone, country, or language..."
+            className="w-full pl-10 pr-4 py-2.5 rounded-full pk-marble-surface text-sm text-slate-900 dark:text-white placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
           />
         </div>
 
         {/* Encrypted Phone Lookup & Consent-Based Connection */}
-        <div className="bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 rounded-2xl p-5 space-y-4 shadow-[0_6px_22px_rgba(2,132,199,0.1)]">
+        <div className="pk-marble-surface rounded-[22px] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <Phone className="w-4 h-4 text-[#0284c7]" />
+              <h2 className="text-base font-bold text-[#0C2D48] dark:text-white flex items-center gap-2">
+                <Phone className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8]" />
                 <span>Find &amp; Connect by Phone Number</span>
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Type a phone number to check if that person is on PK CHAT (SHA-256 encrypted lookup — raw numbers stay private). Both users can accept or cancel anytime.
+              <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                Type a phone number to check if that person is on PK Chat (SHA-256 encrypted lookup — raw numbers stay private). Both users can accept or cancel anytime.
               </p>
             </div>
           </div>
@@ -3626,17 +3776,38 @@ export function ChatWorkspace() {
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {contacts.map((c) => (
                   <div key={c.id} className="py-3.5 flex items-center justify-between gap-3">
-                    <div>
-                      <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                        {c.displayName}{' '}
-                        {c.blocked && (
-                          <span className="text-xs text-rose-600 dark:text-rose-400">· Blocked</span>
-                        )}
-                      </p>
-                      <p className="text-xs text-slate-500 dark:text-slate-400">
-                        {c.country} · Language: {c.preferredLanguageName || c.preferredLanguage}
-                      </p>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openContactInfoProfile({
+                          uid: c.contactUid,
+                          name: c.displayName,
+                          phone: c.phoneMasked,
+                          country: c.country,
+                        })
+                      }
+                      className="flex items-center gap-3 min-w-0 text-left group flex-1"
+                      aria-label={`View profile for ${c.displayName}`}
+                    >
+                      <UserAvatar
+                        src={profileMediaCache[c.contactUid]?.avatarDataUrl}
+                        name={c.displayName}
+                        blocked={c.blocked}
+                        size="md"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate group-hover:text-[#0284c7] transition-colors">
+                          {c.displayName}{' '}
+                          {c.blocked && (
+                            <span className="text-xs text-rose-600 dark:text-rose-400">· Blocked</span>
+                          )}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {c.phoneMasked ? `${c.phoneMasked} · ` : ''}
+                          {c.country} · {c.preferredLanguageName || c.preferredLanguage}
+                        </p>
+                      </div>
+                    </button>
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
@@ -3709,7 +3880,21 @@ export function ChatWorkspace() {
                   : sanitizeUserAvatarUrl(cachedMedia?.avatarDataUrl || member.avatarUrl);
                 return (
                   <div key={member.uid} className="py-3.5 flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openContactInfoProfile({
+                          uid: member.uid,
+                          name: member.fullName,
+                          avatar: avatarSrc,
+                          about: cachedMedia?.about || member.about,
+                          country: member.country,
+                          isOnline: member.onlineStatus === 'online',
+                        })
+                      }
+                      className="flex items-center gap-3 min-w-0 text-left group flex-1"
+                      aria-label={`View profile for ${member.fullName}`}
+                    >
                       <UserAvatar
                         src={avatarSrc}
                         name={member.fullName}
@@ -3717,7 +3902,7 @@ export function ChatWorkspace() {
                         size="md"
                       />
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                        <p className="text-sm font-semibold text-slate-900 dark:text-white truncate group-hover:text-[#0284c7] transition-colors">
                           {member.fullName}{' '}
                           {member.uid === userProfile?.uid && (
                             <span className="text-xs text-[#0284c7] dark:text-[#38bdf8]">(You)</span>
@@ -3730,7 +3915,7 @@ export function ChatWorkspace() {
                           {member.country} · Speaks {member.preferredLanguageName} · {member.onlineStatus}
                         </p>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1.5 shrink-0">
                       {member.uid !== userProfile?.uid && (
                         <button
@@ -3875,6 +4060,124 @@ export function ChatWorkspace() {
           initialTab={qrModalTab || 'scan_code'}
           onClose={() => setQrModalTab(null)}
         />
+
+        {/* Contact Profile Modal from Contacts Screen */}
+        {showContactInfoModal && contactProfileTarget && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Contact profile info"
+            onClick={() => setShowContactInfoModal(false)}
+            className="fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden"
+            >
+              <div className="px-5 py-4 pk-sky-glass-header text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <User className="w-5 h-5" />
+                  <h3 className="text-base font-bold">Contact info</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowContactInfoModal(false)}
+                  aria-label="Close contact info"
+                  className="p-1.5 rounded-full hover:bg-white/20"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-4 text-xs">
+                <div className="flex flex-col items-center text-center gap-2">
+                  <UserAvatar
+                    src={contactProfileTarget.avatar}
+                    name={contactProfileTarget.name}
+                    size="lg"
+                  />
+                  <p className="text-lg font-bold text-[#111B21] dark:text-white">
+                    {contactProfileTarget.name}
+                  </p>
+                  <p className="text-[13px] font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {contactProfileTarget.phone ||
+                        (contactProfileLoading ? 'Checking profile...' : 'Phone number not set')}
+                    </span>
+                  </p>
+                  {(contactProfileTarget.about || contactProfileTarget.country) && (
+                    <p className="text-[12px] text-slate-600 dark:text-slate-300">
+                      {contactProfileTarget.about || contactProfileTarget.country}
+                    </p>
+                  )}
+                </div>
+
+                {/* WhatsApp-style Classic Blue Quick Actions */}
+                {contactProfileTarget.uid && contactProfileTarget.uid !== userProfile?.uid && (
+                  <div className="grid grid-cols-3 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const targetUid = contactProfileTarget.uid!;
+                        const targetProfile =
+                          directoryProfiles.find((p) => p.uid === targetUid) ||
+                          ({
+                            uid: targetUid,
+                            fullName: contactProfileTarget.name,
+                            avatarUrl: contactProfileTarget.avatar,
+                            country: contactProfileTarget.country || 'Sri Lanka',
+                            countryCode: 'LK',
+                            preferredLanguage: 'en',
+                            preferredLanguageName: 'English',
+                            onlineStatus: contactProfileTarget.isOnline ? 'online' : 'offline',
+                          } as UserProfile);
+                        setShowContactInfoModal(false);
+                        void startDirectChat(targetProfile);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-2xl bg-[#e0f2fe] hover:bg-[#bae6fd] dark:bg-[#0284c7]/20 dark:hover:bg-[#0284c7]/35 border border-[#7dd3fc]/70 dark:border-[#38bdf8]/40 text-[#0369a1] dark:text-[#38bdf8] font-semibold transition-colors"
+                    >
+                      <MessageSquare className="w-5 h-5" />
+                      <span>Message</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowContactInfoModal(false);
+                        launchOutgoingCall({
+                          targetUid: contactProfileTarget.uid,
+                          callType: 'audio',
+                          targetName: contactProfileTarget.name,
+                          targetPhone: contactProfileTarget.phone,
+                        });
+                      }}
+                      className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-2xl bg-[#0284c7] hover:bg-[#0369a1] text-white font-semibold transition-colors shadow-xs"
+                    >
+                      <Phone className="w-5 h-5" />
+                      <span>Audio</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowContactInfoModal(false);
+                        launchOutgoingCall({
+                          targetUid: contactProfileTarget.uid,
+                          callType: 'video',
+                          targetName: contactProfileTarget.name,
+                          targetPhone: contactProfileTarget.phone,
+                        });
+                      }}
+                      className="flex flex-col items-center justify-center gap-1.5 py-3 px-2 rounded-2xl bg-[#0369a1] hover:bg-[#075985] text-white font-semibold transition-colors shadow-xs"
+                    >
+                      <Video className="w-5 h-5" />
+                      <span>Video</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -5003,7 +5306,26 @@ export function ChatWorkspace() {
             </button>
             <button
               type="button"
-              onClick={() => setShowContactInfoModal(true)}
+              onClick={() => {
+                const matchedContact = activePartner?.uid
+                  ? contacts.find((c) => c.contactUid === activePartner.uid)
+                  : undefined;
+                const matchedDir = activePartner?.uid
+                  ? directoryProfiles.find((p) => p.uid === activePartner.uid)
+                  : undefined;
+                openContactInfoProfile({
+                  uid: activePartner?.uid,
+                  name: currentTitle,
+                  phone: activePartner?.phone || matchedContact?.phoneMasked,
+                  avatar: activePartner?.avatar,
+                  about: matchedDir?.about,
+                  country: matchedContact?.country || matchedDir?.country,
+                  isOnline: Boolean(rtdbPartnerPresence?.online || activePartner?.isOnline),
+                  isGroup,
+                  memberCount: activeGroupChat?.memberIds.length || 1,
+                  fromChatHeader: true,
+                });
+              }}
               className="flex items-center gap-2.5 min-w-0 text-left rounded-xl py-0.5 pr-1 hover:bg-white/10 transition-colors"
               aria-label="View contact info"
             >
@@ -5143,7 +5465,24 @@ export function ChatWorkspace() {
                     type="button"
                     role="menuitem"
                     onClick={() => {
-                      setShowContactInfoModal(true);
+                      const matchedContact = activePartner?.uid
+                        ? contacts.find((c) => c.contactUid === activePartner.uid)
+                        : undefined;
+                      const matchedDir = activePartner?.uid
+                        ? directoryProfiles.find((p) => p.uid === activePartner.uid)
+                        : undefined;
+                      openContactInfoProfile({
+                        uid: activePartner?.uid,
+                        name: currentTitle,
+                        phone: isGroup ? undefined : activePartner?.phone || matchedContact?.phoneMasked,
+                        avatar: isGroup ? undefined : activePartner?.avatar,
+                        about: isGroup ? activeGroupChat?.description : matchedDir?.about,
+                        country: isGroup ? undefined : matchedContact?.country || matchedDir?.country,
+                        isOnline: Boolean(rtdbPartnerPresence?.online || activePartner?.isOnline),
+                        isGroup,
+                        memberCount: isGroup ? activeGroupChat?.memberIds.length || 0 : undefined,
+                        fromChatHeader: true,
+                      });
                       setShowChatHeaderMenu(false);
                     }}
                     className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-sky-950/60 flex items-center gap-2.5 font-medium"
@@ -5750,11 +6089,9 @@ export function ChatWorkspace() {
                 const pollPayload = !isDeleted ? parsePkPollMessage(rawOriginal) : null;
                 const consentMeta = parseConsentProtectedMedia(rawOriginal);
                 const baseOriginal = consentMeta.cleanText;
-                const isConsentMediaRevealed =
-                  !consentMeta.isProtected || revealedConsentMediaIds.includes(msg.messageId);
-                const minorSafetyLocked =
-                  typeof window !== 'undefined' &&
-                  window.localStorage.getItem('pk_minor_safety_mode') === 'true';
+                // Private Chat Box media rule: never block or blur photos/videos users choose to send or view in private chat
+                const isConsentMediaRevealed = true;
+                const minorSafetyLocked = false;
                 const displayedText = msgMeta?.editedText
                   ? msgMeta.editedText
                   : showOrig
@@ -5947,7 +6284,20 @@ export function ChatWorkspace() {
                                   src={msg.mediaPreviewData}
                                   alt={msg.mediaName || 'Photo attachment'}
                                   className="rounded-xl max-h-64 w-full object-cover"
+                                  loading="lazy"
                                   referrerPolicy="no-referrer"
+                                  onError={(ev) => {
+                                    const imgEl = ev.currentTarget;
+                                    const retries = Number(imgEl.dataset.retryCount || '0');
+                                    const baseSrc = msg.mediaPreviewData || '';
+                                    if (retries < 2 && baseSrc.startsWith('https://')) {
+                                      imgEl.dataset.retryCount = String(retries + 1);
+                                      const sep = baseSrc.includes('?') ? '&' : '?';
+                                      window.setTimeout(() => {
+                                        imgEl.src = `${baseSrc}${sep}_pkretry=${Date.now()}`;
+                                      }, 650 * (retries + 1));
+                                    }
+                                  }}
                                 />
                               </button>
                               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
@@ -6086,6 +6436,19 @@ export function ChatWorkspace() {
                                   playsInline
                                   preload="metadata"
                                   className="rounded-xl max-h-64 w-full bg-black"
+                                  onError={(ev) => {
+                                    const videoEl = ev.currentTarget;
+                                    const retries = Number(videoEl.dataset.retryCount || '0');
+                                    const baseSrc = msg.mediaPreviewData || '';
+                                    if (retries < 2 && baseSrc.startsWith('https://')) {
+                                      videoEl.dataset.retryCount = String(retries + 1);
+                                      const sep = baseSrc.includes('?') ? '&' : '?';
+                                      window.setTimeout(() => {
+                                        videoEl.src = `${baseSrc}${sep}_pkretry=${Date.now()}`;
+                                        videoEl.load();
+                                      }, 750 * (retries + 1));
+                                    }
+                                  }}
                                 />
                               ) : (
                                 <div className="p-2.5 rounded-xl bg-black/10 dark:bg-white/10 flex items-center gap-2 text-xs font-medium">
@@ -6915,126 +7278,175 @@ export function ChatWorkspace() {
           )}
 
           {showAttachMenu && (
-            <div className="mb-2.5 p-3 rounded-2xl bg-[#dff1ff]/88 dark:bg-[#233138] backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-[#374248] grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-              <button
-                type="button"
-                onClick={() => sendLocationToChat('current')}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
-              >
-                <MapPin className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
-                <span>Location (லொகேஷன்)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  pendingConsentPresetRef.current = true;
-                  photoInputRef.current?.click();
-                }}
-                className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 hover:border-rose-500 flex items-center gap-2 font-semibold text-rose-800 dark:text-rose-200"
-              >
-                <EyeOff className="w-4 h-4 text-rose-600 shrink-0" />
-                <span>🔞 Sensitive Media (Blur &amp; Consent)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => sendLocationToChat('live_8h')}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
-              >
-                <Radio className="w-4 h-4 text-rose-500 shrink-0" />
-                <span>Live Location (8h Route)</span>
-              </button>
+            <div
+              role="menu"
+              aria-label="Chat attachment options"
+              className="max-w-4xl mx-auto mb-2.5 p-4 rounded-3xl pk-marble-surface border border-[#7dd3fc]/80 dark:border-[#374248] shadow-xl grid grid-cols-4 gap-y-4 gap-x-2 text-center"
+            >
+              {/* Row 1: Camera, Photos, Document, Location */}
               <button
                 type="button"
                 onClick={() => {
                   pendingConsentPresetRef.current = false;
-                  photoInputRef.current?.click();
-                }}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
-              >
-                <ImageIcon className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
-                <span>Gallery / Photos</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  pendingConsentPresetRef.current = false;
+                  setShowAttachMenu(false);
                   cameraInputRef.current?.click();
                 }}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+                className="flex flex-col items-center gap-1.5 group"
               >
-                <Camera className="w-4 h-4 text-blue-600 shrink-0" />
-                <span>Camera Photo</span>
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <Camera className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Camera
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => docInputRef.current?.click()}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-indigo-500 flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
-              >
-                <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
-                <span>Document (Anti-Virus Scanned)</span>
-              </button>
+
               <button
                 type="button"
                 onClick={() => {
                   pendingConsentPresetRef.current = false;
-                  videoInputRef.current?.click();
+                  setShowAttachMenu(false);
+                  photoInputRef.current?.click();
                 }}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-amber-500 flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+                className="flex flex-col items-center gap-1.5 group"
               >
-                <Film className="w-4 h-4 text-amber-600 shrink-0" />
-                <span>Video (Up to 4 Hours)</span>
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#7DD3FC] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <ImageIcon className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Photos
+                </span>
               </button>
+
               <button
                 type="button"
                 onClick={() => {
                   setShowAttachMenu(false);
-                  setShowTanglishCards((v) => !v);
+                  docInputRef.current?.click();
                 }}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+                className="flex flex-col items-center gap-1.5 group"
               >
-                <Smile className="w-4 h-4 text-[#0284c7] shrink-0" />
-                <span>3D Greeting Cards</span>
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <FileText className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Document
+                </span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  void sendLocationToChat('current');
+                }}
+                className="flex flex-col items-center gap-1.5 group"
+              >
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#7DD3FC] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <MapPin className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Location
+                </span>
+              </button>
+
+              {/* Row 2: Contact, Order, Catalog, Quick replies */}
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setAttachModalMode('contact');
+                }}
+                className="flex flex-col items-center gap-1.5 group"
+              >
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <User className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Contact
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setAttachModalMode('order');
+                }}
+                className="flex flex-col items-center gap-1.5 group"
+              >
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#7DD3FC] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <ShoppingBag className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Order
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setAttachModalMode('catalog');
+                }}
+                className="flex flex-col items-center gap-1.5 group"
+              >
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <Store className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Catalog
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setAttachModalMode('quick_replies');
+                }}
+                className="flex flex-col items-center gap-1.5 group"
+              >
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#7DD3FC] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <Zap className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Quick replies
+                </span>
+              </button>
+
+              {/* Row 3: Poll, Event */}
               <button
                 type="button"
                 onClick={() => {
                   setShowAttachMenu(false);
                   setShowPollModal(true);
                 }}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+                className="flex flex-col items-center gap-1.5 group"
               >
-                <BarChart3 className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
-                <span>Poll</span>
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <BarChart3 className="w-5 h-5" />
+                </span>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Poll
+                </span>
               </button>
+
               <button
                 type="button"
                 onClick={() => {
                   setShowAttachMenu(false);
-                  setSchedError(null);
-                  setShowScheduleModal(true);
+                  setAttachModalMode('event');
                 }}
-                className="p-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] hover:border-[#0284c7] flex items-center gap-2 font-semibold text-slate-800 dark:text-[#e9edef]"
+                className="flex flex-col items-center gap-1.5 group"
               >
-                <CalendarClock className="w-4 h-4 text-[#0284c7] shrink-0" />
-                <span>Schedule Wish</span>
-              </button>
-              <div className="p-2 rounded-xl bg-[#eef8ff]/90 dark:bg-[#111b21] border border-[#7dd3fc]/75 dark:border-[#2a3942] flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800 dark:text-[#e9edef]">
-                  <Flame className="w-4 h-4 text-amber-600 shrink-0" />
-                  <span>Disappearing</span>
+                <span className="w-12 h-12 rounded-2xl bg-[#E0F2FE] dark:bg-[#1E3A5F] border border-[#7DD3FC]/80 dark:border-[#38BDF8]/40 text-[#0369A1] dark:text-[#7DD3FC] flex items-center justify-center shadow-sm group-active:scale-95 transition-transform">
+                  <CalendarDays className="w-5 h-5" />
                 </span>
-                <select
-                  aria-label="Message disappearing timer"
-                  value={burnAfterSeconds}
-                  onChange={(e) => setBurnAfterSeconds(Number(e.target.value) as 0 | 30 | 300 | 3600)}
-                  className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#7dd3fc]/60 text-[11px] font-semibold text-slate-800 dark:text-slate-200"
-                >
-                  <option value={0}>Off</option>
-                  <option value={30}>30s</option>
-                  <option value={300}>5m</option>
-                  <option value={3600}>1h</option>
-                </select>
-              </div>
+                <span className="text-[11px] font-semibold text-slate-800 dark:text-[#E9EDEF] leading-tight">
+                  Event
+                </span>
+              </button>
             </div>
           )}
 
@@ -7690,7 +8102,7 @@ export function ChatWorkspace() {
           <input
             ref={photoInputRef}
             type="file"
-            accept="image/jpeg,image/jpg,image/png,image/webp,image/gif"
+            accept="image/*"
             onChange={handlePhotoSelection}
             className="hidden"
           />
@@ -7720,6 +8132,24 @@ export function ChatWorkspace() {
           {/* Exact WhatsApp Bottom Composer: 48px Rounded Glass Pill (Emoji | Message | Paperclip | Camera) + 48x48 Sky-Blue Glass Mic/Send */}
           {!(recording && recordLocked) && (
           <form onSubmit={handleSendText} className="max-w-4xl mx-auto flex items-center gap-[8px]">
+            <button
+              type="button"
+              disabled={attachingBusy}
+              onClick={() => {
+                setShowStickers(false);
+                setShowTanglishCards(false);
+                setShowAttachMenu((v) => !v);
+              }}
+              aria-label="Open attachment menu"
+              title="Attachments"
+              className={`w-[42px] h-[42px] rounded-full flex items-center justify-center shrink-0 border transition-all ${
+                showAttachMenu
+                  ? 'bg-[#0284C7] text-white border-[#0284C7] rotate-45 shadow-md'
+                  : 'bg-white/95 dark:bg-[#202C33]/95 text-[#0284C7] dark:text-[#38BDF8] border-sky-200/80 dark:border-white/10 hover:bg-sky-50 dark:hover:bg-white/10 shadow-xs'
+              }`}
+            >
+              <Plus className="w-[22px] h-[22px]" />
+            </button>
             <div className="flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]">
               <button
                 type="button"
@@ -8422,13 +8852,19 @@ export function ChatWorkspace() {
           role="dialog"
           aria-modal="true"
           aria-label="Contact info"
+          onClick={() => setShowContactInfoModal(false)}
           className="fixed inset-0 z-[76] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
         >
-          <div className="max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 pk-sky-glass-header flex items-center justify-between">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-sm w-full rounded-3xl bg-[#eef8ff]/95 dark:bg-[#111B21]/95 backdrop-blur-2xl border border-sky-200 dark:border-sky-800/60 shadow-2xl overflow-hidden"
+          >
+            <div className="px-5 py-4 pk-sky-glass-header text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <User className="w-5 h-5" />
-                <h3 className="text-base font-bold">{isGroup ? 'Group info' : 'Contact info'}</h3>
+                <h3 className="text-base font-bold">
+                  {contactProfileTarget?.isGroup ?? isGroup ? 'Group info' : 'Contact info'}
+                </h3>
               </div>
               <button
                 type="button"
@@ -8442,16 +8878,83 @@ export function ChatWorkspace() {
 
             <div className="p-5 space-y-4 text-xs">
               <div className="flex flex-col items-center text-center gap-2">
-                <UserAvatar src={activePartner?.avatar} name={currentTitle} isGroup={isGroup} size="lg" />
-                <p className="text-base font-bold text-[#111B21] dark:text-white">{currentTitle}</p>
-                <p className="text-[12px] text-[#0284C7] dark:text-[#38BDF8] font-medium">
-                  {isGroup
-                    ? `${activeGroupChat?.memberIds.length || 1} participants`
-                    : rtdbPartnerPresence?.online || activePartner?.isOnline
-                      ? 'online'
-                      : 'PK Chat Contact'}
+                <UserAvatar
+                  src={contactProfileTarget?.avatar || activePartner?.avatar}
+                  name={contactProfileTarget?.name || currentTitle}
+                  isGroup={contactProfileTarget?.isGroup ?? isGroup}
+                  size="lg"
+                />
+                <p className="text-lg font-bold text-[#111B21] dark:text-white">
+                  {contactProfileTarget?.name || currentTitle}
                 </p>
+                {!(contactProfileTarget?.isGroup ?? isGroup) ? (
+                  <>
+                    <p className="text-[13px] font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1.5">
+                      <Phone className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {contactProfileTarget?.phone ||
+                          (contactProfileLoading ? 'Loading profile...' : 'Phone number not set')}
+                      </span>
+                    </p>
+                    <p className="text-[12px] text-slate-600 dark:text-slate-300">
+                      {contactProfileTarget?.about ||
+                        (rtdbPartnerPresence?.online || activePartner?.isOnline
+                          ? 'Online on PK Chat'
+                          : contactProfileTarget?.country || 'PK Chat Contact')}
+                    </p>
+                  </>
+                ) : (
+                  <p className="text-[12px] text-[#0284C7] dark:text-[#38BDF8] font-medium">
+                    {activeGroupChat?.memberIds.length || 1} participants
+                  </p>
+                )}
               </div>
+
+              {/* WhatsApp-style Quick Actions: Message / Audio / Video */}
+              {!(contactProfileTarget?.isGroup ?? isGroup) && (
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowContactInfoModal(false)}
+                    className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-[#e0f2fe] hover:bg-[#bae6fd] dark:bg-[#0284c7]/20 dark:hover:bg-[#0284c7]/35 border border-[#7dd3fc]/70 dark:border-[#38bdf8]/40 text-[#0369a1] dark:text-[#38bdf8] font-semibold transition-colors"
+                  >
+                    <MessageSquare className="w-4 h-4" />
+                    <span>Message</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowContactInfoModal(false);
+                      launchOutgoingCall({
+                        targetUid: contactProfileTarget?.uid || activePartner?.uid,
+                        callType: 'audio',
+                        targetName: contactProfileTarget?.name || currentTitle,
+                        targetPhone: contactProfileTarget?.phone,
+                      });
+                    }}
+                    className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-[#0284c7] hover:bg-[#0369a1] text-white font-semibold transition-colors shadow-xs"
+                  >
+                    <Phone className="w-4 h-4" />
+                    <span>Audio</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowContactInfoModal(false);
+                      launchOutgoingCall({
+                        targetUid: contactProfileTarget?.uid || activePartner?.uid,
+                        callType: 'video',
+                        targetName: contactProfileTarget?.name || currentTitle,
+                        targetPhone: contactProfileTarget?.phone,
+                      });
+                    }}
+                    className="flex flex-col items-center justify-center gap-1.5 py-2.5 px-2 rounded-2xl bg-[#0369a1] hover:bg-[#075985] text-white font-semibold transition-colors shadow-xs"
+                  >
+                    <Video className="w-4 h-4" />
+                    <span>Video</span>
+                  </button>
+                </div>
+              )}
 
               <div className="space-y-2">
                 <button
@@ -8802,6 +9305,19 @@ export function ChatWorkspace() {
           </form>
         </div>
       )}
+
+      {/* 4-Column Chat "+" Attachment Modals (Contact Sharing, Order, Catalog, Quick Replies, Event) */}
+      <ChatAttachmentSheetModal
+        mode={attachModalMode}
+        onClose={() => setAttachModalMode(null)}
+        uid={userProfile?.uid || ''}
+        contacts={contacts}
+        directoryProfiles={directoryProfiles}
+        directChats={directChats}
+        emergencyContacts={emergencyContacts}
+        onSendMessageText={handleSendAttachmentText}
+        onInsertDraftText={(draft) => setMessageInput(draft)}
+      />
 
       {/* Edit Sent Message Modal */}
       {editingMsg && (

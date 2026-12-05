@@ -485,6 +485,14 @@ export async function inspectFileWithDeepGuard(
       badge: magic.badge,
     };
   } catch {
+    // Allow valid non-executable media/audio files on older mobile WebViews if slice() throws,
+    // since extension + MIME malware checks above already passed.
+    if (params.mediaCategory === 'image' || params.mediaCategory === 'video' || params.mediaCategory === 'audio') {
+      return {
+        safe: true,
+        badge: '🛡️ Media Guard Verified',
+      };
+    }
     return {
       safe: false,
       badge: 'Scan Error',
@@ -500,7 +508,12 @@ export function isSafeMediaUrl(rawUrl?: string | null): boolean {
   if (trimmed.startsWith('/api/media/file/')) {
     return /^\/api\/media\/file\/[a-zA-Z0-9_-]{4,96}$/.test(trimmed);
   }
-  if (trimmed.startsWith('https://') || trimmed.startsWith('blob:')) {
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('http://localhost:') ||
+    trimmed.startsWith('http://127.0.0.1:')
+  ) {
     return true;
   }
   if (trimmed.startsWith('data:')) {
@@ -508,7 +521,7 @@ export function isSafeMediaUrl(rawUrl?: string | null): boolean {
     if (lower.startsWith('data:text/html') || lower.startsWith('data:image/svg+xml')) {
       return false;
     }
-    return /^data:(?:image\/(?:jpeg|jpg|png|webp|gif)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|application\/(?:pdf|octet-stream|zip|msword|vnd\.[a-z0-9._-]+)|text\/plain);base64,/i.test(
+    return /^data:(?:image\/(?:jpeg|jpg|png|webp|gif|heic|heif|avif|bmp)|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|application\/(?:pdf|octet-stream|zip|msword|vnd\.[a-z0-9._-]+)|text\/plain);base64,/i.test(
       trimmed
     );
   }

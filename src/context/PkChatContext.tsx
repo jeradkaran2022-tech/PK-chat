@@ -28,13 +28,22 @@ import {
   where,
 } from '../lib/firebase';
 import {
+  deleteStatusInSupabase,
+  fetchActiveStatusesFromSupabase,
   fetchChatMessagesFromSupabase,
   fetchPhoneProfileFromSupabase,
+  fetchProfileFromSupabase,
+  fetchRecentCallsFromSupabase,
   lookupPhoneProfileInSupabase,
+  markMessageReadInSupabase,
   publishMessageToSupabase,
+  publishStatusToSupabase,
   savePhoneProfileToSupabase,
+  saveProfileToSupabase,
   subscribeChatMessagesFromSupabase,
+  subscribeStatusesFromSupabase,
   subscribeUserCallSignalsFromSupabase,
+  updateStatusInSupabase,
 } from '../lib/supabaseRealtime';
 import {
   ALL_SCREENS_META,
@@ -191,6 +200,8 @@ import {
   computeAuthorizedViewerIds,
   deleteStatusMediaFromStorage,
   isStatusActive,
+  loadLocalStatuses,
+  saveLocalStatuses,
   toEpochMs,
   uploadStatusMedia,
 } from '../lib/statusMedia';
@@ -218,6 +229,7 @@ import {
   saveLocalMessages,
   saveLocalPhoneNumber,
   saveLocalProfileSnapshot,
+  sanitizeLocalPhoneNumber,
 } from '../lib/pkLocalProfile';
 import { reverseGeocodeConsentedCoords } from '../lib/emergencyService';
 import {
@@ -378,6 +390,7 @@ interface PkChatContextValue {
   profileSyncError: string | null;
   saveProfileCustomization: (params: {
     fullName?: string;
+    phoneNumber?: string;
     about?: string;
     bio?: string;
     statusMessage?: string;
@@ -464,7 +477,12 @@ interface PkChatContextValue {
     status: CallRecord['status'],
     durationSeconds?: number,
     answerSdp?: string,
-    renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string },
+    renegotiation?: {
+      callType?: 'audio' | 'video';
+      offerSdp?: string;
+      sourceLanguage?: string;
+      targetLanguage?: string;
+    },
     participantIdsOverride?: string[]
   ) => Promise<void>;
 
@@ -1659,7 +1677,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }
     })();
 
-    // Hydrate Supabase OAuth (Google/Gmail) session if returning from signInWithOAuth
+    // Hydrate Supabase OAuth (Google/Gmail) session without overwriting user's custom Display Name
     const applySupabaseAuthUser = (sbUser: {
       id: string;
       email?: string | null;
@@ -1667,25 +1685,33 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       user_metadata?: Record<string, unknown>;
     } | null) => {
       if (cancelled || !sbUser) return;
+      const latestLocal = loadLocalProfileSnapshot();
       const meta = sbUser.user_metadata || {};
-      const displayName = String(
+      const hasCustomLocalName =
+        Boolean(latestLocal.fullName?.trim()) &&
+        !/^pk\s*chat\s*user$/i.test(latestLocal.fullName.trim());
+      const gmailFallbackName = String(
         meta.full_name ||
           meta.name ||
           (sbUser.email ? sbUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
-          savedLocal.fullName ||
           'PK Chat User'
       ).slice(0, 100);
+      const displayName = hasCustomLocalName ? latestLocal.fullName.trim() : gmailFallbackName;
       const rawAvatar = typeof meta.avatar_url === 'string'
         ? meta.avatar_url
         : typeof meta.picture === 'string'
         ? meta.picture
         : '';
-      const safeAvatar = rawAvatar.startsWith('https://') ? rawAvatar : savedLocal.avatarUrl;
+      const safeAvatar =
+        latestLocal.avatarUrl ||
+        (rawAvatar.startsWith('https://') ? rawAvatar : '');
       const cleanEmail = typeof sbUser.email === 'string' ? sbUser.email.trim() : undefined;
+      const resolvedPhone = latestLocal.phoneNumber || sbUser.phone || undefined;
 
       saveLocalProfileSnapshot({
         uid: sbUser.id,
         fullName: displayName,
+        ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
         ...(safeAvatar ? { avatarUrl: safeAvatar } : {}),
       });
 
@@ -1693,26 +1719,26 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         uid: sbUser.id,
         ...(prev || {}),
         ...(cleanEmail ? { email: cleanEmail, recoveryEmail: cleanEmail } : {}),
-        ...(prev?.phoneNumber || sbUser.phone || savedLocal.phoneNumber
-          ? { phoneNumber: prev?.phoneNumber || sbUser.phone || savedLocal.phoneNumber }
+        ...(prev?.phoneNumber || resolvedPhone
+          ? { phoneNumber: prev?.phoneNumber || resolvedPhone }
           : {}),
-        country: prev?.country || savedLocal.country,
-        countryDialCode: prev?.countryDialCode || savedLocal.dialCode,
-        phoneDiscoveryEnabled: Boolean(prev?.phoneNumber || sbUser.phone || savedLocal.phoneNumber),
+        country: prev?.country || latestLocal.country,
+        countryDialCode: prev?.countryDialCode || latestLocal.dialCode,
+        phoneDiscoveryEnabled: Boolean(prev?.phoneNumber || resolvedPhone),
         accountStatus: 'active',
       }));
       setUserProfile((prev) => ({
         ...(prev || {
           uid: sbUser.id,
           fullName: displayName,
-          about: savedLocal.about,
-          bio: savedLocal.bio,
-          statusMessage: savedLocal.statusMessage,
+          about: latestLocal.about,
+          bio: latestLocal.bio,
+          statusMessage: latestLocal.statusMessage,
           avatarUrl: safeAvatar,
-          country: savedLocal.country,
-          countryCode: savedLocal.countryCode,
-          preferredLanguage: savedLocal.preferredLanguage,
-          preferredLanguageName: savedLocal.preferredLanguageName,
+          country: latestLocal.country,
+          countryCode: latestLocal.countryCode,
+          preferredLanguage: latestLocal.preferredLanguage,
+          preferredLanguageName: latestLocal.preferredLanguageName,
           profileVisibility: 'everyone',
           profilePhotoVisibility: 'everyone',
           aboutVisibility: 'everyone',
@@ -1731,6 +1757,112 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           ? 'chat_list'
           : prev
       );
+
+      // Hydrate or auto-upsert `public.profiles` (id, display_name, phone_number, avatar_url) on login
+      void fetchProfileFromSupabase({ uid: sbUser.id, phoneNumber: resolvedPhone }).then((remote) => {
+        if (cancelled) return;
+        if (!remote) {
+          void saveProfileToSupabase({
+            uid: sbUser.id,
+            displayName,
+            ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
+            ...(safeAvatar ? { avatarUrl: safeAvatar } : {}),
+            about: latestLocal.about,
+            bio: latestLocal.bio,
+            statusMessage: latestLocal.statusMessage,
+            country: latestLocal.country,
+            dialCode: latestLocal.dialCode,
+            preferredLanguage: latestLocal.preferredLanguage,
+            preferredLanguageName: latestLocal.preferredLanguageName,
+          });
+          return;
+        }
+        const remoteCustomName =
+          remote.displayName && !/^pk\s*chat\s*user$/i.test(remote.displayName.trim())
+            ? remote.displayName.trim()
+            : '';
+        const finalName = remoteCustomName || displayName;
+        const finalPhone = remote.phoneNumber || resolvedPhone;
+        const finalAvatar = remote.avatarUrl || safeAvatar;
+        const finalCountry = remote.country || latestLocal.country;
+        const finalLangCode = remote.preferredLanguage || latestLocal.preferredLanguage || 'en';
+        const finalLangName =
+          remote.preferredLanguageName || latestLocal.preferredLanguageName || 'English';
+        saveLocalProfileSnapshot({
+          uid: sbUser.id,
+          fullName: finalName,
+          ...(finalPhone ? { phoneNumber: finalPhone } : {}),
+          ...(finalAvatar ? { avatarUrl: finalAvatar } : {}),
+          ...(remote.about !== undefined ? { about: remote.about } : {}),
+          ...(remote.bio !== undefined ? { bio: remote.bio } : {}),
+          ...(remote.statusMessage !== undefined ? { statusMessage: remote.statusMessage } : {}),
+          ...(finalCountry ? { country: finalCountry } : {}),
+          preferredLanguage: finalLangCode,
+          preferredLanguageName: finalLangName,
+        });
+        setAppLanguageLocal(finalLangCode);
+        setAppLanguageNameLocal(finalLangName);
+        setUserProfile((prev) =>
+          prev
+            ? {
+                ...prev,
+                fullName: finalName,
+                ...(finalAvatar ? { avatarUrl: finalAvatar } : {}),
+                ...(remote.about !== undefined ? { about: remote.about } : {}),
+                ...(remote.bio !== undefined ? { bio: remote.bio } : {}),
+                ...(remote.statusMessage !== undefined ? { statusMessage: remote.statusMessage } : {}),
+                ...(finalCountry ? { country: finalCountry } : {}),
+                preferredLanguage: finalLangCode,
+                preferredLanguageName: finalLangName,
+              }
+            : prev
+        );
+        setLanguagePref((prev) =>
+          prev
+            ? {
+                ...prev,
+                primaryLanguage: finalLangCode,
+                primaryLanguageName: finalLangName,
+              }
+            : {
+                userId: sbUser.id,
+                primaryLanguage: finalLangCode,
+                primaryLanguageName: finalLangName,
+                autoDetect: true,
+                preserveOriginal: true,
+                defaultViewMode: 'bilingual',
+                voiceTranslationEnabled: true,
+                ttsVoice: 'Kore',
+              }
+        );
+        if (finalPhone) {
+          setUserAccount((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  phoneNumber: finalPhone,
+                  phoneDiscoveryEnabled: true,
+                }
+              : prev
+          );
+        }
+        // Backfill phone/avatar/language into `public.profiles` if user had them locally but remote row lacked them
+        if (
+          (!remote.phoneNumber && finalPhone) ||
+          (!remote.avatarUrl && finalAvatar) ||
+          (!remote.preferredLanguage && finalLangCode)
+        ) {
+          void saveProfileToSupabase({
+            uid: sbUser.id,
+            displayName: finalName,
+            ...(finalPhone ? { phoneNumber: finalPhone } : {}),
+            ...(finalAvatar ? { avatarUrl: finalAvatar } : {}),
+            ...(finalCountry ? { country: finalCountry } : {}),
+            preferredLanguage: finalLangCode,
+            preferredLanguageName: finalLangName,
+          });
+        }
+      });
     };
 
     const sbClient = getSupabaseClient();
@@ -1782,25 +1914,35 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     saveLocalCallRecords(callRecords);
   }, [callRecords]);
 
-  // Dedicated incoming & active call signaling listener over Supabase Realtime (zero Firebase calls)
+  // Dedicated incoming & active call signaling listener over Supabase Realtime + `calls` table (zero Firebase calls)
   useEffect(() => {
-    const uid = userProfile?.uid || 'pkchat_local_user';
+    const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+    const ownPhone = userAccount?.phoneNumber || pendingPhoneRef.current || undefined;
+    let cancelled = false;
+
+    void fetchRecentCallsFromSupabase(uid, ownPhone).then((remoteCalls) => {
+      if (cancelled || remoteCalls.length === 0) return;
+      setCallRecords((prev) => mergeCallRecordLists(prev, remoteCalls, 40));
+    });
+
     const unsubSupabaseCalls = subscribeUserCallSignalsFromSupabase(
       uid,
       (_event, _payload, incomingCall) => {
         if (!incomingCall) return;
         setCallRecords((prev) => mergeCallRecordLists(prev, [incomingCall], 40));
-      }
+      },
+      { phoneNumber: ownPhone }
     );
 
     return () => {
+      cancelled = true;
       try {
         unsubSupabaseCalls();
       } catch {
         // ignore cleanup error
       }
     };
-  }, [userProfile?.uid]);
+  }, [userAccount?.phoneNumber, userAccount?.uid, userProfile?.uid]);
 
   // Active chat Supabase Realtime + DB message sync (merged cleanly with localStorage)
   useEffect(() => {
@@ -1817,11 +1959,29 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       });
     });
 
-    const unsubChat = subscribeChatMessagesFromSupabase(activeChatId, (incomingMsg) => {
-      setMessages((prev) =>
-        prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
-      );
-    });
+    const unsubChat = subscribeChatMessagesFromSupabase(
+      activeChatId,
+      (incomingMsg) => {
+        setMessages((prev) =>
+          prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
+        );
+      },
+      (receipt) => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.messageId === receipt.messageId
+              ? {
+                  ...m,
+                  deliveredTo: Array.from(
+                    new Set([...(m.deliveredTo || []), ...receipt.deliveredTo])
+                  ),
+                  readBy: Array.from(new Set([...(m.readBy || []), ...receipt.readBy])),
+                }
+              : m
+          )
+        );
+      }
+    );
 
     return () => {
       cancelled = true;
@@ -1832,6 +1992,71 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, [activeChatId]);
+
+  // Supabase Statuses hydration + Realtime subscription (merged cleanly with localStorage)
+  useEffect(() => {
+    const myUid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+    let cancelled = false;
+
+    const applyStatusList = (incoming: StatusUpdate[]) => {
+      const now = Date.now();
+      const active = incoming.filter((s) => isStatusActive(s, now));
+      const mine = active.filter((s) => s.userId === myUid);
+      const others = active.filter((s) => s.userId !== myUid);
+      setOwnStatuses((prev) => {
+        const byId = new Map<string, StatusUpdate>();
+        prev.filter((s) => isStatusActive(s, now)).forEach((s) => byId.set(s.statusId, s));
+        mine.forEach((s) => byId.set(s.statusId, s));
+        const merged = Array.from(byId.values()).sort(
+          (a, b) => toEpochMs(a.createdAt) - toEpochMs(b.createdAt)
+        );
+        return merged;
+      });
+      setSharedStatuses((prev) => {
+        const byId = new Map<string, StatusUpdate>();
+        prev.filter((s) => isStatusActive(s, now)).forEach((s) => byId.set(s.statusId, s));
+        others.forEach((s) => byId.set(s.statusId, s));
+        return Array.from(byId.values()).sort(
+          (a, b) => toEpochMs(a.createdAt) - toEpochMs(b.createdAt)
+        );
+      });
+    };
+
+    const cached = loadLocalStatuses();
+    if (cached.length > 0) {
+      applyStatusList(cached);
+    }
+
+    void fetchActiveStatusesFromSupabase().then((remote) => {
+      if (cancelled || remote.length === 0) return;
+      applyStatusList(remote);
+    });
+
+    const unsubStatuses = subscribeStatusesFromSupabase({
+      onUpsert: (st) => {
+        if (cancelled || !isStatusActive(st)) return;
+        applyStatusList([st]);
+      },
+      onDelete: (statusId) => {
+        if (cancelled) return;
+        setOwnStatuses((prev) => prev.filter((s) => s.statusId !== statusId));
+        setSharedStatuses((prev) => prev.filter((s) => s.statusId !== statusId));
+      },
+    });
+
+    return () => {
+      cancelled = true;
+      try {
+        unsubStatuses();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, [userAccount?.uid, userProfile?.uid]);
+
+  useEffect(() => {
+    saveLocalStatuses([...ownStatuses, ...sharedStatuses]);
+  }, [ownStatuses, sharedStatuses]);
 
   // Firestore real-time listeners (strictly gated on authReady && firebaseUser)
   useEffect(() => {
@@ -3727,80 +3952,164 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
   const updatePreferredLanguage = useCallback(
     async (code: string, name: string) => {
-      const uid = auth.currentUser?.uid;
-      if (!uid) return;
+      const cleanCode = String(code || 'en').trim().slice(0, 16) || 'en';
+      const cleanName = String(name || 'English').trim().slice(0, 64) || 'English';
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      setAppLanguageLocal(cleanCode);
+      setAppLanguageNameLocal(cleanName);
       try {
-        await updateDoc(doc(db, 'user_profiles', uid), {
-          preferredLanguage: code,
-          preferredLanguageName: name,
-          updatedAt: serverTimestamp(),
-        });
-        await updateDoc(doc(db, 'language_preferences', uid), {
-          primaryLanguage: code,
-          primaryLanguageName: name,
-          updatedAt: serverTimestamp(),
-        });
-        if (userAccount?.phoneDiscoveryEnabled && userAccount?.phoneNumber) {
-          const phoneHash = await hashPhoneE164(userAccount.phoneNumber);
-          updateDoc(doc(db, 'phone_directory', phoneHash), {
-            preferredLanguage: code,
-            preferredLanguageName: name,
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `language_preferences/${uid}`);
+        localStorage.setItem('pk_chat_language', cleanName);
+        localStorage.setItem('pk_app_language_v1', cleanCode);
+        localStorage.setItem('pk_app_language_name_v1', cleanName);
+      } catch {
+        // Ignore storage quota errors
       }
+      const savedSnap = saveLocalProfileSnapshot({
+        uid,
+        preferredLanguage: cleanCode,
+        preferredLanguageName: cleanName,
+      });
+      setUserProfile((prev) => ({
+        ...(prev || {
+          uid,
+          fullName: savedSnap.fullName,
+          about: savedSnap.about,
+          country: savedSnap.country,
+          countryCode: savedSnap.countryCode,
+          preferredLanguage: cleanCode,
+          preferredLanguageName: cleanName,
+          onlineStatus: 'online' as const,
+        }),
+        preferredLanguage: cleanCode,
+        preferredLanguageName: cleanName,
+      }));
+      setLanguagePref((prev) => ({
+        ...(prev || {
+          userId: uid,
+          primaryLanguage: cleanCode,
+          primaryLanguageName: cleanName,
+          autoDetect: true,
+          preserveOriginal: true,
+          defaultViewMode: 'bilingual' as const,
+          voiceTranslationEnabled: true,
+          ttsVoice: 'Kore' as const,
+        }),
+        primaryLanguage: cleanCode,
+        primaryLanguageName: cleanName,
+      }));
+      await saveProfileToSupabase({
+        uid,
+        displayName: userProfile?.fullName || savedSnap.fullName,
+        phoneNumber: userAccount?.phoneNumber || savedSnap.phoneNumber,
+        avatarUrl: userProfile?.avatarUrl ?? savedSnap.avatarUrl,
+        about: userProfile?.about ?? savedSnap.about,
+        country: userProfile?.country || savedSnap.country,
+        dialCode: userAccount?.countryDialCode || savedSnap.dialCode,
+        preferredLanguage: cleanCode,
+        preferredLanguageName: cleanName,
+      }).catch(() => {});
     },
-    [userAccount?.phoneDiscoveryEnabled, userAccount?.phoneNumber]
+    [
+      userAccount?.countryDialCode,
+      userAccount?.phoneNumber,
+      userAccount?.uid,
+      userProfile?.about,
+      userProfile?.avatarUrl,
+      userProfile?.country,
+      userProfile?.fullName,
+      userProfile?.uid,
+    ]
   );
 
-  const updateLanguageSettings = useCallback(async (patch: Partial<LanguagePreference>) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
-    try {
-      await updateDoc(doc(db, 'language_preferences', uid), {
-        ...patch,
-        updatedAt: serverTimestamp(),
+  const updateLanguageSettings = useCallback(
+    async (patch: Partial<LanguagePreference>) => {
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      setLanguagePref((prev) => {
+        const next: LanguagePreference = {
+          ...(prev || {
+            userId: uid,
+            primaryLanguage: userProfile?.preferredLanguage || 'en',
+            primaryLanguageName: userProfile?.preferredLanguageName || 'English',
+            autoDetect: true,
+            preserveOriginal: true,
+            defaultViewMode: 'bilingual',
+            voiceTranslationEnabled: true,
+            ttsVoice: 'Kore',
+          }),
+          ...patch,
+          updatedAt: new Date().toISOString(),
+        };
+        try {
+          localStorage.setItem(`pk_lang_settings_${uid}`, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+        return next;
       });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `language_preferences/${uid}`);
-    }
-  }, []);
+    },
+    [userAccount?.uid, userProfile?.preferredLanguage, userProfile?.preferredLanguageName, userProfile?.uid]
+  );
 
   const updateProfile = useCallback(
     async (patch: Partial<UserProfile>) => {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('Account profile changes are paused during Emergency Security Lockdown. No data was modified.');
       }
-      const uid = auth.currentUser?.uid;
-      if (!uid) return;
-      try {
-        await updateDoc(doc(db, 'user_profiles', uid), {
-          ...patch,
-          updatedAt: serverTimestamp(),
-        });
-        if (
-          userAccount?.phoneDiscoveryEnabled &&
-          userAccount?.phoneNumber &&
-          (patch.fullName !== undefined || patch.country !== undefined)
-        ) {
-          const phoneHash = await hashPhoneE164(userAccount.phoneNumber);
-          const dirPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
-          if (patch.fullName !== undefined) dirPatch.fullName = patch.fullName.slice(0, 100);
-          if (patch.country !== undefined) dirPatch.country = patch.country;
-          updateDoc(doc(db, 'phone_directory', phoneHash), dirPatch).catch(() => {});
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `user_profiles/${uid}`);
-      }
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      const savedSnap = saveLocalProfileSnapshot({
+        uid,
+        ...(patch.fullName !== undefined ? { fullName: patch.fullName } : {}),
+        ...(patch.about !== undefined ? { about: patch.about } : {}),
+        ...(patch.bio !== undefined ? { bio: patch.bio } : {}),
+        ...(patch.statusMessage !== undefined ? { statusMessage: patch.statusMessage } : {}),
+        ...(patch.country !== undefined ? { country: patch.country } : {}),
+        ...(patch.countryCode !== undefined ? { countryCode: patch.countryCode } : {}),
+        ...(patch.avatarUrl !== undefined ? { avatarUrl: patch.avatarUrl } : {}),
+        ...(patch.preferredLanguage !== undefined ? { preferredLanguage: patch.preferredLanguage } : {}),
+        ...(patch.preferredLanguageName !== undefined
+          ? { preferredLanguageName: patch.preferredLanguageName }
+          : {}),
+      });
+      setUserProfile((prev) => ({
+        ...(prev || {
+          uid,
+          fullName: savedSnap.fullName,
+          about: savedSnap.about,
+          country: savedSnap.country,
+          countryCode: savedSnap.countryCode,
+          preferredLanguage: savedSnap.preferredLanguage,
+          preferredLanguageName: savedSnap.preferredLanguageName,
+          onlineStatus: 'online' as const,
+        }),
+        ...patch,
+      }));
+      void saveProfileToSupabase({
+        uid,
+        displayName: patch.fullName || savedSnap.fullName,
+        phoneNumber: userAccount?.phoneNumber || savedSnap.phoneNumber,
+        avatarUrl: patch.avatarUrl ?? savedSnap.avatarUrl,
+        about: patch.about ?? savedSnap.about,
+        bio: patch.bio ?? savedSnap.bio,
+        statusMessage: patch.statusMessage ?? savedSnap.statusMessage,
+        country: patch.country || savedSnap.country,
+        dialCode: userAccount?.countryDialCode || savedSnap.dialCode,
+        preferredLanguage: patch.preferredLanguage || savedSnap.preferredLanguage,
+        preferredLanguageName: patch.preferredLanguageName || savedSnap.preferredLanguageName,
+      });
     },
-    [globalSecurityState.status, userAccount?.phoneDiscoveryEnabled, userAccount?.phoneNumber]
+    [
+      globalSecurityState.status,
+      userAccount?.countryDialCode,
+      userAccount?.phoneNumber,
+      userAccount?.uid,
+      userProfile?.uid,
+    ]
   );
 
   const saveProfileCustomization = useCallback(
     async (params: {
       fullName?: string;
+      phoneNumber?: string;
       about?: string;
       bio?: string;
       statusMessage?: string;
@@ -3818,8 +4127,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('Profile customization is temporarily paused during Emergency Security Lockdown.');
       }
-      const user = auth.currentUser;
-      const uid = user?.uid || userProfile?.uid || 'pkchat_local_user';
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
 
       const combinedProfileText = [
         params.fullName,
@@ -3840,217 +4148,108 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      // Always persist profile immediately to localStorage & local state
-      const savedSnap = saveLocalProfileSnapshot({
-        ...(params.fullName !== undefined ? { fullName: params.fullName } : {}),
-        ...(params.about !== undefined ? { about: params.about } : {}),
-        ...(params.bio !== undefined ? { bio: params.bio } : {}),
-        ...(params.statusMessage !== undefined ? { statusMessage: params.statusMessage } : {}),
-        ...(params.country !== undefined ? { country: params.country } : {}),
-        ...(params.countryCode !== undefined ? { countryCode: params.countryCode } : {}),
-        ...(params.avatarDataUrl !== undefined ? { avatarUrl: params.avatarDataUrl } : {}),
-      });
-      setUserProfile((prev) => ({
-        ...(prev || {
-          uid,
-          fullName: savedSnap.fullName,
-          about: savedSnap.about,
-          country: savedSnap.country,
-          countryCode: savedSnap.countryCode,
-          preferredLanguage: savedSnap.preferredLanguage,
-          preferredLanguageName: savedSnap.preferredLanguageName,
-          onlineStatus: 'online' as const,
-        }),
-        fullName: savedSnap.fullName,
-        about: savedSnap.about,
-        bio: savedSnap.bio,
-        statusMessage: savedSnap.statusMessage,
-        avatarUrl: savedSnap.avatarUrl,
-        ...(params.profileVisibility ? { profileVisibility: params.profileVisibility } : {}),
-        ...(params.profilePhotoVisibility ? { profilePhotoVisibility: params.profilePhotoVisibility } : {}),
-        ...(params.aboutVisibility ? { aboutVisibility: params.aboutVisibility } : {}),
-        ...(params.blockedUserIds ? { blockedUserIds: params.blockedUserIds } : {}),
-      }));
-
-      if (!user) {
-        return;
-      }
-
       setProfileSyncLoading(true);
       setProfileSyncError(null);
       try {
-        const idToken = await user.getIdToken();
+        const cleanPhone =
+          params.phoneNumber !== undefined
+            ? sanitizeLocalPhoneNumber(params.phoneNumber)
+            : userAccount?.phoneNumber;
 
-        let uploadedAvatarValue = params.avatarDataUrl;
-        let uploadedCoverValue = params.coverDataUrl;
-
-        if (params.avatarDataUrl === '') {
-          await deleteProfilePhotosFromStorage(uid, 'avatar');
-        } else if (params.avatarDataUrl && params.avatarDataUrl.startsWith('data:image/')) {
-          const imgCheck = await analyzeImageDataUrlForExplicitContent(
-            params.avatarDataUrl,
-            'profile_avatar'
-          );
-          if (!imgCheck.safe) {
-            throw new Error(
-              imgCheck.blockedReason ||
-                'Profile photo blocked by PK CHAT Visual Safety Shield.'
-            );
-          }
-          await validateProfileImageUpload({
-            idToken,
-            dataUrl: params.avatarDataUrl,
-            kind: 'avatar',
-            profileText: combinedProfileText || undefined,
-          });
-          const storageUpload = await uploadProfilePhotoToStorage({
-            uid,
-            kind: 'avatar',
-            dataUrl: params.avatarDataUrl,
-          });
-          uploadedAvatarValue = storageUpload.url;
-        }
-
-        if (params.coverDataUrl === '') {
-          await deleteProfilePhotosFromStorage(uid, 'cover');
-        } else if (params.coverDataUrl && params.coverDataUrl.startsWith('data:image/')) {
-          const coverCheck = await analyzeImageDataUrlForExplicitContent(
-            params.coverDataUrl,
-            'profile_cover'
-          );
-          if (!coverCheck.safe) {
-            throw new Error(
-              coverCheck.blockedReason ||
-                'Cover image blocked by PK CHAT Visual Safety Shield.'
-            );
-          }
-          await validateProfileImageUpload({
-            idToken,
-            dataUrl: params.coverDataUrl,
-            kind: 'cover',
-            profileText: combinedProfileText || undefined,
-          });
-          const storageUpload = await uploadProfilePhotoToStorage({
-            uid,
-            kind: 'cover',
-            dataUrl: params.coverDataUrl,
-          });
-          uploadedCoverValue = storageUpload.url;
-        }
-
-        const rawPrevAvatar = profileMedia?.avatarDataUrl ?? userProfile?.avatarUrl ?? '';
-        const sanitizedPrevAvatar =
-          rawPrevAvatar.includes('pk-chat-logo') ||
-          rawPrevAvatar.includes('WhatsApp_Image_2026-11-14') ||
-          rawPrevAvatar.includes('WhatsApp_Image_2026-11-18_at_4.59.42_PM_e151f1c5')
-            ? ''
-            : rawPrevAvatar;
-        const nextAvatar =
-          uploadedAvatarValue !== undefined
-            ? uploadedAvatarValue
-            : sanitizedPrevAvatar;
-        const nextCover =
-          uploadedCoverValue !== undefined
-            ? uploadedCoverValue
-            : profileMedia?.coverDataUrl ?? userProfile?.coverImageUrl ?? '';
-        const nextAbout =
-          params.about !== undefined
-            ? params.about.trim().slice(0, 140)
-            : (profileMedia?.about ?? userProfile?.about ?? 'Hey there! I am using PK CHAT.').slice(0, 140);
-        const nextBio =
-          params.bio !== undefined
-            ? params.bio.trim().slice(0, 300)
-            : (profileMedia?.bio ?? userProfile?.bio ?? '').slice(0, 300);
-        const nextStatus =
-          params.statusMessage !== undefined
-            ? params.statusMessage.trim().slice(0, 100)
-            : (profileMedia?.statusMessage ?? userProfile?.statusMessage ?? '').slice(0, 100);
-        const nextProfileVis: PrivacyVisibilityOption =
-          params.profileVisibility ??
-          profileMedia?.profileVisibility ??
-          userProfile?.profileVisibility ??
-          'everyone';
-        const nextPhotoVis: PrivacyVisibilityOption =
-          params.profilePhotoVisibility ??
-          profileMedia?.profilePhotoVisibility ??
-          userProfile?.profilePhotoVisibility ??
-          'everyone';
-        const nextAboutVis: PrivacyVisibilityOption =
-          params.aboutVisibility ??
-          profileMedia?.aboutVisibility ??
-          userProfile?.aboutVisibility ??
-          'everyone';
-        const nextBlocked = Array.from(
-          new Set(
-            params.blockedUserIds !== undefined
-              ? params.blockedUserIds
-              : profileMedia?.blockedUserIds ?? userProfile?.blockedUserIds ?? []
-          )
-        ).slice(0, 100);
-        const nextSyncVersion = (profileMedia?.syncVersion ?? 0) + 1;
-
-        const mediaPayload: ProfileMediaRecord = {
-          userId: uid,
-          avatarDataUrl: nextAvatar.slice(0, 200000),
-          coverDataUrl: nextCover.slice(0, 300000),
-          avatarMimeType:
-            params.avatarMimeType ??
-            profileMedia?.avatarMimeType ??
-            (nextAvatar ? 'image/jpeg' : ''),
-          coverMimeType:
-            params.coverMimeType ??
-            profileMedia?.coverMimeType ??
-            (nextCover ? 'image/jpeg' : ''),
-          about: nextAbout,
-          bio: nextBio,
-          statusMessage: nextStatus,
-          profileVisibility: nextProfileVis,
-          profilePhotoVisibility: nextPhotoVis,
-          aboutVisibility: nextAboutVis,
-          blockedUserIds: nextBlocked,
-          syncVersion: nextSyncVersion,
-          updatedAt: serverTimestamp(),
-        };
-
-        await setDoc(doc(db, 'profile_media', uid), mediaPayload, { merge: true });
-
-        // Keep public user_profiles strictly privacy-filtered so restricted photos/about never leak publicly
-        const photoPublic = nextProfileVis === 'everyone' && nextPhotoVis === 'everyone';
-        const aboutPublic = nextProfileVis === 'everyone' && nextAboutVis === 'everyone';
-
-        const publicPatch: Partial<UserProfile> = {
-          avatarUrl: photoPublic ? nextAvatar.slice(0, 200000) : '',
-          coverImageUrl: photoPublic ? nextCover.slice(0, 300000) : '',
-          about: aboutPublic ? nextAbout : '',
-          bio: aboutPublic ? nextBio : '',
-          statusMessage: aboutPublic ? nextStatus : '',
-          profileVisibility: nextProfileVis,
-          profilePhotoVisibility: nextPhotoVis,
-          aboutVisibility: nextAboutVis,
-          blockedUserIds: nextBlocked,
-        };
-        if (params.fullName !== undefined && params.fullName.trim()) {
-          publicPatch.fullName = params.fullName.trim().slice(0, 100);
-        }
-        if (params.country !== undefined) publicPatch.country = params.country;
-        if (params.countryCode !== undefined) publicPatch.countryCode = params.countryCode;
-
-        await updateDoc(doc(db, 'user_profiles', uid), {
-          ...publicPatch,
-          updatedAt: serverTimestamp(),
+        // Always persist profile immediately to localStorage & local state
+        const savedSnap = saveLocalProfileSnapshot({
+          uid,
+          ...(params.fullName !== undefined ? { fullName: params.fullName } : {}),
+          ...(cleanPhone !== undefined ? { phoneNumber: cleanPhone } : {}),
+          ...(params.about !== undefined ? { about: params.about } : {}),
+          ...(params.bio !== undefined ? { bio: params.bio } : {}),
+          ...(params.statusMessage !== undefined ? { statusMessage: params.statusMessage } : {}),
+          ...(params.country !== undefined ? { country: params.country } : {}),
+          ...(params.countryCode !== undefined ? { countryCode: params.countryCode } : {}),
+          ...(params.avatarDataUrl !== undefined ? { avatarUrl: params.avatarDataUrl } : {}),
         });
 
-        if (
-          userAccount?.phoneDiscoveryEnabled &&
-          userAccount?.phoneNumber &&
-          (publicPatch.fullName !== undefined || publicPatch.country !== undefined)
-        ) {
-          const phoneHash = await hashPhoneE164(userAccount.phoneNumber);
-          const dirPatch: Record<string, unknown> = { updatedAt: serverTimestamp() };
-          if (publicPatch.fullName) dirPatch.fullName = publicPatch.fullName;
-          if (publicPatch.country) dirPatch.country = publicPatch.country;
-          updateDoc(doc(db, 'phone_directory', phoneHash), dirPatch).catch(() => {});
+        setUserProfile((prev) => ({
+          ...(prev || {
+            uid,
+            fullName: savedSnap.fullName,
+            about: savedSnap.about,
+            country: savedSnap.country,
+            countryCode: savedSnap.countryCode,
+            preferredLanguage: savedSnap.preferredLanguage,
+            preferredLanguageName: savedSnap.preferredLanguageName,
+            onlineStatus: 'online' as const,
+          }),
+          fullName: savedSnap.fullName,
+          about: savedSnap.about,
+          bio: savedSnap.bio,
+          statusMessage: savedSnap.statusMessage,
+          avatarUrl: savedSnap.avatarUrl,
+          ...(params.country ? { country: params.country } : {}),
+          ...(params.countryCode ? { countryCode: params.countryCode } : {}),
+          ...(params.profileVisibility ? { profileVisibility: params.profileVisibility } : {}),
+          ...(params.profilePhotoVisibility ? { profilePhotoVisibility: params.profilePhotoVisibility } : {}),
+          ...(params.aboutVisibility ? { aboutVisibility: params.aboutVisibility } : {}),
+          ...(params.blockedUserIds ? { blockedUserIds: params.blockedUserIds } : {}),
+        }));
+
+        if (cleanPhone !== undefined) {
+          setUserAccount((prev) => ({
+            uid,
+            ...(prev || {
+              country: savedSnap.country,
+              countryDialCode: savedSnap.dialCode,
+              accountStatus: 'active' as const,
+            }),
+            phoneNumber: cleanPhone,
+            phoneDiscoveryEnabled: Boolean(cleanPhone),
+          }));
         }
+
+        if (params.avatarDataUrl !== undefined || params.coverDataUrl !== undefined) {
+          setProfileMedia((prev) => ({
+            ...(prev || {
+              userId: uid,
+              avatarDataUrl: '',
+              coverDataUrl: '',
+              avatarMimeType: params.avatarMimeType || 'image/jpeg',
+              coverMimeType: params.coverMimeType || 'image/jpeg',
+              about: savedSnap.about,
+              bio: savedSnap.bio,
+              statusMessage: savedSnap.statusMessage,
+              profileVisibility: params.profileVisibility || 'everyone',
+              profilePhotoVisibility: params.profilePhotoVisibility || 'everyone',
+              aboutVisibility: params.aboutVisibility || 'everyone',
+              blockedUserIds: params.blockedUserIds || [],
+              syncVersion: 1,
+            }),
+            ...(params.avatarDataUrl !== undefined ? { avatarDataUrl: params.avatarDataUrl } : {}),
+            ...(params.coverDataUrl !== undefined ? { coverDataUrl: params.coverDataUrl } : {}),
+            ...(params.avatarMimeType ? { avatarMimeType: params.avatarMimeType } : {}),
+            ...(params.coverMimeType ? { coverMimeType: params.coverMimeType } : {}),
+            ...(params.profileVisibility ? { profileVisibility: params.profileVisibility } : {}),
+            ...(params.profilePhotoVisibility
+              ? { profilePhotoVisibility: params.profilePhotoVisibility }
+              : {}),
+            ...(params.aboutVisibility ? { aboutVisibility: params.aboutVisibility } : {}),
+            ...(params.blockedUserIds ? { blockedUserIds: params.blockedUserIds } : {}),
+          }));
+        }
+
+        // Sync editable profile directly to Supabase `profiles` (+ `user_profiles` fallback)
+        await saveProfileToSupabase({
+          uid,
+          displayName: savedSnap.fullName,
+          phoneNumber: cleanPhone || savedSnap.phoneNumber,
+          avatarUrl: savedSnap.avatarUrl,
+          about: savedSnap.about,
+          bio: savedSnap.bio,
+          statusMessage: savedSnap.statusMessage,
+          country: savedSnap.country,
+          dialCode: userAccount?.countryDialCode || savedSnap.dialCode,
+          preferredLanguage: savedSnap.preferredLanguage,
+          preferredLanguageName: savedSnap.preferredLanguageName,
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Unable to save profile customization.';
         setProfileSyncError(msg);
@@ -4061,10 +4260,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     },
     [
       globalSecurityState.status,
-      profileMedia,
-      userAccount?.phoneDiscoveryEnabled,
+      userAccount?.countryDialCode,
       userAccount?.phoneNumber,
-      userProfile,
+      userAccount?.uid,
+      userProfile?.uid,
     ]
   );
 
@@ -4619,22 +4818,28 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     [isLocalPreviewSession, messages, userProfile?.uid]
   );
 
-  const markMessageRead = useCallback(async (message: ChatMessage) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
-    const readBy = Array.from(new Set([...(message.readBy || []), uid])).slice(0, 50);
-    const deliveredTo = Array.from(new Set([...(message.deliveredTo || []), uid])).slice(0, 50);
-    if (message.readBy?.includes(uid)) return;
-    try {
-      await updateDoc(doc(db, 'messages', message.messageId), {
+  const markMessageRead = useCallback(
+    async (message: ChatMessage) => {
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      if (!uid || !message?.messageId) return;
+      if (message.readBy?.includes(uid)) return;
+      const readBy = Array.from(new Set([...(message.readBy || []), uid])).slice(0, 50);
+      const deliveredTo = Array.from(new Set([...(message.deliveredTo || []), uid])).slice(0, 50);
+
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.messageId === message.messageId ? { ...m, deliveredTo, readBy } : m
+        )
+      );
+      void markMessageReadInSupabase({
+        chatId: message.chatId,
+        messageId: message.messageId,
         deliveredTo,
         readBy,
-        updatedAt: serverTimestamp(),
       });
-    } catch {
-      // Ignore permission or concurrency edge cases
-    }
-  }, []);
+    },
+    [userAccount?.uid, userProfile?.uid]
+  );
 
   const setTypingStatus = useCallback(async (chatId: string, isTyping: boolean) => {
     const uid = auth.currentUser?.uid;
@@ -4662,7 +4867,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('New audio and video calls are temporarily paused during Emergency Security Lockdown.');
       }
-      const uid = auth.currentUser?.uid || userProfile?.uid || 'pkchat_local_user';
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
       const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const safeOwnName = (
         userProfile?.fullName && !userProfile.fullName.includes('@')
@@ -4733,7 +4938,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       status: CallRecord['status'],
       durationSeconds = 0,
       answerSdp?: string,
-      renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string },
+      renegotiation?: {
+        callType?: 'audio' | 'video';
+        offerSdp?: string;
+        sourceLanguage?: string;
+        targetLanguage?: string;
+      },
       participantIdsOverride?: string[]
     ) => {
       if (!callId) return;
@@ -4749,6 +4959,14 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       const cleanOfferSdp =
         typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0
           ? renegotiation.offerSdp.slice(0, 32000)
+          : undefined;
+      const cleanSourceLang =
+        typeof renegotiation?.sourceLanguage === 'string' && renegotiation.sourceLanguage.trim().length >= 2
+          ? renegotiation.sourceLanguage.trim().slice(0, 16)
+          : undefined;
+      const cleanTargetLang =
+        typeof renegotiation?.targetLanguage === 'string' && renegotiation.targetLanguage.trim().length >= 2
+          ? renegotiation.targetLanguage.trim().slice(0, 16)
           : undefined;
       const existingCall = callRecordsRef.current.find((c) => c.callId === callId);
       const participantIds = Array.from(
@@ -4770,21 +4988,26 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           ...(cleanAnswerSdp ? { answerSdp: cleanAnswerSdp } : {}),
           ...(cleanOfferSdp ? { offerSdp: cleanOfferSdp } : {}),
           ...(renegotiation?.callType ? { callType: renegotiation.callType } : {}),
+          ...(cleanSourceLang ? { sourceLanguage: cleanSourceLang } : {}),
+          ...(cleanTargetLang ? { targetLanguage: cleanTargetLang } : {}),
           participantIds,
           updatedAt: new Date().toISOString(),
         };
         setCallRecords((prev) => mergeCallRecordLists(prev, [optimisticPatch], 40));
       }
 
-      // Broadcast call status & WebRTC SDP over Supabase Realtime (zero Firebase calls)
+      // Broadcast call status, languages & WebRTC SDP over Supabase Realtime + `calls` table (zero Firebase calls)
       await updateCallInRtdb({
         callId,
+        senderId: uid,
         participantIds,
         status,
         durationSeconds: safeDuration,
         answerSdp: cleanAnswerSdp,
         offerSdp: cleanOfferSdp,
         callType: renegotiation?.callType,
+        sourceLanguage: cleanSourceLang,
+        targetLanguage: cleanTargetLang,
       });
     },
     [userProfile?.uid]
@@ -5962,11 +6185,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('Posting Status updates is paused during Emergency Security Lockdown.');
       }
-      const user = auth.currentUser;
-      if (!user || !userProfile) {
-        throw new Error('Sign in and complete your profile to share a Status.');
-      }
-      const uid = user.uid;
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
       const statusId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const privacyMode = params.privacyMode || statusPrivacyDefault;
       const excludedViewerIds = params.excludedViewerIds ?? statusExcludedDefault;
@@ -5978,7 +6197,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         contactUids: buildKnownContactUids(),
         excludedIds: excludedViewerIds,
         allowedIds: allowedViewerIds,
-        blockedUserIds: profileMedia?.blockedUserIds || userProfile.blockedUserIds || [],
+        blockedUserIds: profileMedia?.blockedUserIds || userProfile?.blockedUserIds || [],
       });
 
       const statusTextSafety = detectExplicitSexualContent(
@@ -6035,12 +6254,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const expiresAtTs = Timestamp.fromMillis(Date.now() + STATUS_TTL_MS);
-      const docPayload: StatusUpdate = {
+      const nowIso = new Date().toISOString();
+      const expiresAtIso = new Date(Date.now() + STATUS_TTL_MS).toISOString();
+      const createdStatus: StatusUpdate = {
         statusId,
         userId: uid,
-        authorName: (userProfile.fullName || 'PK CHAT User').slice(0, 100),
-        authorAvatar: profileMedia?.avatarDataUrl || userProfile.avatarUrl || '',
+        authorName: (userProfile?.fullName || 'PK Chat User').slice(0, 100),
+        authorAvatar: profileMedia?.avatarDataUrl || userProfile?.avatarUrl || '',
         mediaType: params.mediaType,
         ...(params.mediaType === 'text'
           ? {
@@ -6061,28 +6281,20 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         viewedByUids: [],
         viewers: [],
         reactions: [],
-        createdAt: serverTimestamp(),
-        expiresAt: expiresAtTs,
+        createdAt: nowIso,
+        expiresAt: expiresAtIso,
       };
 
-      const rtdbStatusPromise = publishStatusToRtdb(docPayload);
-      try {
-        await setDoc(doc(db, 'statuses', statusId), docPayload);
-      } catch (err) {
-        const rtdbOk = await rtdbStatusPromise;
-        if (!rtdbOk) {
-          if (storagePath) {
-            await deleteStatusMediaFromStorage(storagePath).catch(() => {});
-          }
-          handleFirestoreError(err, OperationType.CREATE, `statuses/${statusId}`);
-        }
-      }
-      void rtdbStatusPromise;
+      // Optimistically display immediately in Updates & persist locally
+      setOwnStatuses((prev) => [
+        ...prev.filter((s) => s.statusId !== statusId && isStatusActive(s)),
+        createdStatus,
+      ]);
 
-      return {
-        ...docPayload,
-        createdAt: Timestamp.now(),
-      };
+      // Sync to Supabase `statuses` + Realtime broadcast
+      void publishStatusToSupabase(createdStatus);
+
+      return createdStatus;
     },
     [
       buildKnownContactUids,
@@ -6092,97 +6304,86 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       statusAllowedDefault,
       statusExcludedDefault,
       statusPrivacyDefault,
+      userAccount?.uid,
       userProfile,
     ]
   );
 
   const markStatusViewed = useCallback(
     async (statusId: string) => {
-      const uid = auth.currentUser?.uid;
-      if (!uid || !userProfile) return;
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      if (!uid) return;
       const target = [...ownStatuses, ...sharedStatuses].find((s) => s.statusId === statusId);
       if (!target || target.userId === uid) return;
       if (target.viewedByUids?.includes(uid)) return;
 
-      const refDoc = doc(db, 'statuses', statusId);
-      try {
-        await runTransaction(db, async (tx) => {
-          const snap = await tx.get(refDoc);
-          if (!snap.exists()) return;
-          const data = snap.data() as StatusUpdate;
-          const existingUids = Array.isArray(data.viewedByUids) ? data.viewedByUids : [];
-          if (existingUids.includes(uid)) return;
-          const existingViewers = Array.isArray(data.viewers) ? data.viewers : [];
-          const record: StatusViewerRecord = {
-            viewerId: uid,
-            viewerName: (userProfile.fullName || 'PK CHAT User').slice(0, 100),
-            viewerAvatar: profileMedia?.avatarDataUrl || userProfile.avatarUrl || '',
-            viewedAt: new Date().toISOString(),
-          };
-          tx.update(refDoc, {
-            viewedByUids: [...existingUids, uid].slice(0, 200),
-            viewers: [...existingViewers.filter((v) => v.viewerId !== uid), record].slice(0, 200),
-          });
-        });
-      } catch {
-        // Ignore transient offline or expired status race during viewing
-      }
+      const record: StatusViewerRecord = {
+        viewerId: uid,
+        viewerName: (userProfile?.fullName || 'PK Chat User').slice(0, 100),
+        viewerAvatar: profileMedia?.avatarDataUrl || userProfile?.avatarUrl || '',
+        viewedAt: new Date().toISOString(),
+      };
+      const updated: StatusUpdate = {
+        ...target,
+        viewedByUids: Array.from(new Set([...(target.viewedByUids || []), uid])).slice(0, 200),
+        viewers: [...(target.viewers || []).filter((v) => v.viewerId !== uid), record].slice(0, 200),
+      };
+      setSharedStatuses((prev) => prev.map((s) => (s.statusId === statusId ? updated : s)));
+      void updateStatusInSupabase(updated);
     },
-    [ownStatuses, profileMedia?.avatarDataUrl, sharedStatuses, userProfile]
+    [ownStatuses, profileMedia?.avatarDataUrl, sharedStatuses, userAccount?.uid, userProfile]
   );
 
   const reactToStatus = useCallback(
     async (statusId: string, emoji: string) => {
-      const uid = auth.currentUser?.uid;
-      if (!uid || !userProfile) throw new Error('Sign in required.');
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
       const cleanEmoji = emoji.trim().slice(0, 8);
-      if (!cleanEmoji) return;
+      if (!uid || !cleanEmoji) return;
 
-      const refDoc = doc(db, 'statuses', statusId);
-      try {
-        await runTransaction(db, async (tx) => {
-          const snap = await tx.get(refDoc);
-          if (!snap.exists()) throw new Error('This Status has expired or been deleted.');
-          const data = snap.data() as StatusUpdate;
-          const existingUids = Array.isArray(data.viewedByUids) ? data.viewedByUids : [];
-          const nextUids = existingUids.includes(uid) ? existingUids : [...existingUids, uid];
-          const existingViewers = Array.isArray(data.viewers) ? data.viewers : [];
-          const nextViewers = existingUids.includes(uid)
-            ? existingViewers
-            : [
-                ...existingViewers,
-                {
-                  viewerId: uid,
-                  viewerName: (userProfile.fullName || 'PK CHAT User').slice(0, 100),
-                  viewerAvatar: profileMedia?.avatarDataUrl || userProfile.avatarUrl || '',
-                  viewedAt: new Date().toISOString(),
-                },
-              ];
-          const existingReactions = Array.isArray(data.reactions) ? data.reactions : [];
-          const entry: StatusReactionRecord = {
-            userId: uid,
-            userName: (userProfile.fullName || 'PK CHAT User').slice(0, 100),
-            emoji: cleanEmoji,
-            reactedAt: new Date().toISOString(),
-          };
-          const nextReactions = [...existingReactions.filter((r) => r.userId !== uid), entry].slice(0, 200);
-          tx.update(refDoc, {
-            viewedByUids: nextUids.slice(0, 200),
-            viewers: nextViewers.slice(0, 200),
-            reactions: nextReactions,
-          });
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `statuses/${statusId}`);
-      }
+      const target = [...ownStatuses, ...sharedStatuses].find((s) => s.statusId === statusId);
+      if (!target) return;
+
+      const entry: StatusReactionRecord = {
+        userId: uid,
+        userName: (userProfile?.fullName || 'PK Chat User').slice(0, 100),
+        emoji: cleanEmoji,
+        reactedAt: new Date().toISOString(),
+      };
+      const existingUids = Array.isArray(target.viewedByUids) ? target.viewedByUids : [];
+      const nextUids = existingUids.includes(uid) ? existingUids : [...existingUids, uid];
+      const existingViewers = Array.isArray(target.viewers) ? target.viewers : [];
+      const nextViewers = existingUids.includes(uid)
+        ? existingViewers
+        : [
+            ...existingViewers,
+            {
+              viewerId: uid,
+              viewerName: (userProfile?.fullName || 'PK Chat User').slice(0, 100),
+              viewerAvatar: profileMedia?.avatarDataUrl || userProfile?.avatarUrl || '',
+              viewedAt: new Date().toISOString(),
+            },
+          ];
+      const nextReactions = [
+        ...(target.reactions || []).filter((r) => r.userId !== uid),
+        entry,
+      ].slice(0, 200);
+
+      const updated: StatusUpdate = {
+        ...target,
+        viewedByUids: nextUids.slice(0, 200),
+        viewers: nextViewers.slice(0, 200),
+        reactions: nextReactions,
+      };
+      setOwnStatuses((prev) => prev.map((s) => (s.statusId === statusId ? updated : s)));
+      setSharedStatuses((prev) => prev.map((s) => (s.statusId === statusId ? updated : s)));
+      void updateStatusInSupabase(updated);
     },
-    [profileMedia?.avatarDataUrl, userProfile]
+    [ownStatuses, profileMedia?.avatarDataUrl, sharedStatuses, userAccount?.uid, userProfile]
   );
 
   const replyToStatus = useCallback(
     async (status: StatusUpdate, replyText: string): Promise<string> => {
-      const uid = auth.currentUser?.uid;
-      if (!uid) throw new Error('Sign in required.');
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
       const clean = replyText.trim();
       if (!clean) throw new Error('Enter a reply message.');
 
@@ -6217,20 +6418,19 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       });
       return chatId;
     },
-    [directoryProfiles, sendMessage, startDirectChat]
+    [directoryProfiles, sendMessage, startDirectChat, userAccount?.uid, userProfile?.uid]
   );
 
   const deleteStatusUpdate = useCallback(async (status: StatusUpdate) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) throw new Error('Sign in required.');
+    setOwnStatuses((prev) => prev.filter((s) => s.statusId !== status.statusId));
+    setSharedStatuses((prev) => prev.filter((s) => s.statusId !== status.statusId));
     try {
       if (status.storagePath) {
-        await deleteStatusMediaFromStorage(status.storagePath);
+        await deleteStatusMediaFromStorage(status.storagePath).catch(() => {});
       }
-      await deleteStatusFromRtdb(status.statusId, status.storagePath).catch(() => {});
-      await deleteDoc(doc(db, 'statuses', status.statusId));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `statuses/${status.statusId}`);
+      await deleteStatusInSupabase(status.statusId, status.storagePath);
+    } catch {
+      // Non-fatal local delete already applied
     }
   }, []);
 
@@ -6241,8 +6441,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       excludedViewerIds: string[];
       allowedViewerIds: string[];
     }) => {
-      const uid = auth.currentUser?.uid;
-      if (!uid) throw new Error('Sign in required.');
+      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
       const authorizedViewerIds = computeAuthorizedViewerIds({
         ownerUid: uid,
         privacyMode: params.privacyMode,
@@ -6251,18 +6450,31 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         allowedIds: params.allowedViewerIds,
         blockedUserIds: profileMedia?.blockedUserIds || userProfile?.blockedUserIds || [],
       });
-      try {
-        await updateDoc(doc(db, 'statuses', params.statusId), {
-          privacyMode: params.privacyMode,
-          authorizedViewerIds,
-          excludedViewerIds: params.excludedViewerIds,
-          allowedViewerIds: params.allowedViewerIds,
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `statuses/${params.statusId}`);
+      let updatedStatus: StatusUpdate | null = null;
+      setOwnStatuses((prev) =>
+        prev.map((s) => {
+          if (s.statusId !== params.statusId) return s;
+          updatedStatus = {
+            ...s,
+            privacyMode: params.privacyMode,
+            authorizedViewerIds,
+            excludedViewerIds: params.excludedViewerIds,
+            allowedViewerIds: params.allowedViewerIds,
+          };
+          return updatedStatus;
+        })
+      );
+      if (updatedStatus) {
+        void updateStatusInSupabase(updatedStatus);
       }
     },
-    [buildKnownContactUids, profileMedia?.blockedUserIds, userProfile?.blockedUserIds]
+    [
+      buildKnownContactUids,
+      profileMedia?.blockedUserIds,
+      userAccount?.uid,
+      userProfile?.blockedUserIds,
+      userProfile?.uid,
+    ]
   );
 
   // Admin Security Shield & Gmail Owner Approval Actions

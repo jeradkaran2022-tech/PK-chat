@@ -142,7 +142,16 @@ export function loadLocalCallRecords(): CallRecord[] {
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.slice(0, 80) as CallRecord[];
+    return (parsed.slice(0, 80) as CallRecord[])
+      .filter((r) => Boolean(r && typeof r === 'object'))
+      .map((r, idx) => ({
+        ...r,
+        callId:
+          typeof r.callId === 'string' && r.callId.trim()
+            ? r.callId.trim()
+            : `local_call_${idx}_${Date.now()}`,
+        participantIds: Array.isArray(r.participantIds) ? r.participantIds : [],
+      }));
   } catch {
     return [];
   }
@@ -209,7 +218,19 @@ export function loadLocalContacts(uid: string): ContactRecord[] {
     try {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.slice(0, 120) as ContactRecord[];
+        return (parsed.slice(0, 120) as ContactRecord[])
+          .filter((c) => Boolean(c && typeof c === 'object'))
+          .map((c, idx) => ({
+            ...c,
+            id:
+              typeof c.id === 'string' && c.id.trim()
+                ? c.id.trim()
+                : `local_contact_id_${idx}`,
+            contactUid:
+              typeof c.contactUid === 'string' && c.contactUid.trim()
+                ? c.contactUid.trim()
+                : `local_contact_uid_${idx}`,
+          }));
       }
     } catch {
       // Fall through to built-in starter contacts

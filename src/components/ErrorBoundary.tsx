@@ -1,22 +1,26 @@
 import React from 'react';
 import { RefreshCw, ShieldAlert } from 'lucide-react';
 import { BRAND_LOGO_URL } from '../data/constants';
+import { handleRuntimeSelfHeal } from '../lib/runtimeSelfHealShield';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   message: string;
+  autoRetryCount: number;
 }
 
 export class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
+  private autoRecoverTimer: number | null = null;
+
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false, message: '', autoRetryCount: 0 };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
       hasError: true,
       message: error?.message || 'Unexpected network or rendering interruption.',
@@ -25,10 +29,33 @@ export class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
     console.error('PK CHAT UI Recovery Boundary caught error:', error, info);
+    const healed = handleRuntimeSelfHeal(error?.message || '');
+    // Automatically self-heal transient faults smoothly up to 2 times without losing user context
+    if (this.state.autoRetryCount < 2 && typeof window !== 'undefined') {
+      if (this.autoRecoverTimer) {
+        window.clearTimeout(this.autoRecoverTimer);
+      }
+      this.autoRecoverTimer = window.setTimeout(
+        () => {
+          this.setState((prev) => ({
+            hasError: false,
+            message: '',
+            autoRetryCount: prev.autoRetryCount + 1,
+          }));
+        },
+        healed ? 180 : 450
+      );
+    }
+  }
+
+  componentWillUnmount(): void {
+    if (this.autoRecoverTimer && typeof window !== 'undefined') {
+      window.clearTimeout(this.autoRecoverTimer);
+    }
   }
 
   private handleRecover = () => {
-    this.setState({ hasError: false, message: '' });
+    this.setState({ hasError: false, message: '', autoRetryCount: 0 });
   };
 
   private handleReload = () => {

@@ -7,6 +7,7 @@ import type { CallRecord } from '../types/pkchat';
 const CALL_STATUS_RANK: Record<CallRecord['status'], number> = {
   ringing: 0,
   active: 1,
+  declined: 2,
   missed: 2,
   ended: 2,
 };

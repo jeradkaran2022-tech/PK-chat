@@ -22,6 +22,7 @@ import {
   PhoneOff,
   Plus,
   RotateCcw,
+  RotateCw,
   Send,
   Settings,
   ShieldAlert,
@@ -33,6 +34,7 @@ import {
   Video,
   VideoOff,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { usePkChat } from '../context/PkChatContext';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
@@ -54,6 +56,7 @@ import {
   startOutgoingRingbackLoop,
   stopOutgoingRingbackLoop,
 } from '../lib/audioTones';
+import { setAndroidCallAudioMode } from '../lib/androidPermissions';
 import {
   DataPackageMode,
   evaluateOutgoingCallState,
@@ -70,21 +73,14 @@ import {
   evaluateClassSafetyContent,
 } from '../lib/securityShield';
 import {
-  auth,
-  collection,
-  db,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  writeBatch,
-} from '../lib/firebase';
+  broadcastLiveClassRoomEvent,
+  createLiveClassRoomInSupabase,
+  fetchActiveLiveClassRoomsFromSupabase,
+  generateLiveRoomCode,
+  LiveClassRoomRecord,
+  subscribeLiveClassRoomChannel,
+  subscribeLiveClassRoomsFromSupabase,
+} from '../lib/livekitClass';
 import { isStaticHostedWithoutApi, resolveApiUrl } from '../lib/api';
 
 const BOARD_COLORS = ['#0F172A', '#0284C7', '#38BDF8', '#DC2626', '#D97706', '#7C3AED'];
@@ -145,6 +141,7 @@ export function ClassWhiteboardView() {
   // Class media & live caption controls
   const [micMuted, setMicMuted] = useState<boolean>(false);
   const [cameraOff, setCameraOff] = useState<boolean>(true);
+  const [classCameraFacing, setClassCameraFacing] = useState<'user' | 'environment'>('user');
   const [beautyFilterEnabled, setBeautyFilterEnabled] = useState<boolean>(true);
   const [viewLayout, setViewLayout] = useState<'speaker' | 'grid'>('speaker');
   const [isScreenSharing, setIsScreenSharing] = useState<boolean>(false);
@@ -159,6 +156,8 @@ export function ClassWhiteboardView() {
   const [langSearch, setLangSearch] = useState<string>('');
   const [notice, setNotice] = useState<string | null>(null);
   const [liveVideoRoomOpen, setLiveVideoRoomOpen] = useState<boolean>(false);
+  const [activeLiveRooms, setActiveLiveRooms] = useState<LiveClassRoomRecord[]>([]);
+  const [creatingRoomBusy, setCreatingRoomBusy] = useState<boolean>(false);
 
   // Dedicated 4-Tab PK Live Class Hub + Isolated Class Messages + Class Calls + Class Settings
   const [liveClassTab, setLiveClassTab] = useState<'board' | 'messages' | 'calls' | 'settings'>('board');
@@ -246,208 +245,63 @@ export function ClassWhiteboardView() {
     return () => window.removeEventListener('pkchat-open-class-room', onOpenRoom);
   }, []);
 
-  // Join classroom & subscribe to real-time Firestore (classes/{roomId}/strokes + subtitles + room state)
-  // with optional Express SSE sync when running against a hosted backend
+  // Live Supabase `public.rooms` active classroom lobby (zero Firebase)
+  useEffect(() => {
+    let cancelled = false;
+    void fetchActiveLiveClassRoomsFromSupabase().then((rooms) => {
+      if (!cancelled) setActiveLiveRooms(rooms);
+    });
+    const unsubRooms = subscribeLiveClassRoomsFromSupabase({
+      onUpsert: (room) => {
+        setActiveLiveRooms((prev) => {
+          const filtered = prev.filter((r) => r.roomCode !== room.roomCode);
+          return [room, ...filtered].slice(0, 30);
+        });
+      },
+      onEnded: (endedCode) => {
+        setActiveLiveRooms((prev) => prev.filter((r) => r.roomCode !== endedCode));
+      },
+    });
+    return () => {
+      cancelled = true;
+      try {
+        unsubRooms();
+      } catch {
+        // ignore cleanup
+      }
+    };
+  }, []);
+
+  // Join classroom & subscribe to real-time Supabase Realtime whiteboard & room events
   useEffect(() => {
     let cancelled = false;
     let source: EventSource | null = null;
     const unsubs: Array<() => void> = [];
     const cleanRoomId = sanitizeClassRoomId(roomId);
-    const firebaseAuthedUid = auth.currentUser?.uid || null;
 
-    const connectFirestoreRoom = async () => {
-      if (!firebaseAuthedUid || !cleanRoomId) return;
-      const roomRef = doc(db, 'classes', cleanRoomId);
-      try {
-        const snap = await getDoc(roomRef).catch(() => null);
-        if (cancelled) return;
-        if (!snap?.exists() && role === 'teacher') {
-          await setDoc(roomRef, {
-            roomId: cleanRoomId,
-            hostUid: firebaseAuthedUid,
-            hostName: userName.slice(0, 100),
-            title: roomTitle.slice(0, 120),
-            status: 'active',
-            isLocked: false,
-            teacherLanguage: teacherLangCode.slice(0, 24),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-          await setDoc(doc(db, 'classes', cleanRoomId, 'participants', firebaseAuthedUid), {
-            uid: firebaseAuthedUid,
-            roomId: cleanRoomId,
-            name: userName.slice(0, 100),
-            role: 'host',
-            micOn: true,
-            camOn: false,
-            handRaised: false,
-            joinedAt: serverTimestamp(),
-          }).catch(() => {});
-        } else if (snap?.exists() && role === 'student') {
-          const selfPart = await getDoc(
-            doc(db, 'classes', cleanRoomId, 'participants', firebaseAuthedUid)
-          ).catch(() => null);
-          if (!selfPart?.exists() && snap.data()?.hostUid !== firebaseAuthedUid) {
-            await setDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', firebaseAuthedUid), {
-              uid: firebaseAuthedUid,
-              roomId: cleanRoomId,
-              name: userName.slice(0, 100),
-              requestedAt: serverTimestamp(),
-            }).catch(() => {});
-          }
-        }
-      } catch {
-        // Non-fatal fallback
-      }
-
-      if (cancelled) return;
-
-      // 1. Live Room State (title, isLocked, teacherLanguage, status)
-      const unsubRoom = onSnapshot(
-        roomRef,
-        (snap) => {
-          if (!snap.exists()) return;
-          const d = snap.data() as {
-            roomId?: string;
-            title?: string;
-            hostUid?: string;
-            hostName?: string;
-            status?: 'active' | 'ended';
-            isLocked?: boolean;
-            teacherLanguage?: string;
-          };
-          if (d.status === 'ended') {
-            setNotice(`PK Live Class ended by ${d.hostName || 'Host'}.`);
-            return;
-          }
-          if (typeof d.isLocked === 'boolean') setBoardLocked(d.isLocked);
-          if (d.title) setRoomTitle(d.title);
-          if (role === 'student' && d.teacherLanguage) {
-            setTeacherLangCode(d.teacherLanguage);
-          }
-          setRoomState((prev) => ({
-            roomId: d.roomId || cleanRoomId,
-            title: d.title || prev?.title || roomTitle,
-            meetingUrl: prev?.meetingUrl || buildClassMeetingUrl(cleanRoomId),
-            deepLinkUri: prev?.deepLinkUri || `pkchat://class/${cleanRoomId}`,
-            hostUid: d.hostUid || prev?.hostUid || firebaseAuthedUid,
-            hostName: d.hostName || prev?.hostName || userName,
-            teacherLanguage: d.teacherLanguage || prev?.teacherLanguage || teacherLangCode,
-            mediaTier: prev?.mediaTier || 'hd_1080p',
-            isLocked: Boolean(d.isLocked),
-            createdAt: prev?.createdAt || new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-            participants: prev?.participants || [],
-            strokes: prev?.strokes || [],
-            subtitles: prev?.subtitles || [],
-          }));
-        },
-        () => {
-          // Ignore permission/offline errors before admission
-        }
-      );
-      unsubs.push(unsubRoom);
-
-      // 2. Live Whiteboard Strokes (classes/{roomId}/strokes)
-      const strokesQ = query(
-        collection(db, 'classes', cleanRoomId, 'strokes'),
-        orderBy('createdAt', 'asc')
-      );
-      const unsubStrokes = onSnapshot(
-        strokesQ,
-        (snap) => {
-          const synced: WhiteboardStroke[] = [];
-          snap.docs.forEach((docSnap) => {
-            const raw = docSnap.data() as {
-              strokeId?: string;
-              authorUid?: string;
-              authorName?: string;
-              tool?: 'pen' | 'highlighter' | 'eraser';
-              color?: string;
-              width?: number;
-              pointsJson?: string;
-              createdAt?: { toDate?: () => Date };
-            };
-            let parsedPoints: WhiteboardPoint[] = [];
-            try {
-              parsedPoints = JSON.parse(raw.pointsJson || '[]') as WhiteboardPoint[];
-            } catch {
-              parsedPoints = [];
-            }
-            if (Array.isArray(parsedPoints) && parsedPoints.length > 0) {
-              synced.push({
-                strokeId: raw.strokeId || docSnap.id,
-                authorUid: raw.authorUid || '',
-                authorName: raw.authorName || 'Member',
-                tool: raw.tool || 'pen',
-                color: raw.color || '#0F172A',
-                width: typeof raw.width === 'number' ? raw.width : 4,
-                points: parsedPoints,
-                createdAt:
-                  raw.createdAt && typeof raw.createdAt.toDate === 'function'
-                    ? raw.createdAt.toDate().toISOString()
-                    : new Date().toISOString(),
-              });
-            }
-          });
-          setStrokes(synced);
-        },
-        () => {
-          // Ignore until admitted as host/participant
-        }
-      );
-      unsubs.push(unsubStrokes);
-
-      // 3. Live Subtitles (classes/{roomId}/subtitles)
-      const subtitlesQ = query(
-        collection(db, 'classes', cleanRoomId, 'subtitles'),
-        orderBy('createdAt', 'asc')
-      );
-      const unsubSubtitles = onSnapshot(
-        subtitlesQ,
-        (snap) => {
-          const nextSubs: ClassSubtitleEntry[] = [];
-          snap.docs.slice(-30).forEach((docSnap) => {
-            const raw = docSnap.data() as {
-              id?: string;
-              speakerUid?: string;
-              speakerName?: string;
-              speakerLanguageCode?: string;
-              listenerLanguageCode?: string;
-              originalText?: string;
-              translatedText?: string;
-              isPassThrough?: boolean;
-              latencyMs?: number;
-              createdAt?: { toDate?: () => Date };
-            };
-            const safety = evaluateClassSafetyContent(
-              `${raw.originalText || ''} ${raw.translatedText || ''}`
-            );
-            if (!safety.safe) return;
-            nextSubs.push({
-              id: raw.id || docSnap.id,
-              speakerUid: raw.speakerUid || '',
-              speakerName: raw.speakerName || 'Speaker',
-              speakerLanguageCode: raw.speakerLanguageCode || 'en',
-              listenerLanguageCode: raw.listenerLanguageCode || 'en',
-              originalText: raw.originalText || '',
-              translatedText: raw.translatedText || raw.originalText || '',
-              isPassThrough: Boolean(raw.isPassThrough),
-              lipSyncLatencyMs: typeof raw.latencyMs === 'number' ? raw.latencyMs : 0,
-              createdAt:
-                raw.createdAt && typeof raw.createdAt.toDate === 'function'
-                  ? raw.createdAt.toDate().toISOString()
-                  : new Date().toISOString(),
-            });
-          });
-          setSubtitles(nextSubs);
-        },
-        () => {
-          // Ignore until admitted
-        }
-      );
-      unsubs.push(unsubSubtitles);
-    };
+    const unsubSupabaseRoom = subscribeLiveClassRoomChannel(cleanRoomId, userUid, {
+      onWhiteboardStroke: (incomingStroke) => {
+        setStrokes((prev) =>
+          prev.some((s) => s.strokeId === incomingStroke.strokeId)
+            ? prev
+            : [...prev, incomingStroke]
+        );
+      },
+      onWhiteboardClear: () => {
+        setStrokes([]);
+      },
+      onWhiteboardUndo: (strokeIdToRemove) => {
+        setStrokes((prev) => prev.filter((s) => s.strokeId !== strokeIdToRemove));
+      },
+      onBoardLock: (locked) => {
+        setBoardLocked(locked);
+      },
+      onRoomEnded: () => {
+        setNotice('This PK Live Class has ended.');
+        setLiveVideoRoomOpen(false);
+      },
+    });
+    unsubs.push(unsubSupabaseRoom);
 
     const connectExpressRoom = async () => {
       if (isStaticHostedWithoutApi()) return;
@@ -477,10 +331,8 @@ export function ClassWhiteboardView() {
         setRoomState(data.room);
         setBoardLocked(Boolean(data.room.isLocked));
         setRoomTitle(data.room.title);
-        if (!firebaseAuthedUid) {
-          setStrokes(data.room.strokes || []);
-          setSubtitles(data.room.subtitles || []);
-        }
+        setStrokes(data.room.strokes || []);
+        setSubtitles(data.room.subtitles || []);
         if (role === 'student' && data.room.teacherLanguage) {
           setTeacherLangCode(data.room.teacherLanguage);
         }
@@ -491,10 +343,8 @@ export function ClassWhiteboardView() {
             const payload = JSON.parse((ev as MessageEvent).data) as { room: ClassRoomState };
             setRoomState(payload.room);
             setBoardLocked(Boolean(payload.room.isLocked));
-            if (!firebaseAuthedUid) {
-              setStrokes(payload.room.strokes || []);
-              setSubtitles(payload.room.subtitles || []);
-            }
+            setStrokes(payload.room.strokes || []);
+            setSubtitles(payload.room.subtitles || []);
           } catch {
             // ignore parse noise
           }
@@ -675,7 +525,6 @@ export function ClassWhiteboardView() {
       }
     };
 
-    void connectFirestoreRoom();
     void connectExpressRoom();
     return () => {
       cancelled = true;
@@ -684,7 +533,7 @@ export function ClassWhiteboardView() {
     };
   }, [roomId, userUid, userName, role, teacherLangCode, studentLangCode]);
 
-  // Camera lifecycle
+  // Camera lifecycle (supports Front / Back Camera Flip cleanly)
   useEffect(() => {
     if (cameraOff) {
       mediaStreamRef.current?.getVideoTracks().forEach((t) => t.stop());
@@ -694,7 +543,14 @@ export function ClassWhiteboardView() {
     }
     let cancelled = false;
     navigator.mediaDevices
-      ?.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })
+      ?.getUserMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          facingMode: { ideal: classCameraFacing },
+        },
+        audio: false,
+      })
       .then((stream) => {
         if (cancelled) {
           stream.getTracks().forEach((t) => t.stop());
@@ -716,7 +572,7 @@ export function ClassWhiteboardView() {
       mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
       mediaStreamRef.current = null;
     };
-  }, [cameraOff]);
+  }, [cameraOff, classCameraFacing]);
 
   useEffect(() => {
     return () => {
@@ -1411,7 +1267,7 @@ export function ClassWhiteboardView() {
     const strokeId = `strk_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
     const optimistic: WhiteboardStroke = {
       strokeId,
-      authorUid: auth.currentUser?.uid || userUid,
+      authorUid: userUid,
       authorName: userName,
       tool,
       color: penColor,
@@ -1421,28 +1277,16 @@ export function ClassWhiteboardView() {
     };
     setStrokes((prev) => [...prev, optimistic]);
 
-    // Primary real-time Firestore stroke write (classes/{roomId}/strokes/{strokeId})
-    if (auth.currentUser) {
-      try {
-        const compactPoints = points.slice(0, 600).map((pt) => ({
+    void broadcastLiveClassRoomEvent(cleanRoomId, 'wb-stroke', {
+      senderId: userUid,
+      stroke: {
+        ...optimistic,
+        points: points.slice(0, 600).map((pt) => ({
           x: Math.round(pt.x * 10000) / 10000,
           y: Math.round(pt.y * 10000) / 10000,
-        }));
-        await setDoc(doc(db, 'classes', cleanRoomId, 'strokes', strokeId), {
-          strokeId,
-          roomId: cleanRoomId,
-          authorUid: auth.currentUser.uid,
-          authorName: userName.slice(0, 100),
-          tool,
-          color: penColor.slice(0, 32),
-          width: Math.max(1, Math.min(64, Number(penWidth) || 4)),
-          pointsJson: JSON.stringify(compactPoints).slice(0, 60000),
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-fatal if user is in preview mode or awaiting host admission
-      }
-    }
+        })),
+      },
+    });
 
     if (isStaticHostedWithoutApi()) return;
 
@@ -1467,34 +1311,24 @@ export function ClassWhiteboardView() {
         setStrokes((prev) =>
           prev.map((s) => (s.strokeId === optimistic.strokeId ? json.stroke : s))
         );
-      } else if (!auth.currentUser) {
-        setStrokes((prev) => prev.filter((s) => s.strokeId !== optimistic.strokeId));
-        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-        if (errJson.error) setNotice(errJson.error);
       }
     } catch {
-      // keep local/Firestore stroke visible
+      // keep Supabase Realtime stroke visible
     }
   };
 
   const handleToggleLockBoard = async () => {
     const nextLocked = !boardLocked;
     const cleanRoomId = sanitizeClassRoomId(roomId);
-    if (auth.currentUser) {
-      try {
-        await updateDoc(doc(db, 'classes', cleanRoomId), {
-          isLocked: nextLocked,
-          updatedAt: serverTimestamp(),
-        });
-        setBoardLocked(nextLocked);
-        setNotice(nextLocked ? 'Whiteboard locked (host-only drawing).' : 'Whiteboard unlocked.');
-      } catch {
-        // Fallback to Express API below
-      }
-    }
+    setBoardLocked(nextLocked);
+    setNotice(nextLocked ? 'Whiteboard locked (host-only drawing).' : 'Whiteboard unlocked.');
+    void broadcastLiveClassRoomEvent(cleanRoomId, 'wb-lock', {
+      senderId: userUid,
+      locked: nextLocked,
+    });
     if (isStaticHostedWithoutApi()) return;
     try {
-      const res = await fetch(resolveApiUrl(`/api/class/${encodeURIComponent(roomId)}/lock`), {
+      await fetch(resolveApiUrl(`/api/class/${encodeURIComponent(roomId)}/lock`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -1502,13 +1336,6 @@ export function ClassWhiteboardView() {
         },
         body: JSON.stringify({ locked: nextLocked }),
       });
-      if (res.ok) {
-        setBoardLocked(nextLocked);
-        setNotice(nextLocked ? 'Whiteboard locked (host-only drawing).' : 'Whiteboard unlocked.');
-      } else if (!auth.currentUser) {
-        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-        setNotice(errJson.error || 'Only the class host can lock the board.');
-      }
     } catch {
       // ignore
     }
@@ -1517,29 +1344,22 @@ export function ClassWhiteboardView() {
   const handleUndoBoard = async () => {
     const cleanRoomId = sanitizeClassRoomId(roomId);
     const lastStroke = strokes[strokes.length - 1];
-    if (auth.currentUser && lastStroke) {
-      try {
-        await deleteDoc(doc(db, 'classes', cleanRoomId, 'strokes', lastStroke.strokeId));
-        setStrokes((prev) => prev.slice(0, -1));
-      } catch {
-        // Fallback below
-      }
+    if (lastStroke) {
+      setStrokes((prev) => prev.slice(0, -1));
+      void broadcastLiveClassRoomEvent(cleanRoomId, 'wb-undo', {
+        senderId: userUid,
+        strokeId: lastStroke.strokeId,
+      });
     }
     if (isStaticHostedWithoutApi()) return;
     try {
-      const res = await fetch(resolveApiUrl(`/api/class/${encodeURIComponent(roomId)}/whiteboard/undo`), {
+      await fetch(resolveApiUrl(`/api/class/${encodeURIComponent(roomId)}/whiteboard/undo`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(hostTokenRef.current ? { 'x-class-host-token': hostTokenRef.current } : {}),
         },
       });
-      if (res.ok) {
-        setStrokes((prev) => prev.slice(0, -1));
-      } else if (!auth.currentUser) {
-        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-        setNotice(errJson.error || 'Host permission required to undo board.');
-      }
     } catch {
       // ignore
     }
@@ -1547,32 +1367,19 @@ export function ClassWhiteboardView() {
 
   const handleClearBoard = async () => {
     const cleanRoomId = sanitizeClassRoomId(roomId);
-    if (auth.currentUser) {
-      try {
-        const snap = await getDocs(collection(db, 'classes', cleanRoomId, 'strokes'));
-        const batch = writeBatch(db);
-        snap.docs.forEach((d) => batch.delete(d.ref));
-        await batch.commit();
-        setStrokes([]);
-      } catch {
-        // Fallback below
-      }
-    }
+    setStrokes([]);
+    void broadcastLiveClassRoomEvent(cleanRoomId, 'wb-clear', {
+      senderId: userUid,
+    });
     if (isStaticHostedWithoutApi()) return;
     try {
-      const res = await fetch(resolveApiUrl(`/api/class/${encodeURIComponent(roomId)}/whiteboard/clear`), {
+      await fetch(resolveApiUrl(`/api/class/${encodeURIComponent(roomId)}/whiteboard/clear`), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(hostTokenRef.current ? { 'x-class-host-token': hostTokenRef.current } : {}),
         },
       });
-      if (res.ok) {
-        setStrokes([]);
-      } else if (!auth.currentUser) {
-        const errJson = (await res.json().catch(() => ({}))) as { error?: string };
-        setNotice(errJson.error || 'Host permission required to clear board.');
-      }
     } catch {
       // ignore
     }
@@ -1590,77 +1397,44 @@ export function ClassWhiteboardView() {
   };
 
   const handleCreateNewClass = async () => {
-    if (isStaticHostedWithoutApi() || auth.currentUser) {
-      const newRoomId = sanitizeClassRoomId(
-        `pkc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
-      );
-      if (auth.currentUser) {
-        try {
-          await setDoc(doc(db, 'classes', newRoomId), {
-            roomId: newRoomId,
-            hostUid: auth.currentUser.uid,
-            hostName: userName.slice(0, 100),
-            title: roomTitle.slice(0, 120),
-            status: 'active',
-            isLocked: false,
-            teacherLanguage: teacherLangCode.slice(0, 24),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          await setDoc(doc(db, 'classes', newRoomId, 'participants', auth.currentUser.uid), {
-            uid: auth.currentUser.uid,
-            roomId: newRoomId,
-            name: userName.slice(0, 100),
-            role: 'host',
-            micOn: true,
-            camOn: false,
-            handRaised: false,
-            joinedAt: serverTimestamp(),
-          });
-        } catch {
-          // Proceed with roomId switch
-        }
-      }
-      setRoomId(newRoomId);
-      setNotice(`New meeting room ready: ${buildClassMeetingUrl(newRoomId)}`);
-      if (isStaticHostedWithoutApi()) return;
-    }
-
+    if (creatingRoomBusy) return;
+    setCreatingRoomBusy(true);
     try {
-      const res = await fetch(resolveApiUrl('/api/class/create'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: roomTitle,
-          hostUid: userUid,
-          hostName: userName,
-          teacherLanguage: teacherLangCode,
-        }),
+      const newRoomCode = generateLiveRoomCode();
+      const created = await createLiveClassRoomInSupabase({
+        roomCode: newRoomCode,
+        title: roomTitle,
+        hostId: userUid,
+        hostName: userName,
       });
-      if (res.ok) {
-        const data = (await res.json()) as { roomId: string; meetingUrl: string; hostAccessToken?: string };
-        if (data.hostAccessToken) {
-          hostTokenRef.current = data.hostAccessToken;
-        }
-        setRoomId(data.roomId);
-        setNotice(`New meeting room ready: ${data.meetingUrl}`);
-      }
-    } catch {
-      if (!auth.currentUser) {
-        setNotice('Unable to create classroom right now.');
-      }
+      setRole('teacher');
+      setRoomId(created.roomCode);
+      setActiveLiveRooms((prev) => [
+        created,
+        ...prev.filter((r) => r.roomCode !== created.roomCode),
+      ]);
+      setNotice(`Live class room created (${created.roomCode}) — opening LiveKit room...`);
+      setLiveVideoRoomOpen(true);
+    } finally {
+      setCreatingRoomBusy(false);
     }
   };
 
-  const handleJoinMeetingLink = () => {
-    const parsed = parseClassRoomFromInput(joinInput);
+  const handleJoinMeetingLink = (explicitCode?: string, explicitTitle?: string) => {
+    const raw = explicitCode ?? joinInput;
+    const parsed = parseClassRoomFromInput(raw);
     if (!parsed) {
-      setNotice('Enter a valid class link (e.g. https://pkchat.app/class/math-101) or room ID.');
+      setNotice('Enter a valid room code or class link (e.g. pkc-math-101) to join.');
       return;
     }
+    setRole('student');
     setRoomId(parsed);
+    if (explicitTitle) {
+      setRoomTitle(explicitTitle);
+    }
     setJoinInput('');
-    setNotice(`Joined classroom: https://pkchat.app/class/${parsed}`);
+    setNotice(`Joining PK Live Class (${parsed})...`);
+    setLiveVideoRoomOpen(true);
   };
 
   const handleCopyMeetingLink = async () => {
@@ -1729,22 +1503,7 @@ export function ClassWhiteboardView() {
         }
       }
 
-      // Persist caption directly to Firestore (classes/{roomId}/subtitles/{subtitleId}) for cross-device sync
-      if (auth.currentUser) {
-        await setDoc(doc(db, 'classes', cleanRoomId, 'subtitles', subtitleId), {
-          id: subtitleId,
-          roomId: cleanRoomId,
-          speakerUid: auth.currentUser.uid,
-          speakerName: userName.slice(0, 100),
-          speakerLanguageCode: teacherLangCode.slice(0, 24),
-          listenerLanguageCode: studentLangCode.slice(0, 24),
-          originalText: clean.slice(0, 2000),
-          translatedText: translatedText.slice(0, 2000),
-          isPassThrough: isSameLang,
-          latencyMs: Math.max(0, Math.min(60000, latencyMs)),
-          createdAt: serverTimestamp(),
-        }).catch(() => {});
-      } else if (isStaticHostedWithoutApi()) {
+      if (isStaticHostedWithoutApi()) {
         const localSub: ClassSubtitleEntry = {
           id: subtitleId,
           speakerUid: userUid,
@@ -1752,9 +1511,9 @@ export function ClassWhiteboardView() {
           speakerLanguageCode: teacherLangCode,
           listenerLanguageCode: studentLangCode,
           originalText: clean,
-          translatedText: clean,
+          translatedText: translatedText || clean,
           isPassThrough: isSameLang,
-          lipSyncLatencyMs: 0,
+          lipSyncLatencyMs: latencyMs,
           createdAt: new Date().toISOString(),
         };
         setSubtitles((prev) => [...prev.slice(-30), localSub]);
@@ -1971,11 +1730,12 @@ export function ClassWhiteboardView() {
             </button>
             <button
               type="button"
-              onClick={handleCreateNewClass}
-              className="px-2.5 py-1 rounded-lg border border-[#bae6fd] dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+              disabled={creatingRoomBusy}
+              onClick={() => void handleCreateNewClass()}
+              className="px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 font-bold text-white inline-flex items-center gap-1 shadow-sm"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Class Link</span>
+              <span>{creatingRoomBusy ? 'Creating...' : 'Create Room'}</span>
             </button>
           </div>
         </div>
@@ -2011,15 +1771,15 @@ export function ClassWhiteboardView() {
               type="text"
               value={joinInput}
               onChange={(e) => setJoinInput(e.target.value)}
-              placeholder="Paste pkchat.app/class/... link"
-              className="px-3 py-1.5 rounded-xl border border-[#7dd3fc]/75 dark:border-slate-700 bg-[#eef8ff]/85 dark:bg-slate-900 text-xs text-slate-900 dark:text-white w-48 sm:w-56"
+              placeholder="Enter room code or link..."
+              className="px-3 py-1.5 rounded-xl border border-[#7dd3fc]/75 dark:border-slate-700 bg-[#eef8ff]/85 dark:bg-slate-900 text-xs text-slate-900 dark:text-white w-44 sm:w-52"
             />
             <button
               type="button"
-              onClick={handleJoinMeetingLink}
+              onClick={() => handleJoinMeetingLink()}
               className="px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0ea5e9] hover:brightness-105 text-white text-xs font-bold"
             >
-              Join
+              Join Room
             </button>
             <button
               type="button"
@@ -2032,6 +1792,43 @@ export function ClassWhiteboardView() {
           </div>
         </div>
       </div>
+
+      {/* Active Live Classes from Supabase `public.rooms` */}
+      {activeLiveRooms.length > 0 && (
+        <div className="rounded-2xl bg-[#e3f3ff]/75 dark:bg-[#0f172a]/90 border border-[#7dd3fc]/60 dark:border-sky-800/50 p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#0369a1] dark:text-[#38bdf8] flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-full bg-[#0284c7] animate-pulse" />
+              Active PK Live Classes ({activeLiveRooms.length})
+            </span>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Tap to join via LiveKit HD
+            </span>
+          </div>
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+            {activeLiveRooms.map((rm) => (
+              <button
+                key={rm.roomCode}
+                type="button"
+                onClick={() => handleJoinMeetingLink(rm.roomCode, rm.title)}
+                className="shrink-0 px-3 py-2 rounded-xl bg-white/85 dark:bg-slate-800/90 border border-[#7dd3fc]/70 dark:border-sky-700/60 hover:border-[#0284c7] text-left transition-all flex items-center gap-2.5 shadow-xs"
+              >
+                <span className="w-8 h-8 rounded-full bg-[#0284c7]/15 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center shrink-0">
+                  <Video className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[160px]">
+                    {rm.title}
+                  </p>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-[160px]">
+                    {rm.hostName} · <span className="font-mono">{rm.roomCode}</span>
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {notice && (
         <div className="px-4 py-2 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-xs text-sky-900 dark:text-sky-200 flex items-center justify-between">
@@ -2949,6 +2746,43 @@ export function ClassWhiteboardView() {
 
         <button
           type="button"
+          onClick={() => {
+            if (cameraOff) {
+              setCameraOff(false);
+            } else {
+              setClassCameraFacing((prev) => (prev === 'user' ? 'environment' : 'user'));
+            }
+          }}
+          className="flex flex-col items-center gap-1 text-[11px] font-medium"
+        >
+          <span className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center">
+            <RotateCw className="w-4 h-4" />
+          </span>
+          <span>Flip Cam</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const next = !classCallSpeaker;
+            setClassCallSpeaker(next);
+            setRingbackSpeakerMode(next);
+            setAndroidCallAudioMode(true, next);
+          }}
+          className="flex flex-col items-center gap-1 text-[11px] font-medium"
+        >
+          <span
+            className={`w-10 h-10 rounded-full flex items-center justify-center ${
+              classCallSpeaker ? 'bg-[#0284c7] text-white' : 'bg-white/15 hover:bg-white/25'
+            }`}
+          >
+            {classCallSpeaker ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          </span>
+          <span>{classCallSpeaker ? 'Speaker' : 'Muted'}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => void handleToggleScreenShare()}
           className="flex flex-col items-center gap-1 text-[11px] font-medium"
         >
@@ -3069,6 +2903,28 @@ export function ClassWhiteboardView() {
             <PenTool className="w-4 h-4" />
           </span>
           <span>Whiteboard</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLangPickerTarget('student')}
+          className="flex flex-col items-center gap-1 text-[11px] font-medium"
+        >
+          <span className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center">
+            <Globe className="w-4 h-4" />
+          </span>
+          <span>Translate</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setLiveClassTab('settings')}
+          className="flex flex-col items-center gap-1 text-[11px] font-medium"
+        >
+          <span className="w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center">
+            <Settings className="w-4 h-4" />
+          </span>
+          <span>Settings</span>
         </button>
 
         <button
@@ -3235,6 +3091,11 @@ export function ClassWhiteboardView() {
           roomTitle={roomTitle}
           isHost={role === 'teacher'}
           onLeave={() => setLiveVideoRoomOpen(false)}
+          onRoomEnded={() => {
+            setLiveVideoRoomOpen(false);
+            setActiveLiveRooms((prev) => prev.filter((r) => r.roomCode !== roomId));
+            setNotice('PK Live Class ended.');
+          }}
         />
       )}
     </div>

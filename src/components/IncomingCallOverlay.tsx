@@ -153,6 +153,7 @@ export function IncomingCallOverlay() {
         isGroup: (realIncomingCall.participantIds?.length || 0) > 2,
         participantIds: realIncomingCall.participantIds,
         offerSdp: realIncomingCall.offerSdp,
+        sourceLanguage: realIncomingCall.sourceLanguage,
         isSimulated: false,
       }
     : nativePushCall && nativePushCall.callId !== dismissedCallId
@@ -168,6 +169,7 @@ export function IncomingCallOverlay() {
             currentUid,
           }),
           offerSdp: undefined as string | undefined,
+          sourceLanguage: undefined as string | undefined,
           isSimulated: false,
         }
       : simulatedCall
@@ -176,6 +178,7 @@ export function IncomingCallOverlay() {
             callerId: '',
             participantIds: undefined as string[] | undefined,
             offerSdp: undefined as string | undefined,
+            sourceLanguage: undefined as string | undefined,
             isSimulated: true,
           }
         : null;
@@ -423,6 +426,7 @@ export function IncomingCallOverlay() {
       callerId: activeIncoming.callerId,
       currentUid,
     });
+    const myUnderstandLang = (userProfile?.preferredLanguage || 'en').trim().slice(0, 16) || 'en';
     const handoff = {
       callId: activeIncoming.callId,
       callerId: activeIncoming.callerId,
@@ -432,6 +436,7 @@ export function IncomingCallOverlay() {
       isGroup: activeIncoming.isGroup,
       participantIds: orderedParticipants,
       offerSdp: activeIncoming.offerSdp,
+      callerSourceLanguage: activeIncoming.sourceLanguage,
       isSimulated: activeIncoming.isSimulated,
       answeredAtMs: Date.now(),
     };
@@ -448,14 +453,14 @@ export function IncomingCallOverlay() {
     setActiveCallId(activeIncoming.callId);
     setActiveScreen(activeIncoming.callType === 'video' ? 'video_call' : 'audio_call');
     window.dispatchEvent(new CustomEvent('pkchat-call-answered', { detail: handoff }));
-    // Immediately mark active with full participantIds so caller transitions from Ringing to Connected right away;
-    // CallsView follows up with answerSdp once WebRTC ICE candidates finish gathering.
+    // Immediately mark active with full participantIds + callee's understand language so caller
+    // transitions from Ringing to Connected and knows the callee's language right away.
     void updateCallStatus(
       activeIncoming.callId,
       'active',
       0,
       undefined,
-      undefined,
+      { targetLanguage: myUnderstandLang },
       orderedParticipants
     ).catch(() => {
       // Navigate immediately even if status update completes asynchronously
@@ -481,7 +486,7 @@ export function IncomingCallOverlay() {
     try {
       await updateCallStatus(
         activeIncoming.callId,
-        'ended',
+        'declined',
         0,
         undefined,
         undefined,

@@ -195,10 +195,37 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
       const mode = (ev as CustomEvent<'calls' | 'dialer'>).detail;
       setDialPadModeActive(mode === 'dialer');
     };
+    const onOpenFullscreenCall = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          targetUid?: string;
+          participantIds?: string[];
+          callType?: 'audio' | 'video';
+          targetName?: string;
+          targetPhone?: string;
+          startedAtMs?: number;
+        }>
+      ).detail;
+      if (!detail) return;
+      const callType: 'audio' | 'video' = detail.callType === 'video' ? 'video' : 'audio';
+      const pendingCall = {
+        ...detail,
+        callType,
+        startedAtMs: detail.startedAtMs || Date.now(),
+      };
+      (window as unknown as { __pkPendingOutgoingCall?: typeof pendingCall }).__pkPendingOutgoingCall =
+        pendingCall;
+      setDialPadModeActive(false);
+      setActiveScreen(callType === 'video' ? 'video_call' : 'audio_call');
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: pendingCall }));
+      }, 40);
+    };
     window.addEventListener(REMINDERS_CHANGED_EVENT, syncCount);
     window.addEventListener(OFFICIAL_READ_CHANGED_EVENT, syncOfficialRead);
     window.addEventListener('pkchat-open-remember', onOpenRemember);
     window.addEventListener('pkchat-calls-mode', onCallsMode);
+    window.addEventListener('pkchat-open-fullscreen-call', onOpenFullscreenCall);
     let ch: BroadcastChannel | null = null;
     if ('BroadcastChannel' in window) {
       try {
@@ -293,6 +320,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
       window.removeEventListener(OFFICIAL_READ_CHANGED_EVENT, syncOfficialRead);
       window.removeEventListener('pkchat-open-remember', onOpenRemember);
       window.removeEventListener('pkchat-calls-mode', onCallsMode);
+      window.removeEventListener('pkchat-open-fullscreen-call', onOpenFullscreenCall);
       delete win.switchTab;
       delete win.pressKey;
       delete win.backspaceKey;

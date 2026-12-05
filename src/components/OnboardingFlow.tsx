@@ -1027,7 +1027,7 @@ export function OnboardingFlow() {
                     >
                       <p className="text-xs font-bold leading-tight">General Use Mode</p>
                       <p className={`text-[10px] leading-tight mt-0.5 ${userModeChoice === 'general' ? 'text-sky-100' : 'text-slate-500'}`}>
-                        Chat, Calls, SOS &amp; AI Translate
+                        Chat, Calls, SOS &amp; Live Translate
                       </p>
                     </button>
                     <button

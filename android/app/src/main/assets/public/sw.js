@@ -90,7 +90,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "ee861da65f8980f72d17dd59e47c91f7"
   }, {
     "url": "index.html",
-    "revision": "bfc0805c71727668fb9edd57070cf1a3"
+    "revision": "f79c394700fd97876311d43ae4b6d367"
   }, {
     "url": "icon-512.png",
     "revision": "5b99c42b4d19618430e2671cfdd2bdc7"
@@ -105,7 +105,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "194c513dc68876eff96642c37281ac07"
   }, {
     "url": "404.html",
-    "revision": "bfc0805c71727668fb9edd57070cf1a3"
+    "revision": "f79c394700fd97876311d43ae4b6d367"
   }, {
     "url": "store-icons/play-store-512.png",
     "revision": "5b99c42b4d19618430e2671cfdd2bdc7"
@@ -140,10 +140,10 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "url": "assets/taj_mahal_tribute_1794778353258-BcoZmvEi.jpg",
     "revision": null
   }, {
-    "url": "assets/index-DZcwfYkj.css",
+    "url": "assets/index-CESzxcJ9.css",
     "revision": null
   }, {
-    "url": "assets/index-Bn31yAR8.js",
+    "url": "assets/index-B5in1KuT.js",
     "revision": null
   }, {
     "url": "assets/aistudio/WhatsApp_Image_2026-11-27_at_5.16.20_PM_84498605.jpeg",

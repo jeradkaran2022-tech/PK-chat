@@ -103,17 +103,17 @@ export function SecurityShieldOverlay() {
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="pk-security-shield-title"
-      className="fixed inset-0 z-[100] bg-slate-950/95 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-[100] bg-[radial-gradient(circle_at_top,rgba(2,132,199,0.28),rgba(2,6,23,0.96)_62%)] backdrop-blur-xl flex items-center justify-center p-4"
     >
-      <div className="max-w-lg w-full rounded-3xl bg-slate-900 border border-rose-500/40 shadow-2xl p-6 sm:p-8 text-white space-y-5">
+      <div className="max-w-lg w-full rounded-[30px] bg-slate-900/95 border border-[#38bdf8]/35 shadow-[0_20px_50px_rgba(2,132,199,0.25)] p-6 sm:p-8 text-white space-y-5">
         <div className="flex items-start justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center shrink-0">
-              <ShieldAlert className="w-6 h-6 text-rose-400" />
+            <div className="w-12 h-12 rounded-2xl bg-[#0284c7]/20 border border-[#38bdf8]/45 flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-6 h-6 text-[#38bdf8]" />
             </div>
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
-                PK CHAT Security Shield
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                PK Chat Security Shield
               </p>
               <h2 id="pk-security-shield-title" className="text-lg sm:text-xl font-bold leading-snug">
                 🔒 PK Chat பாதுகாப்புப் பூட்டு (Lockdown)

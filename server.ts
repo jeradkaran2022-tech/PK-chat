@@ -4020,8 +4020,8 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       appName: 'PK Chat',
-      androidPackageId: 'com.pkchat.app',
-      playStoreUrl: 'https://play.google.com/store/apps/details?id=com.pkchat.app',
+      androidPackageId: 'com.pkset.app',
+      playStoreUrl: 'https://play.google.com/store/apps/details?id=com.pkset.app',
       latestVersion,
       minSupportedVersion: '2026.11.01',
       updateAvailable,

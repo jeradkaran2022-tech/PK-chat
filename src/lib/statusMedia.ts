@@ -3,11 +3,46 @@ import {
   saveCompressedStatusImageToRtdb,
   saveSmallChatMediaToRtdb,
 } from './realtimeDb';
-import { uploadVoiceMessageToSupabase } from './supabaseRealtime';
+import {
+  uploadStatusMediaToSupabaseStorage,
+  uploadVoiceMessageToSupabase,
+} from './supabaseRealtime';
+import { CHAT_MEDIA_BUCKET, getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
+import { inspectMagicBytesBuffer } from './securityShield';
 import { StatusPrivacyMode, StatusUpdate } from '../types/pkchat';
 
 export const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
 const SAFE_INLINE_MEDIA_CHARS = 250000;
+const LOCAL_STATUSES_STORAGE_KEY = 'pkchat_local_statuses_v1';
+
+export function loadLocalStatuses(): StatusUpdate[] {
+  if (typeof window === 'undefined' || !window.localStorage) return [];
+  try {
+    const raw = window.localStorage.getItem(LOCAL_STATUSES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const now = Date.now();
+    return (parsed as StatusUpdate[]).filter(
+      (s) => s && typeof s.statusId === 'string' && isStatusActive(s, now)
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalStatuses(statuses: StatusUpdate[]): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const now = Date.now();
+    const active = statuses
+      .filter((s) => s && typeof s.statusId === 'string' && isStatusActive(s, now))
+      .slice(-40);
+    window.localStorage.setItem(LOCAL_STATUSES_STORAGE_KEY, JSON.stringify(active));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+}
 
 export const STATUS_TEXT_BACKGROUNDS = [
   { id: 'sky_frost', label: 'PK Sky Frost', css: '#0284C7', gradient: 'from-[#0284C7] to-[#0369A1]' },
@@ -216,16 +251,42 @@ function dataUrlToBlob(dataUrl: string): { blob: Blob; mimeType: string; ext: st
   return { blob: new Blob([bytes], { type: mime }), mimeType: mime, ext };
 }
 
+const VALID_IMAGE_EXTENSIONS = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+
 export async function compressStatusImageFile(file: File): Promise<{
   dataUrl: string;
   mimeType: string;
 }> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please choose an image file (JPEG, PNG, or WebP).');
+  const mimeLower = String(file.type || '').toLowerCase();
+  const hasImageMime = mimeLower.startsWith('image/');
+  const hasImageExt = VALID_IMAGE_EXTENSIONS.test(file.name || '');
+  const isGenericMobilePick = mimeLower === '' || mimeLower === 'application/octet-stream';
+  if (!hasImageMime && !hasImageExt && !isGenericMobilePick) {
+    throw new Error('Please choose a valid photo (JPEG, PNG, WebP, GIF, or Camera photo).');
+  }
+  if (file.size === 0) {
+    throw new Error('Selected photo is empty.');
   }
   if (file.size > 15 * 1024 * 1024) {
     throw new Error('Image exceeds 15 MB limit.');
   }
+
+  // Block executables/scripts while permitting all valid WhatsApp-compatible photo formats
+  try {
+    const headerBuf = await file.slice(0, 128).arrayBuffer();
+    const magic = inspectMagicBytesBuffer(new Uint8Array(headerBuf), {
+      fileName: file.name || 'status_photo.jpg',
+      mimeType: mimeLower || 'image/jpeg',
+    });
+    if (!magic.safe) {
+      throw new Error(magic.blockedReason || 'Selected file is not a safe image.');
+    }
+  } catch (err) {
+    if (err instanceof Error && /blocked|executable|script|unsafe|HTML/i.test(err.message)) {
+      throw err;
+    }
+  }
+
   const raw = await readAsDataUrl(file);
   const img = await loadImage(raw);
 
@@ -259,6 +320,135 @@ export interface MediaUploadProgressDetail {
 }
 
 const CHUNKED_UPLOAD_SLICE_BYTES = 2 * 1024 * 1024;
+const MEDIA_REQUEST_TIMEOUT_MS = 30_000;
+const SUPABASE_DIRECT_UPLOAD_MAX_BYTES = 50 * 1024 * 1024; // 50 MB direct Supabase Storage cap
+const CHAT_MEDIA_STORAGE_BUCKETS = [CHAT_MEDIA_BUCKET, 'statuses', VOICE_MESSAGES_BUCKET] as const;
+
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit,
+  timeoutMs = MEDIA_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const timeoutController = new AbortController();
+  const externalSignal = init.signal;
+  const onExternalAbort = () => timeoutController.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      timeoutController.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = window.setTimeout(() => timeoutController.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: timeoutController.signal });
+  } finally {
+    window.clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+function getSafeChatMediaExtension(kind: 'img' | 'vid' | 'aud' | 'doc', fileName: string, mimeType: string): string {
+  const fromName = (fileName.split('.').pop() || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (fromName && fromName.length <= 6 && !['exe', 'bat', 'sh', 'js', 'html', 'htm', 'svg', 'php'].includes(fromName)) {
+    return fromName;
+  }
+  const clean = mimeType.toLowerCase();
+  if (kind === 'img') {
+    if (clean.includes('png')) return 'png';
+    if (clean.includes('webp')) return 'webp';
+    if (clean.includes('gif')) return 'gif';
+    return 'jpg';
+  }
+  if (kind === 'vid') {
+    if (clean.includes('webm')) return 'webm';
+    if (clean.includes('quicktime')) return 'mov';
+    return 'mp4';
+  }
+  if (kind === 'aud') {
+    if (clean.includes('mp4') || clean.includes('m4a')) return 'm4a';
+    if (clean.includes('mpeg') || clean.includes('mp3')) return 'mp3';
+    if (clean.includes('ogg')) return 'ogg';
+    if (clean.includes('wav')) return 'wav';
+    return 'webm';
+  }
+  if (clean.includes('pdf')) return 'pdf';
+  return 'bin';
+}
+
+/**
+ * Uploads chat photos, videos, audio, and documents directly to Supabase Storage with
+ * per-attempt timeout + retry across configured buckets so cross-server & APK delivery
+ * never stalls or depends on a single local Node server.
+ */
+async function uploadChatMediaToSupabaseStorage(params: {
+  uid: string;
+  kind: 'img' | 'vid' | 'aud' | 'doc';
+  blobOrFile: Blob | File;
+  fileName: string;
+  mimeType: string;
+  signal?: AbortSignal;
+}): Promise<{ publicUrl: string; storagePath: string } | null> {
+  const { uid, kind, blobOrFile, fileName, mimeType, signal } = params;
+  if (!uid || !blobOrFile || blobOrFile.size === 0 || blobOrFile.size > SUPABASE_DIRECT_UPLOAD_MAX_BYTES) {
+    return null;
+  }
+  if (signal?.aborted) {
+    throw new Error('Upload canceled by user.');
+  }
+
+  const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user';
+  const ext = getSafeChatMediaExtension(kind, fileName, mimeType);
+  const objectKey = `chat_${kind}/${safeUid}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const client = getSupabaseClient();
+
+  const bucketOrder: readonly string[] =
+    kind === 'aud'
+      ? [VOICE_MESSAGES_BUCKET, CHAT_MEDIA_BUCKET, 'statuses']
+      : CHAT_MEDIA_STORAGE_BUCKETS;
+
+  for (const bucket of bucketOrder) {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (signal?.aborted) {
+        throw new Error('Upload canceled by user.');
+      }
+      try {
+        const uploadPromise = client.storage.from(bucket).upload(objectKey, blobOrFile, {
+          contentType: mimeType || 'application/octet-stream',
+          cacheControl: '86400',
+          upsert: false,
+        });
+        const timeoutPromise = new Promise<{ error: Error }>((resolve) => {
+          window.setTimeout(() => resolve({ error: new Error('Upload timed out') }), 40_000);
+        });
+        const result = (await Promise.race([uploadPromise, timeoutPromise])) as {
+          error?: { message?: string } | Error | null;
+        };
+        if (result?.error) {
+          const errMsg = String(result.error.message || '');
+          // If bucket doesn't exist or policy rejects this bucket, immediately try next bucket
+          if (/not found|bucket|policy|permission|unauthorized|403|404/i.test(errMsg)) {
+            break;
+          }
+          await new Promise((r) => window.setTimeout(r, 350 * (attempt + 1)));
+          continue;
+        }
+        const { data } = client.storage.from(bucket).getPublicUrl(objectKey);
+        if (data?.publicUrl && data.publicUrl.startsWith('https://')) {
+          return {
+            publicUrl: data.publicUrl,
+            storagePath: `${bucket}/${objectKey}`,
+          };
+        }
+      } catch {
+        await new Promise((r) => window.setTimeout(r, 350 * (attempt + 1)));
+      }
+    }
+  }
+  return null;
+}
 
 async function uploadChunkedToServerRelay(params: {
   uid: string;
@@ -282,7 +472,7 @@ async function uploadChunkedToServerRelay(params: {
   onProgress?.(1);
   onProgressDetail?.({ pct: 1, loadedBytes: 0, totalBytes: blobOrFile.size });
 
-  const initRes = await fetch('/api/media/upload/init', {
+  const initRes = await fetchWithTimeout('/api/media/upload/init', {
     method: 'POST',
     headers: baseHeaders,
     signal,
@@ -322,7 +512,7 @@ async function uploadChunkedToServerRelay(params: {
           throw new Error('Upload canceled by user.');
         }
         try {
-          const chunkRes = await fetch(
+          const chunkRes = await fetchWithTimeout(
             `/api/media/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&offset=${offset}`,
             {
               method: 'POST',
@@ -352,10 +542,15 @@ async function uploadChunkedToServerRelay(params: {
             throw lastChunkErr;
           }
         } catch (err) {
-          if (signal?.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          if (signal?.aborted) {
             throw new Error('Upload canceled by user.');
           }
-          lastChunkErr = err instanceof Error ? err : new Error('Chunk upload network error.');
+          lastChunkErr =
+            err instanceof DOMException && err.name === 'AbortError'
+              ? new Error('Media chunk timed out — retrying automatically...')
+              : err instanceof Error
+                ? err
+                : new Error('Chunk upload network error.');
         }
         await new Promise((r) => window.setTimeout(r, 400 * (attempt + 1)));
       }
@@ -372,7 +567,7 @@ async function uploadChunkedToServerRelay(params: {
       onProgressDetail?.({ pct, loadedBytes: offset, totalBytes: blobOrFile.size });
     }
 
-    const completeRes = await fetch('/api/media/upload/complete', {
+    const completeRes = await fetchWithTimeout('/api/media/upload/complete', {
       method: 'POST',
       headers: {
         ...baseHeaders,
@@ -439,8 +634,25 @@ export async function uploadStatusMedia(params: {
       dataUrl = compressed.dataUrl;
     }
 
-    onProgress?.(60);
-    const { mimeType } = dataUrlToBlob(dataUrl);
+    onProgress?.(45);
+    const { blob, mimeType } = dataUrlToBlob(dataUrl);
+    const supabaseUploaded = await uploadStatusMediaToSupabaseStorage({
+      uid,
+      blob,
+      mimeType,
+      mediaType: 'image',
+    });
+    if (supabaseUploaded) {
+      onProgress?.(100);
+      return {
+        mediaUrl: supabaseUploaded.publicUrl,
+        mediaMimeType: mimeType,
+        storagePath: supabaseUploaded.storagePath,
+        storedInStorage: true,
+      };
+    }
+
+    onProgress?.(75);
     const localRes = await saveCompressedStatusImageToRtdb({
       uid,
       dataUrl,
@@ -473,8 +685,25 @@ export async function uploadStatusMedia(params: {
         : 'video/mp4';
   const ext = safeMime === 'video/webm' ? 'webm' : safeMime === 'video/quicktime' ? 'mov' : 'mp4';
 
+  onProgress?.(20);
+  const supabaseVideo = await uploadStatusMediaToSupabaseStorage({
+    uid,
+    blob: fileOrBlob,
+    mimeType: safeMime,
+    mediaType: 'video',
+  });
+  if (supabaseVideo) {
+    onProgress?.(100);
+    return {
+      mediaUrl: supabaseVideo.publicUrl,
+      mediaMimeType: safeMime,
+      storagePath: supabaseVideo.storagePath,
+      storedInStorage: true,
+    };
+  }
+
   if (fileOrBlob.size <= 185 * 1024) {
-    onProgress?.(35);
+    onProgress?.(45);
     const dataUrl = await readAsDataUrl(fileOrBlob);
     if (dataUrl.length <= SAFE_INLINE_MEDIA_CHARS) {
       const localRes = await saveCompressedStatusImageToRtdb({
@@ -516,7 +745,7 @@ export async function deleteStatusMediaFromStorage(storagePath?: string): Promis
 
 export async function uploadChatMediaFile(params: {
   uid: string;
-  kind: 'vid' | 'aud' | 'doc';
+  kind: 'img' | 'vid' | 'aud' | 'doc';
   blobOrFile: Blob | File;
   fileName: string;
   mimeType: string;
@@ -534,9 +763,22 @@ export async function uploadChatMediaFile(params: {
 
   const cleanMime =
     mimeType.split(';')[0].trim() ||
-    (kind === 'vid' ? 'video/mp4' : kind === 'aud' ? 'audio/webm' : 'application/octet-stream');
+    (kind === 'img'
+      ? 'image/jpeg'
+      : kind === 'vid'
+        ? 'video/mp4'
+        : kind === 'aud'
+          ? 'audio/webm'
+          : 'application/octet-stream');
 
-  // For audio clips, try Supabase voice-messages bucket first
+  onProgress?.(15);
+  onProgressDetail?.({
+    pct: 15,
+    loadedBytes: Math.round(blobOrFile.size * 0.15),
+    totalBytes: blobOrFile.size,
+  });
+
+  // 1. For audio clips, try dedicated Supabase voice-messages helper first
   if (kind === 'aud') {
     const sbUploaded = await uploadVoiceMessageToSupabase({
       uid,
@@ -551,23 +793,50 @@ export async function uploadChatMediaFile(params: {
     }
   }
 
+  // 2. Try cross-server Supabase Storage directly for photos, videos, audio, and documents (up to 50 MB)
+  if (blobOrFile.size <= SUPABASE_DIRECT_UPLOAD_MAX_BYTES) {
+    onProgress?.(45);
+    onProgressDetail?.({
+      pct: 45,
+      loadedBytes: Math.round(blobOrFile.size * 0.45),
+      totalBytes: blobOrFile.size,
+    });
+    const directSb = await uploadChatMediaToSupabaseStorage({
+      uid,
+      kind,
+      blobOrFile,
+      fileName,
+      mimeType: cleanMime,
+      signal,
+    });
+    if (directSb?.publicUrl) {
+      onProgress?.(100);
+      onProgressDetail?.({ pct: 100, loadedBytes: blobOrFile.size, totalBytes: blobOrFile.size });
+      return { url: directSb.publicUrl, mimeType: cleanMime, storedInStorage: true };
+    }
+  }
+
+  // 3. Inline fallback for compact media (<= 185 KB) when offline or bucket unavailable
   if (blobOrFile.size <= 185 * 1024) {
-    onProgress?.(30);
+    onProgress?.(70);
     const dataUrl = await readAsDataUrl(blobOrFile);
     if (dataUrl.length <= SAFE_INLINE_MEDIA_CHARS) {
-      await saveSmallChatMediaToRtdb({
-        uid,
-        kind,
-        dataUrl,
-        mimeType: cleanMime,
-        fileName,
-      });
+      if (kind !== 'img') {
+        await saveSmallChatMediaToRtdb({
+          uid,
+          kind,
+          dataUrl,
+          mimeType: cleanMime,
+          fileName,
+        });
+      }
       onProgress?.(100);
       onProgressDetail?.({ pct: 100, loadedBytes: blobOrFile.size, totalBytes: blobOrFile.size });
       return { url: dataUrl, mimeType: cleanMime, storedInStorage: false };
     }
   }
 
+  // 4. Timeout-protected chunked server relay for large videos/files (>50 MB or relay fallback)
   return uploadChunkedToServerRelay({
     uid,
     kind,

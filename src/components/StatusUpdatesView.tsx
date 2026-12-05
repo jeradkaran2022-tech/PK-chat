@@ -895,12 +895,15 @@ export function StatusUpdatesView() {
         className="hidden"
       />
 
-      {/* WhatsApp Status Header */}
+      {/* PK Chat Updates & Status Header */}
       <div className="flex items-center justify-between gap-2 px-1">
         <div className="min-w-0">
-          <h1 className="text-[22px] font-bold text-[#111B21] dark:text-[#E9EDEF] tracking-tight leading-tight">
-            Status
+          <h1 className="text-[22px] font-bold text-[#0C2D48] dark:text-[#E9EDEF] tracking-tight leading-tight">
+            Updates
           </h1>
+          <p className="text-[12px] font-medium text-[#0369A1]/80 dark:text-[#8696A0]">
+            Status · 24-hour photo, video &amp; text updates
+          </p>
           {hasFreeVipStatusAndAdAccess(userAccount?.phoneNumber || firebaseUser?.phoneNumber) && (
             <p className="text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1 mt-0.5">
               <Shield className="w-3 h-3 shrink-0" />
@@ -914,7 +917,7 @@ export function StatusUpdatesView() {
             type="button"
             onClick={() => openPrivacyModal()}
             title={`Status privacy: ${formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}`}
-            className="h-9 px-3 rounded-full bg-white/90 dark:bg-[#202C33] hover:bg-sky-50 dark:hover:bg-[#2A3942] border border-sky-200 dark:border-[#2A3942] text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 transition-colors shadow-xs"
+            className="h-9 px-3 rounded-full pk-marble-surface hover:brightness-105 text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 transition-all"
           >
             <Lock className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
@@ -940,8 +943,8 @@ export function StatusUpdatesView() {
         </div>
       )}
 
-      {/* WhatsApp Status List: My status + Recent updates (sky-blue ring) + Viewed updates (grey ring) */}
-      <section className="rounded-[18px] bg-white/58 dark:bg-[#111B21]/92 backdrop-blur-[14px] border border-white/85 dark:border-[#222E35] overflow-hidden shadow-sm">
+      {/* PK Chat Status List: My status + Recent updates (Classic Blue ring) + Viewed updates (grey ring) */}
+      <section className="rounded-[22px] pk-marble-surface overflow-hidden">
         {/* My status Row */}
         <div className="px-3.5 py-3 flex items-center justify-between gap-2.5 hover:bg-sky-50/50 dark:hover:bg-[#202C33]/70 transition-colors">
           <button

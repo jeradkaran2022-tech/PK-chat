@@ -1,15 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  AtSign,
   Ban,
   Bell,
   BellPlus,
   BellRing,
   Briefcase,
+  Calendar,
   Camera,
   Check,
   ChevronRight,
   Clock,
+  CreditCard,
   Database,
   Download,
   Fingerprint,
@@ -18,23 +21,31 @@ import {
   Image as ImageIcon,
   KeyRound,
   Languages,
+  Laptop,
   Lock,
   LogOut,
+  MapPin,
+  Megaphone,
   MessageSquare,
+  Palette,
   Pencil,
   PhoneCall,
   QrCode,
+  Radio,
   RefreshCw,
   ScanFace,
   Search,
   ShieldAlert,
   ShieldCheck,
+  ShoppingBag,
   Smile,
+  Star,
   Store,
   Sun,
   Trash2,
   Upload,
   UserPlus,
+  Users,
   Volume2,
 } from 'lucide-react';
 import {
@@ -103,6 +114,7 @@ import { ProfileImageEditorModal } from './ProfileImageEditorModal';
 import { GlobalSecurityOverlay } from './GlobalSecurityOverlay';
 import { StoreDownloadModal } from './StoreDownloadModal';
 import { QrCodeModal, QrModalInitialTab } from './QrCodeModal';
+import { SettingsFeatureModal, SettingsFeaturePanelId } from './SettingsFeatureModal';
 import { UserAvatar, sanitizeUserAvatarUrl } from './UserAvatar';
 import {
   BRAND_THEME_EVENT,
@@ -207,6 +219,14 @@ export function SettingsAndBillingView() {
   const [settingsSearchOpen, setSettingsSearchOpen] = useState(false);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
   const [inviteToast, setInviteToast] = useState<string | null>(null);
+  const [activeFeaturePanel, setActiveFeaturePanel] = useState<SettingsFeaturePanelId | null>(null);
+  const [reservedUsername, setReservedUsername] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(`pk_reserved_username_${userProfile?.uid || 'local'}`) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const { t, isRtl, loadingPack } = useAppI18n();
   const [langSearchQuery, setLangSearchQuery] = useState('');
@@ -267,8 +287,9 @@ export function SettingsAndBillingView() {
   const [billingError, setBillingError] = useState<string | null>(null);
   const [billingProvider, setBillingProvider] = useState<'google_play_test'>('google_play_test');
 
-  // Personal Profile Customization state (synchronized with Firestore profile_media + user_profiles)
+  // Personal Profile Customization state (synchronized with Supabase profiles & localStorage)
   const [editName, setEditName] = useState(userProfile?.fullName || '');
+  const [editPhone, setEditPhone] = useState(userAccount?.phoneNumber || '');
   const [editAbout, setEditAbout] = useState(profileMedia?.about || userProfile?.about || '');
   const [editBio, setEditBio] = useState(profileMedia?.bio || userProfile?.bio || '');
   const [editStatusMsg, setEditStatusMsg] = useState(
@@ -319,6 +340,7 @@ export function SettingsAndBillingView() {
   // Synchronize remote cross-device profile updates into editor fields cleanly
   useEffect(() => {
     if (userProfile?.fullName) setEditName(userProfile.fullName);
+    if (userAccount?.phoneNumber) setEditPhone(userAccount.phoneNumber);
     setEditAbout(profileMedia?.about ?? userProfile?.about ?? 'Hey there! I am using PK CHAT.');
     setEditBio(profileMedia?.bio ?? userProfile?.bio ?? '');
     setEditStatusMsg(profileMedia?.statusMessage ?? userProfile?.statusMessage ?? '');
@@ -327,7 +349,7 @@ export function SettingsAndBillingView() {
       profileMedia?.profilePhotoVisibility ?? userProfile?.profilePhotoVisibility ?? 'everyone'
     );
     setAboutVis(profileMedia?.aboutVisibility ?? userProfile?.aboutVisibility ?? 'everyone');
-  }, [profileMedia, userProfile]);
+  }, [profileMedia, userAccount?.phoneNumber, userProfile]);
 
   // App lock PIN state
   const [newPin, setNewPin] = useState('');
@@ -779,7 +801,8 @@ export function SettingsAndBillingView() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
-                {t('settings.preferredLangLabel', 'Chat & Voice Preferred Language')} ({worldLanguagesVersion})
+                {t('settings.preferredLangLabel', 'My Country / Understand Language (Live Call & Chat Translation)')}
+                {userProfile?.country ? ` · ${userProfile.country}` : ''} ({worldLanguagesVersion})
               </label>
               <select
                 value={userProfile?.preferredLanguage || 'en'}
@@ -1262,7 +1285,8 @@ export function SettingsAndBillingView() {
       try {
         await Promise.all([
           saveProfileCustomization({
-            fullName: editName.trim() || userProfile?.fullName || 'PK CHAT User',
+            fullName: editName.trim() || userProfile?.fullName || 'PK Chat User',
+            ...(editPhone.trim() ? { phoneNumber: editPhone.trim() } : {}),
             about: editAbout,
             bio: editBio,
             statusMessage: editStatusMsg,
@@ -1314,89 +1338,203 @@ export function SettingsAndBillingView() {
       }
     };
 
-    // Exact Official WhatsApp Settings Structure (Top Profile Card + QR Icon + 9 Uniform Rows)
-    const whatsappSettingsRows = [
+    const handleSaveReservedUsername = (handle: string) => {
+      setReservedUsername(handle);
+      try {
+        window.localStorage.setItem(`pk_reserved_username_${userProfile?.uid || 'local'}`, handle);
+      } catch {
+        // ignore storage restrictions
+      }
+    };
+
+    const settingsGroups: Array<{
+      groupId: string;
+      rows: Array<{
+        key: string;
+        title: string;
+        subtitle: string;
+        icon: React.ComponentType<{ className?: string }>;
+        onClick: () => void;
+      }>;
+    }> = [
       {
-        key: 'account',
-        title: 'Account',
-        subtitle: 'Security notifications, change number, phone discovery',
-        icon: KeyRound,
-        onClick: () => openProfileDetailSection('profile-dob-input'),
+        groupId: 'business_growth',
+        rows: [
+          {
+            key: 'advertise',
+            title: 'Advertise',
+            subtitle: 'Create ads that lead to PK Chat conversations',
+            icon: Megaphone,
+            onClick: () => setActiveFeaturePanel('advertise'),
+          },
+          {
+            key: 'business_tools',
+            title: 'Business tools',
+            subtitle: 'Business profile, greeting & away auto-reply',
+            icon: Briefcase,
+            onClick: () => setActiveFeaturePanel('business_tools'),
+          },
+          {
+            key: 'subscriptions',
+            title: 'Subscriptions',
+            subtitle: 'VIP plans, trial access & billing status',
+            icon: CreditCard,
+            onClick: () => setActiveScreen('subscription'),
+          },
+        ],
       },
       {
-        key: 'privacy',
-        title: 'Privacy',
-        subtitle: 'Block contacts, disappearing messages, app lock',
-        icon: Lock,
-        onClick: () => setActiveScreen('privacy_security'),
+        groupId: 'tools_live',
+        rows: [
+          {
+            key: 'live_location',
+            title: 'Live location',
+            subtitle: 'Manage active GPS location sharing & duration',
+            icon: MapPin,
+            onClick: () => setActiveFeaturePanel('live_location'),
+          },
+          {
+            key: 'business_broadcasts',
+            title: 'Business broadcasts',
+            subtitle: 'Send private announcements to customer lists',
+            icon: Radio,
+            onClick: () => setActiveFeaturePanel('business_broadcasts'),
+          },
+          {
+            key: 'events',
+            title: 'Events',
+            subtitle: 'Schedule meetings, classes & group events',
+            icon: Calendar,
+            onClick: () => setActiveFeaturePanel('events'),
+          },
+          {
+            key: 'starred',
+            title: 'Starred',
+            subtitle: 'Saved & bookmarked messages',
+            icon: Star,
+            onClick: () => setActiveFeaturePanel('starred'),
+          },
+          {
+            key: 'communities',
+            title: 'Communities',
+            subtitle: 'Manage announcement communities & PK Live Class',
+            icon: Users,
+            onClick: () => setActiveFeaturePanel('communities'),
+          },
+          {
+            key: 'linked_devices',
+            title: 'Linked devices',
+            subtitle: `${Math.max(1, userDevices.length)} connected device${userDevices.length === 1 ? '' : 's'} · QR link`,
+            icon: Laptop,
+            onClick: () => setActiveFeaturePanel('linked_devices'),
+          },
+        ],
       },
       {
-        key: 'avatar',
-        title: 'Avatar',
-        subtitle: 'Create, edit, profile photo',
-        icon: Smile,
-        onClick: () => openProfileDetailSection(undefined, true),
+        groupId: 'core_settings',
+        rows: [
+          {
+            key: 'account',
+            title: 'Account',
+            subtitle: 'Security notifications, change number, phone discovery',
+            icon: KeyRound,
+            onClick: () => openProfileDetailSection('profile-dob-input'),
+          },
+          {
+            key: 'privacy',
+            title: 'Privacy',
+            subtitle: 'Block contacts, disappearing messages, app lock',
+            icon: Lock,
+            onClick: () => setActiveScreen('privacy_security'),
+          },
+          {
+            key: 'chats',
+            title: 'Chats',
+            subtitle: 'Font size, enter is send, media visibility, wallpapers',
+            icon: MessageSquare,
+            onClick: () => setActiveFeaturePanel('chats_prefs'),
+          },
+          {
+            key: 'appearance',
+            title: 'Appearance',
+            subtitle: 'Classic Blue & Classical Marble theme, wallpapers, bubbles',
+            icon: Palette,
+            onClick: () => setActiveScreen('wallpaper_gallery'),
+          },
+          {
+            key: 'notifications',
+            title: 'Notifications',
+            subtitle: 'Message, group & call tones, Do Not Disturb',
+            icon: Bell,
+            onClick: () => openProfileDetailSection('audio-tone-settings-section'),
+          },
+          {
+            key: 'orders',
+            title: 'Orders',
+            subtitle: `${paymentRecords.length} payment receipt${paymentRecords.length === 1 ? '' : 's'} & catalog orders`,
+            icon: ShoppingBag,
+            onClick: () => setActiveFeaturePanel('orders'),
+          },
+          {
+            key: 'storage',
+            title: 'Storage and data',
+            subtitle: `Network usage (${dataPackageMode.replace(/_/g, ' ')}), auto-download`,
+            icon: Database,
+            onClick: () => setActiveFeaturePanel('storage_data'),
+          },
+          {
+            key: 'app_language',
+            title: 'App language',
+            subtitle: (() => {
+              const found = worldLanguages.find((l) => l.code === appLanguage);
+              return found
+                ? `${found.nativeName} (${found.name}) · 130+ languages`
+                : `${userProfile?.preferredLanguageName || appLanguage.toUpperCase()} · 130+ languages`;
+            })(),
+            icon: Globe,
+            onClick: () => setActiveScreen('translation_settings'),
+          },
+        ],
       },
       {
-        key: 'chats',
-        title: 'Chats',
-        subtitle: 'Theme, wallpapers, chat history',
-        icon: MessageSquare,
-        onClick: () => setActiveScreen('wallpaper_gallery'),
-      },
-      {
-        key: 'notifications',
-        title: 'Notifications',
-        subtitle: 'Message, group & call tones, Do Not Disturb',
-        icon: Bell,
-        onClick: () => openProfileDetailSection('audio-tone-settings-section'),
-      },
-      {
-        key: 'storage',
-        title: 'Storage and data',
-        subtitle: `Network usage (${dataPackageMode.replace(/_/g, ' ')}), auto-download`,
-        icon: Database,
-        onClick: () => setActiveScreen('privacy_security'),
-      },
-      {
-        key: 'app_language',
-        title: 'App language',
-        subtitle: (() => {
-          const found = worldLanguages.find((l) => l.code === appLanguage);
-          return found
-            ? `${found.nativeName} (${found.name}) · 130+ languages`
-            : `${userProfile?.preferredLanguageName || appLanguage.toUpperCase()} · 130+ languages`;
-        })(),
-        icon: Globe,
-        onClick: () => setActiveScreen('translation_settings'),
-      },
-      {
-        key: 'help',
-        title: 'Help',
-        subtitle: 'Help center, contact us, privacy policy',
-        icon: HelpCircle,
-        onClick: () => setActiveScreen('help_support'),
-      },
-      {
-        key: 'invite',
-        title: 'Invite a friend',
-        subtitle: 'Share PK Chat with your contacts',
-        icon: UserPlus,
-        onClick: () => void handleInviteFriend(),
+        groupId: 'help_invite',
+        rows: [
+          {
+            key: 'help_feedback',
+            title: 'Help and feedback',
+            subtitle: 'Help center, send feedback, privacy policy',
+            icon: HelpCircle,
+            onClick: () => setActiveFeaturePanel('help_feedback'),
+          },
+          {
+            key: 'invite_contact',
+            title: 'Invite a contact',
+            subtitle: 'Share PK Chat with your contacts',
+            icon: UserPlus,
+            onClick: () => void handleInviteFriend(),
+          },
+        ],
       },
     ];
 
-    const filteredSettingsRows = whatsappSettingsRows.filter((row) => {
-      const q = settingsSearchQuery.trim().toLowerCase();
-      if (!q) return true;
-      return row.title.toLowerCase().includes(q) || row.subtitle.toLowerCase().includes(q);
-    });
+    const normalizedSearch = settingsSearchQuery.trim().toLowerCase();
+    const filteredSettingsGroups = settingsGroups
+      .map((group) => ({
+        ...group,
+        rows: group.rows.filter(
+          (row) =>
+            !normalizedSearch ||
+            row.title.toLowerCase().includes(normalizedSearch) ||
+            row.subtitle.toLowerCase().includes(normalizedSearch)
+        ),
+      }))
+      .filter((group) => group.rows.length > 0);
 
     if (settingsViewMode === 'hub') {
       return renderSettingsShell(
-        <div className="max-w-2xl mx-auto min-h-[calc(100dvh-7.5rem)] flex flex-col bg-white/82 dark:bg-[#0b141a]/92 backdrop-blur-2xl sm:my-4 sm:rounded-3xl sm:border sm:border-white/75 sm:dark:border-sky-400/15 sm:shadow-[0_12px_36px_rgba(14,165,233,0.14)] overflow-hidden">
-          {/* Exact WhatsApp Settings Header (56px Height) */}
-          <div className="h-[56px] min-h-[56px] px-3 sm:px-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-2 bg-[#edf7ff]/90 dark:bg-[#111b21]/95">
+        <div className="max-w-2xl mx-auto min-h-[calc(100dvh-7.5rem)] flex flex-col pk-marble-surface sm:my-4 sm:rounded-[28px] overflow-hidden">
+          {/* PK Chat Settings Header (56px Height) */}
+          <div className="h-[56px] min-h-[56px] px-3 sm:px-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-2 bg-[#edf7ff]/88 dark:bg-[#111b21]/95">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
@@ -1445,73 +1583,118 @@ export function SettingsAndBillingView() {
             </div>
           )}
 
-          {/* Top Profile Card (Exact WhatsApp: Circular Avatar + Name + About + Right QR Code Icon) */}
-          <div className="px-4 py-4 border-b border-sky-200/70 dark:border-white/10 flex items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={() => setSettingsViewMode('profile_edit')}
-              className="flex-1 min-w-0 flex items-center gap-4 text-left rounded-2xl p-1 -m-1 hover:bg-sky-50/80 dark:hover:bg-white/5 transition-colors"
-              aria-label="Edit personal profile"
-            >
-              <UserAvatar
-                src={currentAvatar}
-                name={userProfile?.fullName || 'PK Chat Member'}
-                size="lg"
-                className="!w-[64px] !h-[64px] ring-2 ring-[#38BDF8]/60 shrink-0"
-              />
-              <div className="min-w-0 flex-1">
-                <p className="text-[18px] font-semibold text-slate-900 dark:text-white truncate leading-snug">
-                  {userProfile?.fullName || 'PK Chat Member'}
-                </p>
-                <p className="text-[14px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                  {userProfile?.about || editAbout || 'Hey there! I am using PK Chat.'}
-                </p>
+          {/* Top Profile Card + @ Reserve username */}
+          <div className="border-b border-sky-200/70 dark:border-white/10">
+            <div className="px-4 py-4 flex items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => setSettingsViewMode('profile_edit')}
+                className="flex-1 min-w-0 flex items-center gap-4 text-left rounded-2xl p-1 -m-1 hover:bg-sky-50/80 dark:hover:bg-white/5 transition-colors"
+                aria-label="Edit personal profile"
+              >
+                <UserAvatar
+                  src={currentAvatar}
+                  name={userProfile?.fullName || 'PK Chat Member'}
+                  size="lg"
+                  className="!w-[64px] !h-[64px] ring-2 ring-[#38BDF8]/60 shrink-0"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[18px] font-semibold text-[#0C2D48] dark:text-white truncate leading-snug">
+                    {userProfile?.fullName || 'PK Chat Member'}
+                  </p>
+                  {reservedUsername && (
+                    <p className="text-[12px] font-mono font-bold text-[#0284C7] dark:text-[#38BDF8] truncate">
+                      {reservedUsername}
+                    </p>
+                  )}
+                  <p className="text-[14px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                    {userProfile?.about || editAbout || 'Hey there! I am using PK Chat.'}
+                  </p>
+                  {userAccount?.phoneNumber && (
+                    <p className="text-[12px] font-mono font-medium text-[#0284C7] dark:text-[#38BDF8] truncate mt-0.5">
+                      {userAccount.phoneNumber}
+                    </p>
+                  )}
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrModalTab('my_code')}
+                aria-label="Open my PK Chat QR code"
+                title="My QR Code"
+                className="w-[44px] h-[44px] rounded-full pk-sky-glass-pill flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0 transition-transform active:scale-95"
+              >
+                <QrCode className="w-[22px] h-[22px]" />
+              </button>
+            </div>
+
+            {(!normalizedSearch || '@ reserve username'.includes(normalizedSearch)) && (
+              <button
+                type="button"
+                onClick={() => setActiveFeaturePanel('reserve_username')}
+                className="w-full px-4 py-3 border-t border-sky-100/80 dark:border-white/5 flex items-center gap-3.5 text-left hover:bg-sky-50/85 dark:hover:bg-white/5 transition-colors"
+              >
+                <span className="w-9 h-9 rounded-full bg-sky-100/85 dark:bg-sky-950/60 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
+                  <AtSign className="w-4 h-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[15px] font-semibold text-[#0284C7] dark:text-[#38BDF8] truncate">
+                    {reservedUsername ? `${reservedUsername} · Edit username` : '@ Reserve username'}
+                  </p>
+                  <p className="text-[12px] text-slate-500 dark:text-slate-400 truncate">
+                    {reservedUsername
+                      ? 'Your unique PK Chat handle is reserved'
+                      : 'Choose a unique @handle for your PK Chat profile'}
+                  </p>
+                </div>
+                <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+              </button>
+            )}
+          </div>
+
+          {/* Complete Grouped PK Chat Settings Sections */}
+          <div className="flex-1 py-2 space-y-2.5">
+            {filteredSettingsGroups.map((group) => (
+              <div
+                key={group.groupId}
+                className="mx-2.5 sm:mx-3 rounded-2xl bg-white/60 dark:bg-[#111b21]/85 border border-white/80 dark:border-white/10 divide-y divide-sky-100/80 dark:divide-white/5 overflow-hidden shadow-xs"
+              >
+                {group.rows.map((row) => {
+                  const Icon = row.icon;
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      onClick={row.onClick}
+                      className="w-full min-h-[60px] px-3.5 py-2.5 flex items-center gap-3.5 text-left hover:bg-sky-50/85 dark:hover:bg-white/5 active:bg-sky-100/70 transition-colors"
+                    >
+                      <span className="w-[38px] h-[38px] rounded-full bg-sky-100/85 dark:bg-sky-950/60 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
+                        <Icon className="w-[20px] h-[20px]" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[15px] font-medium text-slate-900 dark:text-white leading-tight truncate">
+                          {row.title}
+                        </p>
+                        <p className="text-[12.5px] text-slate-500 dark:text-slate-400 leading-snug truncate mt-0.5">
+                          {row.subtitle}
+                        </p>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
+                    </button>
+                  );
+                })}
               </div>
-            </button>
-            <button
-              type="button"
-              onClick={() => setQrModalTab('my_code')}
-              aria-label="Open my PK Chat QR code"
-              title="My QR Code"
-              className="w-[44px] h-[44px] rounded-full pk-sky-glass-pill flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0 transition-transform active:scale-95"
-            >
-              <QrCode className="w-[22px] h-[22px]" />
-            </button>
+            ))}
           </div>
 
-          {/* Exact 9 Official WhatsApp Settings Rows (Uniform 64px Touch Targets) */}
-          <div className="flex-1 divide-y divide-sky-100/80 dark:divide-white/5">
-            {filteredSettingsRows.map((row) => {
-              const Icon = row.icon;
-              return (
-                <button
-                  key={row.key}
-                  type="button"
-                  onClick={row.onClick}
-                  className="w-full min-h-[64px] px-4 py-3 flex items-center gap-4 text-left hover:bg-sky-50/85 dark:hover:bg-white/5 active:bg-sky-100/70 transition-colors"
-                >
-                  <span className="w-[40px] h-[40px] rounded-full bg-sky-100/80 dark:bg-sky-950/60 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shrink-0">
-                    <Icon className="w-[22px] h-[22px]" />
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[16px] font-medium text-slate-900 dark:text-white leading-tight truncate">
-                      {row.title}
-                    </p>
-                    <p className="text-[13px] text-slate-500 dark:text-slate-400 leading-snug truncate mt-0.5">
-                      {row.subtitle}
-                    </p>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-400 dark:text-slate-500 shrink-0" />
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Official WhatsApp-Style Subtle Brand Footer */}
-          <div className="py-6 text-center border-t border-sky-100/70 dark:border-white/5">
+          {/* PK Chat Brand Footer */}
+          <div className="py-6 text-center border-t border-sky-100/70 dark:border-white/5 space-y-0.5">
             <p className="text-[12px] text-slate-500 dark:text-slate-400">from</p>
-            <p className="text-[14px] font-bold tracking-wide text-[#0284C7] dark:text-[#38BDF8] mt-0.5">
+            <p className="text-[14px] font-bold tracking-wide text-[#0284C7] dark:text-[#38BDF8]">
               PK Chat
+            </p>
+            <p className="text-[11px] text-slate-400 dark:text-slate-500">
+              End-to-End Encrypted · Classic Blue &amp; Marble Edition
             </p>
           </div>
 
@@ -1519,6 +1702,32 @@ export function SettingsAndBillingView() {
             open={qrModalTab !== null}
             initialTab={qrModalTab || 'my_code'}
             onClose={() => setQrModalTab(null)}
+          />
+          <SettingsFeatureModal
+            panel={activeFeaturePanel}
+            onClose={() => setActiveFeaturePanel(null)}
+            uid={userProfile?.uid || 'local'}
+            reservedUsername={reservedUsername}
+            onSaveUsername={handleSaveReservedUsername}
+            autoReplyEnabled={autoReplyEnabled}
+            autoReplyMsg={autoReplyMsg}
+            onSaveAutoReply={(enabled, message) => {
+              setAutoReplyEnabled(enabled);
+              setAutoReplyMsg(message);
+              handleSaveAutoReplySettings(enabled, message);
+            }}
+            userDevices={userDevices}
+            currentDeviceId={currentDeviceId}
+            onRevokeDevice={revokeDevice}
+            onOpenQrScanner={() => setQrModalTab('scan_code')}
+            dataPackageMode={dataPackageMode}
+            onChangeDataPackageMode={(mode) => {
+              setDataPackageModeState(mode);
+              setDataPackageMode(mode);
+            }}
+            paymentRecords={paymentRecords}
+            contactsCount={contacts.length}
+            onNavigateScreen={setActiveScreen}
           />
         </div>
       );
@@ -1677,7 +1886,7 @@ export function SettingsAndBillingView() {
                 <input
                   ref={quickGalleryInputRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp"
+                  accept="image/*"
                   onChange={handleQuickGalleryAvatarPick}
                   className="hidden"
                 />
@@ -2329,17 +2538,39 @@ export function SettingsAndBillingView() {
               ))}
             </div>
 
-            {/* Display Name, Country, Status & About */}
+            {/* Display Name, Phone Number, Country, Status & About */}
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">Display Name</label>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  Display Name (Custom — Editable Anytime)
+                </label>
                 <input
                   type="text"
                   maxLength={100}
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
+                  placeholder="Enter your custom display name"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-sm"
                 />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Not locked to Gmail — set any name you want contacts to see.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-500 mb-1">
+                  Phone Number
+                </label>
+                <input
+                  type="tel"
+                  maxLength={24}
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="e.g. +94 77 123 4567"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-sm"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Saved to your PK Chat profile for contacts &amp; direct calls.
+                </p>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-500 mb-1">Country</label>
@@ -2357,6 +2588,20 @@ export function SettingsAndBillingView() {
                     </option>
                   ))}
                 </select>
+              </div>
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  disabled={profileSyncLoading}
+                  onClick={handleSaveAllProfileFields}
+                  className="w-full px-4 py-2.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white text-sm font-semibold shadow-xs transition-colors"
+                >
+                  {profileSaved
+                    ? 'Profile Saved ✓'
+                    : profileSyncLoading
+                      ? 'Saving Profile...'
+                      : 'Save Name & Phone'}
+                </button>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-500 mb-1">
@@ -2420,7 +2665,7 @@ export function SettingsAndBillingView() {
               <div className="flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8]" />
                 <p className="text-xs font-bold text-slate-900 dark:text-white">
-                  Profile Visibility &amp; Privacy Permissions (Enforced by Backend Firestore Rules)
+                  Profile Visibility &amp; Privacy Permissions
                 </p>
               </div>
               <div className="grid sm:grid-cols-3 gap-3 text-xs">

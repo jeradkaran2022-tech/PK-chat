@@ -44,9 +44,12 @@ import {
 } from 'lucide-react';
 import { UserAvatar } from './UserAvatar';
 import {
+  broadcastCallLanguageSyncInRtdb,
+  broadcastCallSpeechTurnInRtdb,
   publishIceCandidateToRtdb,
-  subscribeIceCandidatesFromRtdb,
+  subscribeCallPeerSignalsFromRtdb,
 } from '../lib/realtimeDb';
+import { fetchProfileFromSupabase } from '../lib/supabaseRealtime';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { usePkChat } from '../context/PkChatContext';
 import { useAppI18n } from '../lib/i18n';
@@ -116,6 +119,7 @@ export function CallsView() {
     setActiveScreen,
     userProfile,
     languagePref,
+    updatePreferredLanguage,
     callRecords,
     activeCall,
     setActiveCallId,
@@ -138,7 +142,7 @@ export function CallsView() {
   const [durationSec, setDurationSec] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
   const [speakerOn, setSpeakerOn] = useState<boolean>(() => isVideo);
-  const [callStatusLabel, setCallStatusLabel] = useState<'Idle' | 'Offline' | 'Calling...' | 'Ringing...' | 'Connected'>('Idle');
+  const [callStatusLabel, setCallStatusLabel] = useState<'Idle' | 'Offline' | 'Calling...' | 'Ringing...' | 'Connected' | 'Declined' | 'Call Ended'>('Idle');
   const [cameraOff, setCameraOff] = useState(!isVideo);
   const [silentBeautyFilter, setSilentBeautyFilter] = useState<string>(() =>
     buildSilentBeautyCssFilter(computeSilentNaturalLightProfile(null, userProfile?.fullName))
@@ -204,7 +208,18 @@ export function CallsView() {
       const raw = localStorage.getItem('pk_dialpad_saved_contacts');
       if (!raw) return [];
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed : [];
+      if (!Array.isArray(parsed)) return [];
+      return parsed
+        .filter((item): item is { id?: string; name?: string; phone?: string } => Boolean(item && typeof item === 'object'))
+        .map((item, idx) => ({
+          id:
+            typeof item.id === 'string' && item.id.trim()
+              ? item.id.trim()
+              : `dc_local_${idx}_${String(item.phone || item.name || idx).replace(/\W+/g, '')}`,
+          name: String(item.name || 'Saved Contact').trim(),
+          phone: String(item.phone || '').trim(),
+        }))
+        .filter((item) => Boolean(item.phone || item.name));
     } catch {
       return [];
     }
@@ -218,19 +233,28 @@ export function CallsView() {
   const [streamingEnabled, setStreamingEnabled] = useState(true);
 
   // Two-way simultaneous conversation channel languages
+  // speakerALangCode = MY Country / Understand Language (persisted to public.profiles)
+  // speakerBLangCode = REMOTE User's Understand Language (synced via public.profiles, public.calls & Supabase Realtime)
   const [speakerALangCode, setSpeakerALangCode] = useState(userProfile?.preferredLanguage || 'en');
   const [speakerBLangCode, setSpeakerBLangCode] = useState(
     userProfile?.preferredLanguage === 'ta' ? 'en' : 'ta'
   );
+  const [remoteLangSynced, setRemoteLangSynced] = useState(false);
+  const [remotePeerCountry, setRemotePeerCountry] = useState<string | null>(null);
   const [activeSpeakerRole, setActiveSpeakerRole] = useState<'speaker_a' | 'speaker_b'>('speaker_a');
   const [accentHint, setAccentHint] = useState(ACCENT_HINTS[0]);
   const [speakingSpeed, setSpeakingSpeed] = useState<SpeakingSpeedOption>('normal');
 
-  // Buffered turns, active synced audio, streaming preview
+  // Buffered turns, active synced audio, streaming preview, and non-blocking live translation alerts
   const [turns, setTurns] = useState<LiveCallTurnEntry[]>([]);
   const [bufferPreview, setBufferPreview] = useState('');
   const [streamingPartial, setStreamingPartial] = useState('');
   const [activeSpeakingTurnId, setActiveSpeakingTurnId] = useState<string | null>(null);
+  const [translationAlert, setTranslationAlert] = useState<{
+    message: string;
+    kind: 'mic' | 'translation' | 'tts';
+    retryTurnId?: string;
+  } | null>(null);
 
   const [spokenInput, setSpokenInput] = useState('');
   const [networkOnline, setNetworkOnline] = useState(() =>
@@ -263,7 +287,7 @@ export function CallsView() {
   const [callPhase, setCallPhase] = useState<'idle' | 'ringing' | 'connected'>('idle');
   const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [showCallOverlay, setShowCallOverlay] = useState(false);
-  const [showCaptionsInOverlay, setShowCaptionsInOverlay] = useState(false);
+  const [showCaptionsInOverlay, setShowCaptionsInOverlay] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [screenShareFallbackActive, setScreenShareFallbackActive] = useState(false);
   const [beautyFilterEnabled, setBeautyFilterEnabled] = useState(true);
@@ -293,12 +317,23 @@ export function CallsView() {
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
   const queuedLocalIceRef = useRef<RTCIceCandidateInit[]>([]);
   const processedCandidateIdsRef = useRef<Set<string>>(new Set());
+  const seenRemoteTurnIdsRef = useRef<Set<string>>(new Set());
   const activeIceMetaRef = useRef<{ callId: string; participantIds: string[] } | null>(null);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const keepListeningRef = useRef(false);
   const speechRestartTimerRef = useRef<number | null>(null);
   const callStateRef = useRef(callState);
   callStateRef.current = callState;
+  const isLocalPreviewRef = useRef(isLocalPreview);
+  isLocalPreviewRef.current = isLocalPreview;
+
+  // Keep My Understand Language aligned when user updates their profile language in Settings/Profile
+  useEffect(() => {
+    const profileLang = userProfile?.preferredLanguage?.trim();
+    if (profileLang && findWorldLanguage(profileLang, WORLD_LANGUAGES_CATALOG)) {
+      setSpeakerALangCode(profileLang);
+    }
+  }, [userProfile?.preferredLanguage]);
 
   const audioQueueRef = useRef<TranslationAudioSyncQueue | null>(null);
   if (!audioQueueRef.current) {
@@ -319,7 +354,9 @@ export function CallsView() {
     audioMode,
     voiceLocationMode,
     ttsVoice: languagePref?.ttsVoice || 'Kore',
-    userFullName: userProfile?.fullName || 'Speaker A',
+    userFullName: userProfile?.fullName || 'Me',
+    userUid: userProfile?.uid || 'pkchat_local_user',
+    userCountry: userProfile?.country || '',
   });
   settingsRef.current = {
     speakerALangCode,
@@ -332,7 +369,9 @@ export function CallsView() {
     audioMode,
     voiceLocationMode,
     ttsVoice: languagePref?.ttsVoice || 'Kore',
-    userFullName: userProfile?.fullName || 'Speaker A',
+    userFullName: userProfile?.fullName || 'Me',
+    userUid: userProfile?.uid || 'pkchat_local_user',
+    userCountry: userProfile?.country || '',
   };
 
   const turnsRef = useRef<LiveCallTurnEntry[]>(turns);
@@ -344,16 +383,21 @@ export function CallsView() {
       sequenceId: number;
       sentence: string;
       speakerRole: 'speaker_a' | 'speaker_b';
+      speakerNameOverride?: string;
+      playTtsLocally?: boolean;
     }) => {
       const cfg = settingsRef.current;
+      // speaker_a = Me speaking -> translate into REMOTE USER'S understand language (speakerBLangCode)
+      // speaker_b = Remote caller speaking -> translate into MY understand language (speakerALangCode)
       const targetCode =
         params.speakerRole === 'speaker_a' ? cfg.speakerBLangCode : cfg.speakerALangCode;
       const targetLang =
         findWorldLanguage(targetCode, WORLD_LANGUAGES_CATALOG) || WORLD_LANGUAGES_CATALOG[0];
       const speakerLabel =
-        params.speakerRole === 'speaker_a'
-          ? `${cfg.userFullName} (Speaker A)`
-          : 'Remote Partner (Speaker B)';
+        params.speakerNameOverride ||
+        (params.speakerRole === 'speaker_a'
+          ? `${cfg.userFullName} (You)`
+          : 'Remote Caller');
 
       const contextHistory = turnsRef.current
         .slice(-4)
@@ -364,11 +408,21 @@ export function CallsView() {
           language: t.detectedLanguageName,
         }));
 
+      const shouldAutoPlayAudio =
+        typeof params.playTtsLocally === 'boolean'
+          ? params.playTtsLocally
+          : params.speakerRole === 'speaker_b' ||
+            isLocalPreviewRef.current ||
+            !sessionCallIdRef.current;
+
       try {
+        // Always pass sourceLanguage: 'auto' so either side can speak ANY of 130+ languages
+        // and have it accurately translated into the listener's understand language.
         const res = await translateSentenceWithRetry({
           text: params.sentence,
           targetLanguage: targetLang.code,
           targetLanguageName: targetLang.name,
+          sourceLanguage: 'auto',
           accentHint: cfg.accentHint,
           speakingSpeed: cfg.speakingSpeed,
           lowBandwidth: cfg.lowBandwidth,
@@ -378,12 +432,16 @@ export function CallsView() {
           maxRetries: 2,
         });
         setStreamingPartial('');
+        setTranslationAlert((prev) =>
+          prev?.kind === 'translation' || prev?.retryTurnId === params.turnId ? null : prev
+        );
 
         const uncertain = isUncertainTranslation(res);
         let audioBase64: string | undefined;
 
-        // Generate synchronized voice audio if automatic translated playback enabled, confident, and not low-bandwidth
+        // Generate synchronized spoken TTS in the listener's language (auto-played for incoming remote speech)
         if (
+          shouldAutoPlayAudio &&
           cfg.audioMode === 'translated' &&
           !cfg.lowBandwidth &&
           res.supported &&
@@ -397,8 +455,18 @@ export function CallsView() {
               languageName: targetLang.name,
             });
             audioBase64 = tts.audioBase64;
-          } catch {
-            // Queue will cleanly fall back to browser SpeechSynthesis using target speechLocale
+          } catch (ttsErr) {
+            // Browser speechSynthesis fallback handles spoken playback; show non-blocking notice only if browser TTS is also unavailable
+            if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+              const ttsMsg =
+                ttsErr instanceof Error
+                  ? ttsErr.message
+                  : 'Voice playback unavailable right now.';
+              setTranslationAlert({
+                kind: 'tts',
+                message: `Spoken TTS fallback unavailable (${ttsMsg}). Captions remain active and call continues.`,
+              });
+            }
           }
         }
 
@@ -438,8 +506,9 @@ export function CallsView() {
           return next.sort((a, b) => a.sequenceId - b.sequenceId).slice(-40);
         });
 
-        // Play sequentially synced with captions only when verified/confident and not muted/low-bandwidth
+        // Play sequentially synced with captions when enabled and confident
         if (
+          shouldAutoPlayAudio &&
           cfg.audioMode === 'translated' &&
           !cfg.lowBandwidth &&
           res.supported &&
@@ -455,7 +524,12 @@ export function CallsView() {
         }
       } catch (err) {
         setStreamingPartial('');
-        const msg = err instanceof Error ? err.message : 'Translation failed';
+        const msg = err instanceof Error ? err.message : 'Translation service temporarily unreachable.';
+        setTranslationAlert({
+          kind: 'translation',
+          message: `Live translation failed: ${msg} Your call stays active.`,
+          retryTurnId: params.turnId,
+        });
         setTurns((prev) =>
           prev
             .map((t) =>
@@ -474,6 +548,9 @@ export function CallsView() {
     []
   );
 
+  const translateTurnBySequenceRef = useRef(translateTurnBySequence);
+  translateTurnBySequenceRef.current = translateTurnBySequence;
+
   const sentenceBufferRef = useRef<SentenceTranslationBuffer | null>(null);
   if (!sentenceBufferRef.current) {
     sentenceBufferRef.current = new SentenceTranslationBuffer((sentence, sequenceId) => {
@@ -490,12 +567,12 @@ export function CallsView() {
         speakerRole: role,
         speakerName:
           role === 'speaker_a'
-            ? `${cfg.userFullName} (Speaker A)`
-            : 'Remote Partner (Speaker B)',
+            ? `${cfg.userFullName} (You)`
+            : 'Remote Caller',
         originalText: sentence,
-        translatedText: 'Translating buffered sentence...',
+        translatedText: `Translating to ${targetLang.name}...`,
         detectedLanguageCode: 'auto',
-        detectedLanguageName: 'Detecting',
+        detectedLanguageName: 'Auto-detecting',
         targetLanguageCode: targetLang.code,
         targetLanguageName: targetLang.name,
         confidenceScore: 0,
@@ -511,7 +588,23 @@ export function CallsView() {
         [...prev, placeholder].sort((a, b) => a.sequenceId - b.sequenceId).slice(-40)
       );
       setBufferPreview('');
-      void translateTurnBySequence({
+
+      // Broadcast MY finalized spoken phrase over Supabase Realtime so the remote peer
+      // translates it into THEIR understand language and hears spoken TTS on their device.
+      const liveCallId = sessionCallIdRef.current;
+      if (role === 'speaker_a' && liveCallId && !isLocalPreviewRef.current) {
+        void broadcastCallSpeechTurnInRtdb({
+          callId: liveCallId,
+          senderId: cfg.userUid,
+          turnId,
+          sequenceId,
+          speakerName: cfg.userFullName,
+          originalText: sentence,
+          speakerLanguageCode: cfg.speakerALangCode,
+        }).catch(() => {});
+      }
+
+      void translateTurnBySequenceRef.current({
         turnId,
         sequenceId,
         sentence,
@@ -797,14 +890,19 @@ export function CallsView() {
         for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
           const chunk = ev.results[i]?.[0]?.transcript || '';
           if (ev.results[i].isFinal) {
-            sentenceBufferRef.current?.pushText(chunk, 750);
+            // Wait for natural speech pause (1100ms) or sentence boundary (. ! ? । ؟) before sending to Gemini
+            sentenceBufferRef.current?.pushText(chunk, 1100);
             setBufferPreview(sentenceBufferRef.current?.getPendingPreview() || '');
           } else {
             interimText += ` ${chunk}`;
           }
         }
-        if (interimText.trim()) {
-          setBufferPreview(interimText.trim());
+        const cleanInterim = interimText.trim();
+        if (cleanInterim) {
+          // Never send partial interim words to Gemini; extend the natural-pause timer while user is still talking
+          sentenceBufferRef.current?.notifyInterimActivity(cleanInterim, 1100);
+          const pending = sentenceBufferRef.current?.getPendingPreview() || '';
+          setBufferPreview(pending ? `${pending} ${cleanInterim}` : cleanInterim);
         }
       };
 
@@ -814,21 +912,31 @@ export function CallsView() {
           keepListeningRef.current = false;
           speechRecRef.current = null;
           setListeningLive(false);
+          const micMsg =
+            'Microphone speech permission was denied. Your call stays active — allow mic access or type phrases below.';
+          setTranslationAlert({ kind: 'mic', message: micMsg });
           if (!silentFallback) {
-            setMediaError('Microphone speech permission blocked. Use the live caption input box to translate.');
+            setMediaError(micMsg);
           }
+        } else if (errCode === 'audio-capture') {
+          setTranslationAlert({
+            kind: 'mic',
+            message: 'No active microphone detected for live speech capture. Your call stays active.',
+          });
         }
         // Transient 'no-speech' / 'aborted' / 'network' errors never stop the active video/audio stream
       };
 
       recognition.onend = () => {
-        sentenceBufferRef.current?.flushNow();
         speechRecRef.current = null;
         if (!keepListeningRef.current || isUnmountedRef.current || callStateRef.current === 'ended') {
+          sentenceBufferRef.current?.flushNow();
           setBufferPreview('');
           setListeningLive(false);
           return;
         }
+        // Wait for a natural pause before flushing instead of chopping words across mobile WebView restarts
+        sentenceBufferRef.current?.flushAfterPause(1100);
         // Automatically resume speech capture across natural pauses without disrupting the video call stream
         speechRestartTimerRef.current = window.setTimeout(() => {
           speechRestartTimerRef.current = null;
@@ -840,6 +948,7 @@ export function CallsView() {
       try {
         recognition.start();
         setListeningLive(true);
+        setTranslationAlert((prev) => (prev?.kind === 'mic' ? null : prev));
         if (!silentFallback) {
           setMediaError(null);
         }
@@ -912,7 +1021,7 @@ export function CallsView() {
 
   const publishLocalIceCandidate = useCallback(
     async (callId: string, participantIds: string[], candidateInit: RTCIceCandidateInit) => {
-      const uid = userProfile?.uid;
+      const uid = userProfile?.uid || 'pkchat_local_user';
       if (!uid || !callId || !candidateInit.candidate || participantIds.length === 0) return;
       const serialized = JSON.stringify(candidateInit);
       void publishIceCandidateToRtdb(callId, uid, serialized);
@@ -934,7 +1043,7 @@ export function CallsView() {
 
   const startTrickleIceSync = useCallback(
     (callId: string, participantIds: string[], pc: RTCPeerConnection) => {
-      const uid = userProfile?.uid;
+      const uid = userProfile?.uid || 'pkchat_local_user';
       if (!uid || !callId || participantIds.length === 0) return;
 
       if (iceUnsubRef.current) {
@@ -971,20 +1080,260 @@ export function CallsView() {
         void publishLocalIceCandidate(callId, participantIds, localCand);
       }
 
-      const unsubSupabaseIce = subscribeIceCandidatesFromRtdb(callId, uid, (candId, candJson) => {
-        applyRemoteCandidate(candId, candJson);
+      const unsubSupabasePeer = subscribeCallPeerSignalsFromRtdb(callId, uid, {
+        onIceCandidate: (candId, candJson) => {
+          applyRemoteCandidate(candId, candJson);
+        },
+        onAccepted: () => {
+          if (sessionCallIdRef.current !== callId) return;
+          stopOutgoingRingbackLoop();
+          setIsLocalPreview(false);
+          setCallPhase('connected');
+          setCallStatusLabel('Connected');
+          setCallState('active');
+        },
+        onAnswer: (remoteAnswerSdp) => {
+          if (sessionCallIdRef.current !== callId || !remoteAnswerSdp) return;
+          if (
+            remoteAnswerSdp === lastSentAnswerSdpRef.current ||
+            remoteAnswerSdp === lastAppliedAnswerSdpRef.current
+          ) {
+            return;
+          }
+          if (pc.signalingState === 'have-local-offer') {
+            lastAppliedAnswerSdpRef.current = remoteAnswerSdp;
+            void pc
+              .setRemoteDescription(new RTCSessionDescription({ type: 'answer', sdp: remoteAnswerSdp }))
+              .then(() => flushPendingRemoteIce(pc))
+              .then(() => {
+                stopOutgoingRingbackLoop();
+                setIsLocalPreview(false);
+                setCallPhase('connected');
+                setCallStatusLabel('Connected');
+                setCallState('active');
+              })
+              .catch(() => {
+                // Ignore duplicate remote answer race
+              });
+          }
+        },
+        onOffer: (remoteOfferSdp, remoteCallType) => {
+          if (sessionCallIdRef.current !== callId || !remoteOfferSdp) return;
+          if (
+            remoteOfferSdp === lastSentOfferSdpRef.current ||
+            remoteOfferSdp === lastAppliedOfferSdpRef.current
+          ) {
+            return;
+          }
+          if (pc.signalingState === 'stable') {
+            lastAppliedOfferSdpRef.current = remoteOfferSdp;
+            if (remoteCallType === 'video') {
+              setActiveScreen('video_call');
+              setSpeakerOn(true);
+              setRingbackSpeakerMode(true);
+              setAndroidCallAudioMode(true, true);
+            }
+            void (async () => {
+              try {
+                await pc.setRemoteDescription(
+                  new RTCSessionDescription({ type: 'offer', sdp: remoteOfferSdp })
+                );
+                await flushPendingRemoteIce(pc);
+                const answer = await pc.createAnswer();
+                await pc.setLocalDescription(answer);
+                await waitForIceGatheringComplete(pc, 1000);
+                const finalAnswerSdp = pc.localDescription?.sdp || answer.sdp;
+                if (!isUnmountedRef.current && sessionCallIdRef.current === callId && finalAnswerSdp) {
+                  lastSentAnswerSdpRef.current = finalAnswerSdp;
+                  await updateCallStatusRef.current(
+                    callId,
+                    'active',
+                    0,
+                    finalAnswerSdp,
+                    undefined,
+                    participantIds
+                  );
+                }
+              } catch {
+                // Keep active session intact on transient renegotiation failure
+              }
+            })();
+          }
+        },
+        onLanguageSync: (sync) => {
+          if (sessionCallIdRef.current !== callId) return;
+          const cleanCode = sync.languageCode?.trim();
+          if (cleanCode && findWorldLanguage(cleanCode, WORLD_LANGUAGES_CATALOG)) {
+            setSpeakerBLangCode(cleanCode);
+            setRemoteLangSynced(true);
+          }
+          if (sync.country?.trim()) {
+            setRemotePeerCountry(sync.country.trim());
+          }
+        },
+        onCallLanguagesUpdated: (srcLang, tgtLang) => {
+          if (sessionCallIdRef.current !== callId) return;
+          const currentCallRec = callRecordsRef.current.find((c) => c.callId === callId);
+          const amCaller = currentCallRec ? currentCallRec.callerId === uid : true;
+          const peerCode = amCaller ? tgtLang : srcLang;
+          if (peerCode && findWorldLanguage(peerCode, WORLD_LANGUAGES_CATALOG)) {
+            setSpeakerBLangCode(peerCode);
+            setRemoteLangSynced(true);
+          }
+        },
+        onSpeechTurn: (remoteTurn) => {
+          if (sessionCallIdRef.current !== callId) return;
+          if (!remoteTurn.originalText?.trim()) return;
+          if (seenRemoteTurnIdsRef.current.has(remoteTurn.turnId)) return;
+          seenRemoteTurnIdsRef.current.add(remoteTurn.turnId);
+          if (seenRemoteTurnIdsRef.current.size > 200) {
+            seenRemoteTurnIdsRef.current.clear();
+            seenRemoteTurnIdsRef.current.add(remoteTurn.turnId);
+          }
+
+          // Ensure captions HUD is visible when remote caller speaks
+          setShowCaptionsInOverlay(true);
+          const cfg = settingsRef.current;
+          const myLang =
+            findWorldLanguage(cfg.speakerALangCode, WORLD_LANGUAGES_CATALOG) ||
+            WORLD_LANGUAGES_CATALOG[0];
+          const seqId = Date.now();
+          const placeholder: LiveCallTurnEntry = {
+            id: remoteTurn.turnId,
+            sequenceId: seqId,
+            speakerRole: 'speaker_b',
+            speakerName: remoteTurn.speakerName || 'Remote Caller',
+            originalText: remoteTurn.originalText,
+            translatedText: `Translating to ${myLang.name}...`,
+            detectedLanguageCode: 'auto',
+            detectedLanguageName: 'Auto-detecting',
+            targetLanguageCode: myLang.code,
+            targetLanguageName: myLang.name,
+            confidenceScore: 0,
+            confidenceLevel: 'medium',
+            clarificationNeeded: false,
+            preservedEntities: [],
+            status: 'translating',
+            retryCount: 0,
+            createdAt: new Date().toISOString(),
+          };
+          setTurns((prev) =>
+            [...prev, placeholder].sort((a, b) => a.sequenceId - b.sequenceId).slice(-40)
+          );
+
+          // Translate remote caller's speech (ANY language) into MY understand language + play spoken TTS in MY language
+          void translateTurnBySequenceRef.current({
+            turnId: remoteTurn.turnId,
+            sequenceId: seqId,
+            sentence: remoteTurn.originalText,
+            speakerRole: 'speaker_b',
+            speakerNameOverride: remoteTurn.speakerName || 'Remote Caller',
+            playTtsLocally: true,
+          });
+        },
+        onDeclined: () => {
+          if (sessionCallIdRef.current !== callId) return;
+          sessionCallIdRef.current = null;
+          awaitingInitialOfferCallIdRef.current = null;
+          stopMediaTracksRef.current();
+          setIsLocalPreview(false);
+          setCallPhase('idle');
+          setCallStatusLabel('Declined');
+          setShowCallOverlay(false);
+          setCallState('ended');
+          setMediaError('Call was declined by recipient.');
+        },
+        onEnded: () => {
+          if (sessionCallIdRef.current !== callId) return;
+          sessionCallIdRef.current = null;
+          awaitingInitialOfferCallIdRef.current = null;
+          stopMediaTracksRef.current();
+          setIsLocalPreview(false);
+          setCallPhase('idle');
+          setCallStatusLabel('Call Ended');
+          setShowCallOverlay(false);
+          setCallState('ended');
+        },
       });
 
       iceUnsubRef.current = () => {
         try {
-          unsubSupabaseIce();
+          unsubSupabasePeer();
         } catch {
           // ignore
         }
       };
     },
-    [publishLocalIceCandidate, userProfile?.uid]
+    [flushPendingRemoteIce, publishLocalIceCandidate, setActiveScreen, userProfile?.uid]
   );
+
+  // Persist MY Country / Understand Language to Supabase public.profiles AND sync live to remote peer during calls
+  const handleMyLanguageChange = useCallback(
+    (newCode: string) => {
+      const langObj = findWorldLanguage(newCode, WORLD_LANGUAGES_CATALOG);
+      if (!langObj) return;
+      setSpeakerALangCode(langObj.code);
+      settingsRef.current = { ...settingsRef.current, speakerALangCode: langObj.code };
+      void updatePreferredLanguage(langObj.code, langObj.name).catch(() => {});
+
+      // If live speech capture is currently listening, restart cleanly so STT picks up the new locale immediately
+      if (keepListeningRef.current) {
+        startContinuousSpeechRecognition(true);
+      }
+
+      const liveCallId = sessionCallIdRef.current;
+      const myUid = userProfile?.uid || 'pkchat_local_user';
+      if (liveCallId) {
+        void broadcastCallLanguageSyncInRtdb({
+          callId: liveCallId,
+          senderId: myUid,
+          languageCode: langObj.code,
+          languageName: langObj.name,
+          country: userProfile?.country,
+        }).catch(() => {});
+        const currentCallRec = callRecordsRef.current.find((c) => c.callId === liveCallId);
+        const amCaller = currentCallRec ? currentCallRec.callerId === myUid : true;
+        void updateCallStatusRef.current(
+          liveCallId,
+          currentCallRec?.status || 'active',
+          durationSec,
+          undefined,
+          amCaller ? { sourceLanguage: langObj.code } : { targetLanguage: langObj.code },
+          currentCallRec?.participantIds
+        ).catch(() => {});
+      }
+    },
+    [
+      durationSec,
+      startContinuousSpeechRecognition,
+      updatePreferredLanguage,
+      userProfile?.country,
+      userProfile?.uid,
+    ]
+  );
+
+  // Re-broadcast MY Country / Understand Language as soon as a real call transitions to Connected
+  // so whichever peer joined the Realtime channel second immediately receives the latest language.
+  useEffect(() => {
+    if (callPhase !== 'connected' || isLocalPreview) return;
+    const liveCallId = sessionCallIdRef.current;
+    if (!liveCallId) return;
+    const myLangObj =
+      findWorldLanguage(settingsRef.current.speakerALangCode, WORLD_LANGUAGES_CATALOG) ||
+      WORLD_LANGUAGES_CATALOG[0];
+    const myUid = userProfile?.uid || 'pkchat_local_user';
+    const timer = window.setTimeout(() => {
+      if (sessionCallIdRef.current !== liveCallId) return;
+      void broadcastCallLanguageSyncInRtdb({
+        callId: liveCallId,
+        senderId: myUid,
+        languageCode: myLangObj.code,
+        languageName: myLangObj.name,
+        country: userProfile?.country,
+      }).catch(() => {});
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [callPhase, isLocalPreview, userProfile?.country, userProfile?.uid]);
 
   const stopMediaTracks = useCallback(() => {
     stopRingingLoop();
@@ -1197,7 +1546,12 @@ export function CallsView() {
       facing: 'front' | 'back'
     ): Promise<{ stream: MediaStream | null; errorMessage: string | null }> => {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        return { stream: null, errorMessage: null };
+        return {
+          stream: null,
+          errorMessage: wantVideo
+            ? 'Camera & microphone access is unavailable in this browser context. Open PK Chat over HTTPS or on Android and grant Camera + Microphone permissions.'
+            : 'Microphone access is unavailable in this browser context. Open PK Chat over HTTPS or on Android and grant Microphone permission.',
+        };
       }
 
       const permCheck = await ensureFeaturePermissions(wantVideo ? 'call_video' : 'call_audio');
@@ -1386,16 +1740,63 @@ export function CallsView() {
       isGroup?: boolean;
       participantIds?: string[];
       offerSdp?: string;
+      callerSourceLanguage?: string;
       isSimulated?: boolean;
       answeredAtMs?: number;
     }) => {
       stopRingingLoop();
       stopOutgoingRingbackLoop();
       setMediaError(null);
+      setTranslationAlert(null);
+      seenRemoteTurnIdsRef.current.clear();
+      setRemoteLangSynced(false);
+      setRemotePeerCountry(null);
       sessionCallIdRef.current = handoff.callId;
       if (!handoff.isSimulated) {
         setActiveCallId(handoff.callId);
       }
+
+      // Sync caller's understand language from call invite & public.profiles, and broadcast MY language back
+      const recordFromStoreInitial = callRecordsRef.current.find((c) => c.callId === handoff.callId);
+      const initialCallerLang =
+        handoff.callerSourceLanguage || recordFromStoreInitial?.sourceLanguage;
+      if (initialCallerLang && findWorldLanguage(initialCallerLang, WORLD_LANGUAGES_CATALOG)) {
+        setSpeakerBLangCode(initialCallerLang);
+        setRemoteLangSynced(true);
+      }
+      if (!handoff.isSimulated) {
+        const myLangObj =
+          findWorldLanguage(settingsRef.current.speakerALangCode, WORLD_LANGUAGES_CATALOG) ||
+          WORLD_LANGUAGES_CATALOG[0];
+        void broadcastCallLanguageSyncInRtdb({
+          callId: handoff.callId,
+          senderId: userProfile?.uid || 'pkchat_local_user',
+          languageCode: myLangObj.code,
+          languageName: myLangObj.name,
+          country: userProfile?.country,
+        }).catch(() => {});
+        if (handoff.callerId || handoff.callerPhone) {
+          void fetchProfileFromSupabase({
+            uid: handoff.callerId,
+            phoneNumber: handoff.callerPhone,
+          })
+            .then((callerProfile) => {
+              if (!callerProfile || sessionCallIdRef.current !== handoff.callId) return;
+              if (
+                callerProfile.preferredLanguage &&
+                findWorldLanguage(callerProfile.preferredLanguage, WORLD_LANGUAGES_CATALOG)
+              ) {
+                setSpeakerBLangCode(callerProfile.preferredLanguage);
+                setRemoteLangSynced(true);
+              }
+              if (callerProfile.country) {
+                setRemotePeerCountry(callerProfile.country);
+              }
+            })
+            .catch(() => {});
+        }
+      }
+
       const wantVideo = handoff.callType === 'video';
       const label = sanitizeCallLabel(handoff.callerName);
       const callerPhone = handoff.callerPhone?.trim();
@@ -1472,7 +1873,7 @@ export function CallsView() {
             wantVideo
           );
         } else {
-          // Wait for offerSdp to arrive via Firestore/RTDB activeCall listener
+          // Wait for offerSdp to arrive via Supabase activeCall listener
           awaitingInitialOfferCallIdRef.current = handoff.callId;
         }
       }
@@ -1481,6 +1882,7 @@ export function CallsView() {
       acquireCallMediaStream,
       completeCalleeWebRtcAnswer,
       setActiveCallId,
+      userProfile?.country,
       userProfile?.uid,
     ]
   );
@@ -1496,6 +1898,7 @@ export function CallsView() {
         isGroup?: boolean;
         participantIds?: string[];
         offerSdp?: string;
+        callerSourceLanguage?: string;
         isSimulated?: boolean;
         answeredAtMs?: number;
       };
@@ -1517,6 +1920,7 @@ export function CallsView() {
           isGroup?: boolean;
           participantIds?: string[];
           offerSdp?: string;
+          callerSourceLanguage?: string;
           isSimulated?: boolean;
           answeredAtMs?: number;
         }>
@@ -1632,10 +2036,11 @@ export function CallsView() {
       setDurationSec(0);
       setCallState('active');
     } else if (
-      (activeCall.status === 'ended' || activeCall.status === 'missed') &&
+      (activeCall.status === 'declined' || activeCall.status === 'ended' || activeCall.status === 'missed') &&
       callPhase !== 'idle' &&
       !isLocalPreview
     ) {
+      const wasDeclined = activeCall.status === 'declined';
       sessionCallIdRef.current = null;
       awaitingInitialOfferCallIdRef.current = null;
       lastSentOfferSdpRef.current = null;
@@ -1645,9 +2050,12 @@ export function CallsView() {
       stopMediaTracks();
       setIsLocalPreview(false);
       setCallPhase('idle');
-      setCallStatusLabel('Idle');
+      setCallStatusLabel(wasDeclined ? 'Declined' : 'Idle');
       setShowCallOverlay(false);
       setCallState('ended');
+      if (wasDeclined) {
+        setMediaError('Call was declined by recipient.');
+      }
     }
   }, [
     activeCall,
@@ -1726,10 +2134,14 @@ export function CallsView() {
       }
     }
 
-    // Strict guard: never create a single-user [userProfile.uid] call_records doc when lookupUserByPhone() returns null
+    const myUid = userProfile?.uid || 'pkchat_local_user';
+    if (!resolvedTargetUid && cleanDigits.length >= 6) {
+      resolvedTargetUid = `phone_${cleanDigits.slice(-15)}`;
+    }
+
     const hasRemoteParticipant =
-      Boolean(resolvedTargetUid && resolvedTargetUid !== userProfile?.uid) ||
-      Boolean(targetOverride?.participantIds?.some((id) => Boolean(id) && id !== userProfile?.uid));
+      Boolean(resolvedTargetUid && resolvedTargetUid !== myUid) ||
+      Boolean(targetOverride?.participantIds?.some((id) => Boolean(id) && id !== myUid));
 
     if (!hasRemoteParticipant) {
       stopRingingLoop();
@@ -1740,16 +2152,9 @@ export function CallsView() {
       setShowCallOverlay(false);
       setCallState('idle');
       setInviteFeedback(null);
-      if (cleanDigits.length >= 6) {
-        setUnregisteredDialTarget({
-          number: resolvedNumber,
-          label: sanitizeCallLabel(resolvedLabel),
-          callType: targetIsVideo ? 'video' : 'audio',
-        });
-      } else {
-        setUnregisteredDialTarget(null);
-        setMediaError('Enter a valid phone number or select a registered PK Chat contact to call.');
-      }
+      setUnregisteredDialTarget(null);
+      setShowDialPad(true);
+      setMediaError('Enter a valid phone number or select a PK Chat contact to start a call.');
       return;
     }
 
@@ -1784,7 +2189,7 @@ export function CallsView() {
       lastSeenText,
       country: matchedProfile?.country,
     });
-    setCallStatusLabel(callEval.label);
+    setCallStatusLabel(callEval.label === 'Offline' ? 'Offline' : 'Calling...');
 
     if (callEval.label === 'Offline') {
       setCallPhase('idle');
@@ -1799,10 +2204,11 @@ export function CallsView() {
       setRingbackSpeakerMode(true);
     }
 
-    // Ensure caller never plays incoming ringtone music when dialing or pressing Call
+    // Open the active call screen immediately on tap before awaiting hardware permissions
     stopRingingLoop();
     setIsLocalPreview(false);
     setShowDialPad(false);
+    setShowCaptionsInOverlay(!targetIsVideo);
     setCallPhase('ringing');
     setShowCallOverlay(true);
     setDurationSec(0);
@@ -1813,6 +2219,7 @@ export function CallsView() {
     let offerSdp: string | undefined;
 
     if (callEval.allowZeroDataFallback) {
+      stopOutgoingRingbackLoop();
       const targetPhone =
         cleanDigits.length >= 7
           ? resolvedNumber
@@ -1824,6 +2231,10 @@ export function CallsView() {
           note: `Calling... via Offline SIM Fallback (${targetIsVideo ? 'Video' : 'Voice'})`,
         });
       }
+      setCallPhase('idle');
+      setCallStatusLabel('Offline');
+      setShowCallOverlay(false);
+      setCallState('idle');
       setMediaError(callEval.reason);
       return;
     }
@@ -1838,7 +2249,6 @@ export function CallsView() {
     );
 
     try {
-      await ensureFeaturePermissions(targetIsVideo ? 'call_video' : 'call_audio');
       const acquired = await acquireCallMediaStream(targetIsVideo, activeFacing);
       if (acquired.errorMessage) {
         setMediaError(acquired.errorMessage);
@@ -1870,17 +2280,31 @@ export function CallsView() {
             queuedLocalIceRef.current.push(candInit);
           }
         };
+        const markPeerConnected = () => {
+          stopOutgoingRingbackLoop();
+          setIsLocalPreview(false);
+          setCallState('active');
+          setCallPhase('connected');
+          setCallStatusLabel('Connected');
+          if (remoteAudioRef.current) {
+            remoteAudioRef.current.play().catch(() => {});
+          }
+        };
         pc.oniceconnectionstatechange = () => {
           if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-            stopOutgoingRingbackLoop();
-            setIsLocalPreview(false);
-            setCallState('active');
-            setCallPhase('connected');
-            setCallStatusLabel('Connected');
-            if (remoteAudioRef.current) {
-              remoteAudioRef.current.play().catch(() => {});
-            }
+            markPeerConnected();
           } else if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore if peer closed
+            }
+          }
+        };
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'connected') {
+            markPeerConnected();
+          } else if (pc.connectionState === 'failed' && typeof pc.restartIce === 'function') {
             try {
               pc.restartIce();
             } catch {
@@ -1915,46 +2339,81 @@ export function CallsView() {
     try {
       const baseParticipants = targetOverride?.participantIds?.length
         ? targetOverride.participantIds
-        : resolvedTargetUid && resolvedTargetUid !== userProfile?.uid
-          ? [userProfile?.uid || '', resolvedTargetUid]
+        : resolvedTargetUid && resolvedTargetUid !== myUid
+          ? [myUid, resolvedTargetUid]
           : [];
       const finalParticipants = Array.from(
-        new Set([userProfile?.uid || '', ...baseParticipants].filter(Boolean))
+        new Set([myUid, ...baseParticipants].filter(Boolean))
       );
       if (finalParticipants.length < 2) {
+        stopOutgoingRingbackLoop();
         stopMediaTracks();
         setIsLocalPreview(false);
         setCallPhase('idle');
         setCallStatusLabel('Idle');
         setShowCallOverlay(false);
         setCallState('idle');
-        window.dispatchEvent(
-          new CustomEvent('pkchat-open-fullscreen-call', {
-            detail: {
-              targetName: sanitizeCallLabel(resolvedLabel),
-              targetPhone: resolvedNumber,
-              callType: targetIsVideo ? 'video' : 'audio',
-              participantIds: finalParticipants,
-            },
-          })
-        );
+        setMediaError('Unable to identify a recipient for this call. Choose a contact or enter a phone number.');
         return;
       }
+      setTranslationAlert(null);
+      seenRemoteTurnIdsRef.current.clear();
+      setRemoteLangSynced(false);
+      setRemotePeerCountry(matchedProfile?.country || null);
+
+      // Resolve remote participant's understand language from directory or Supabase public.profiles
+      let resolvedRemoteLang =
+        matchedProfile?.preferredLanguage &&
+        findWorldLanguage(matchedProfile.preferredLanguage, WORLD_LANGUAGES_CATALOG)
+          ? matchedProfile.preferredLanguage
+          : speakerBLangCode;
+      if (matchedProfile?.preferredLanguage) {
+        setSpeakerBLangCode(resolvedRemoteLang);
+        setRemoteLangSynced(true);
+      }
+
+      const remoteProfile = await fetchProfileFromSupabase({
+        uid: resolvedTargetUid,
+        phoneNumber:
+          resolvedNumber && resolvedNumber !== 'PK Chat Secure Line' ? resolvedNumber : undefined,
+      }).catch(() => null);
+      if (remoteProfile?.preferredLanguage && findWorldLanguage(remoteProfile.preferredLanguage, WORLD_LANGUAGES_CATALOG)) {
+        resolvedRemoteLang = remoteProfile.preferredLanguage;
+        setSpeakerBLangCode(resolvedRemoteLang);
+        setRemoteLangSynced(true);
+      }
+      if (remoteProfile?.country) {
+        setRemotePeerCountry(remoteProfile.country);
+      }
+
       const createdCall = await startCall({
         participantIds: finalParticipants,
         callType: targetIsVideo ? 'video' : 'audio',
-        targetLanguage: speakerBLangCode,
+        targetLanguage: resolvedRemoteLang,
         offerSdp,
         targetName: sanitizeCallLabel(resolvedLabel),
         targetPhone:
           resolvedNumber && resolvedNumber !== 'PK Chat Secure Line' ? resolvedNumber : undefined,
       });
       sessionCallIdRef.current = createdCall.callId;
+      setCallStatusLabel('Ringing...');
       if (pcRef.current) {
         startTrickleIceSync(createdCall.callId, finalParticipants, pcRef.current);
       }
-      // Stay honestly in 'ringing' / 'connecting' until remote peer answers or user ends/switches to carrier tel:
+      // Broadcast MY understand language over the active call channel so callee receives it immediately
+      const myLangObj =
+        findWorldLanguage(settingsRef.current.speakerALangCode, WORLD_LANGUAGES_CATALOG) ||
+        WORLD_LANGUAGES_CATALOG[0];
+      void broadcastCallLanguageSyncInRtdb({
+        callId: createdCall.callId,
+        senderId: myUid,
+        languageCode: myLangObj.code,
+        languageName: myLangObj.name,
+        country: userProfile?.country,
+      }).catch(() => {});
+      // Stay honestly in 'ringing' / 'connecting' until remote peer answers, declines, or ends call
     } catch (callErr) {
+      stopOutgoingRingbackLoop();
       sessionCallIdRef.current = null;
       stopMediaTracks();
       setMediaError(
@@ -1991,6 +2450,8 @@ export function CallsView() {
   const handleStartLiveCallRef = useRef(handleStartLiveCall);
   handleStartLiveCallRef.current = handleStartLiveCall;
 
+  const lastConsumedOutgoingMsRef = useRef<number>(0);
+
   // Pick up outgoing calls initiated from ChatWorkspace (1-on-1 chat, Group chat, or Contacts)
   useEffect(() => {
     type PendingOutgoingCall = {
@@ -2005,6 +2466,10 @@ export function CallsView() {
     const consumeOutgoing = (detail?: PendingOutgoingCall) => {
       if (!detail) return;
       if (detail.startedAtMs && Date.now() - detail.startedAtMs > 15000) return;
+      if (detail.startedAtMs && detail.startedAtMs === lastConsumedOutgoingMsRef.current) return;
+      if (detail.startedAtMs) {
+        lastConsumedOutgoingMsRef.current = detail.startedAtMs;
+      }
       win.__pkPendingOutgoingCall = undefined;
       void handleStartLiveCallRef.current(
         {
@@ -2540,7 +3005,7 @@ export function CallsView() {
                   !isVideo
                     ? {
                         backgroundImage:
-                          'radial-gradient(circle at 50% 28%, rgba(0, 168, 132, 0.22), rgba(11, 20, 26, 0.98) 68%)',
+                          'radial-gradient(circle at 50% 28%, rgba(2, 132, 199, 0.28), rgba(11, 20, 26, 0.98) 68%)',
                       }
                     : undefined
                 }
@@ -2575,7 +3040,7 @@ export function CallsView() {
                 }}
                 className={
                   hasRemoteVideo && !isScreenSharing
-                    ? `absolute top-20 right-4 z-20 w-28 sm:w-36 aspect-[3/4] rounded-2xl border-2 border-white/60 shadow-2xl cursor-pointer ${
+                    ? `absolute top-20 right-4 z-20 w-28 sm:w-36 aspect-[3/4] rounded-2xl border-2 border-white/65 shadow-2xl cursor-pointer ${
                         cameraFacing === 'front' ? 'object-cover -scale-x-100' : 'object-cover'
                       } ${cameraOff ? 'hidden' : 'block'}`
                     : `w-full h-full ${
@@ -2588,8 +3053,22 @@ export function CallsView() {
                 }
               />
 
+              {/* Subtle 1-Tap Quick Camera Flip Badge on Floating Self-Preview PiP (unobstructed faces) */}
+              {hasRemoteVideo && !isScreenSharing && !cameraOff && (
+                <button
+                  type="button"
+                  onClick={() => void handleToggleCameraFacing()}
+                  disabled={switchingCamera}
+                  aria-label="Flip front and back camera"
+                  title="Flip Camera"
+                  className="absolute top-[86px] right-5 z-30 w-8 h-8 rounded-full bg-black/55 hover:bg-[#0284c7]/90 border border-white/40 text-white flex items-center justify-center backdrop-blur-md shadow-md transition-colors disabled:opacity-50"
+                >
+                  <RotateCw className={`w-3.5 h-3.5 ${switchingCamera ? 'animate-spin' : ''}`} />
+                </button>
+              )}
+
               {(!cameraOff || hasRemoteVideo || isScreenSharing) && (
-                <div className="absolute inset-0 bg-gradient-to-b from-black/45 via-transparent to-black/65 pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-transparent to-black/60 pointer-events-none" />
               )}
             </div>
           )}
@@ -2684,26 +3163,63 @@ export function CallsView() {
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
-              {isNativeAndroidBridgeAvailable() && (
-                <div className="flex flex-wrap items-center gap-2 pl-6">
-                  <button
-                    type="button"
-                    onClick={() => openAndroidAppSettings()}
-                    className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold"
-                  >
-                    Open App Settings
-                  </button>
-                  {needsFullScreenIntentApproval() && (
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setMediaError(null);
+                    const retried = await acquireCallMediaStream(isVideo, cameraFacing);
+                    if (retried.errorMessage) {
+                      setMediaError(retried.errorMessage);
+                    }
+                    if (retried.stream) {
+                      streamRef.current?.getTracks().forEach((tr) => tr.stop());
+                      streamRef.current = retried.stream;
+                      if (overlayVideoRef.current && isVideo) {
+                        overlayVideoRef.current.srcObject = retried.stream;
+                        overlayVideoRef.current.play().catch(() => {});
+                      }
+                      if (localVideoRef.current && isVideo) {
+                        localVideoRef.current.srcObject = retried.stream;
+                      }
+                      if (pcRef.current) {
+                        const senders = pcRef.current.getSenders();
+                        retried.stream.getTracks().forEach((track) => {
+                          const existingSender = senders.find((s) => s.track?.kind === track.kind);
+                          if (existingSender) {
+                            void existingSender.replaceTrack(track).catch(() => {});
+                          } else {
+                            pcRef.current?.addTrack(track, retried.stream!);
+                          }
+                        });
+                      }
+                    }
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
+                >
+                  Retry {isVideo ? 'Camera & Mic' : 'Microphone'}
+                </button>
+                {isNativeAndroidBridgeAvailable() && (
+                  <>
                     <button
                       type="button"
-                      onClick={() => openAndroidFullScreenIntentSettings()}
-                      className="px-2.5 py-1 rounded-lg bg-sky-500/80 hover:bg-sky-500 text-white text-[11px] font-bold"
+                      onClick={() => openAndroidAppSettings()}
+                      className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold"
                     >
-                      Allow Lock-Screen Calls
+                      Open App Settings
                     </button>
-                  )}
-                </div>
-              )}
+                    {needsFullScreenIntentApproval() && (
+                      <button
+                        type="button"
+                        onClick={() => openAndroidFullScreenIntentSettings()}
+                        className="px-2.5 py-1 rounded-lg bg-sky-500/80 hover:bg-sky-500 text-white text-[11px] font-bold"
+                      >
+                        Allow Lock-Screen Calls
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
           )}
           {!mediaError && needsFullScreenIntentApproval() && (
@@ -2719,9 +3235,92 @@ export function CallsView() {
             </div>
           )}
 
-          {/* Center Stage: Open & Unobstructed on Active Video; Clean Avatar + Status on Audio or Ringing */}
-          <div className="relative z-10 flex flex-col items-center gap-3 my-auto pointer-events-auto">
-            {(!isVideo || cameraOff || (callPhase === 'ringing' && !hasRemoteVideo && cameraOff)) && (
+          {/* Non-Blocking Live Translation / Mic Speech Alert (keeps call 100% active) */}
+          {translationAlert && (
+            <div
+              role="alert"
+              aria-live="polite"
+              className="relative z-20 w-full max-w-2xl mt-2 px-3.5 py-2.5 rounded-2xl bg-[#071f3b]/90 border border-amber-300/65 backdrop-blur-xl text-amber-100 text-xs font-medium flex flex-col gap-2 text-left shadow-lg"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <span className="break-words">{translationAlert.message}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTranslationAlert(null)}
+                  aria-label="Dismiss live translation alert"
+                  className="p-1 rounded-full hover:bg-white/15 text-amber-100 shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                {translationAlert.retryTurnId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const failedTurn = turnsRef.current.find(
+                        (item) => item.id === translationAlert.retryTurnId
+                      );
+                      setTranslationAlert(null);
+                      if (failedTurn) {
+                        setTurns((prev) =>
+                          prev.map((item) =>
+                            item.id === failedTurn.id
+                              ? { ...item, status: 'translating', errorMessage: undefined }
+                              : item
+                          )
+                        );
+                        void translateTurnBySequence({
+                          turnId: failedTurn.id,
+                          sequenceId: failedTurn.sequenceId,
+                          sentence: failedTurn.originalText,
+                          speakerRole: failedTurn.speakerRole,
+                          speakerNameOverride: failedTurn.speakerName,
+                        });
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
+                  >
+                    Retry Translation
+                  </button>
+                )}
+                {translationAlert.kind === 'mic' && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTranslationAlert(null);
+                        startContinuousSpeechRecognition(false);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
+                    >
+                      Retry Mic Speech
+                    </button>
+                    {isNativeAndroidBridgeAvailable() && (
+                      <button
+                        type="button"
+                        onClick={() => openAndroidAppSettings()}
+                        className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white text-[11px] font-bold"
+                      >
+                        Open App Settings
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Center Stage: 100% Open & Unobstructed on Active Video; Clean Avatar + Status on Audio or Camera-Off */}
+          <div
+            className={`relative z-10 flex flex-col items-center gap-3 pointer-events-auto ${
+              isVideo && !cameraOff ? 'mt-auto mb-3' : 'my-auto'
+            }`}
+          >
+            {(!isVideo || cameraOff) && (
               <div className="relative flex items-center justify-center">
                 {callPhase === 'ringing' && (
                   <span
@@ -2735,8 +3334,8 @@ export function CallsView() {
               </div>
             )}
             {callPhase === 'ringing' && (
-              <div className="max-w-xs space-y-2.5 text-center">
-                <p className="text-xs font-medium text-white/90 drop-shadow">
+              <div className="max-w-xs space-y-2 text-center">
+                <p className="text-xs font-medium text-white/92 drop-shadow">
                   Ringing on {activeDialedTarget?.label || 'contact'}&apos;s PK Chat device...
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
@@ -2768,43 +3367,54 @@ export function CallsView() {
             )}
           </div>
 
-          {/* Live Video & Voice Call Translation HUD (130+ Languages + Tanglish + Synced Audio) */}
+          {/* Live Video & Voice Call Two-Way Translation HUD (130+ Languages + Natural Speech Pause Buffering + Synced TTS) */}
           {voiceLocationMode === 'external' && showCaptionsInOverlay && (
             <div
               aria-label="Live Call Translation HUD"
-              className="relative z-10 w-full max-w-2xl mb-3 rounded-2xl bg-[#071f3b]/75 backdrop-blur-2xl border border-[#7dd3fc]/50 px-3.5 py-2.5 text-left shadow-[0_12px_36px_rgba(2,132,199,0.38)] space-y-2"
+              className="relative z-10 w-full max-w-2xl mb-3 rounded-2xl bg-[#071f3b]/80 backdrop-blur-2xl border border-[#7dd3fc]/50 px-3.5 py-2.5 text-left shadow-[0_12px_36px_rgba(2,132,199,0.38)] space-y-2"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="inline-flex items-center gap-1 font-bold text-[#7dd3fc]">
                     <Globe className="w-3.5 h-3.5" />
-                    <span>Live Translate</span>
+                    <span>Two-Way Translate</span>
                   </span>
-                  <select
-                    aria-label="Speaker A Call Language"
-                    value={speakerALangCode}
-                    onChange={(e) => setSpeakerALangCode(e.target.value)}
-                    className="px-2 py-0.5 rounded-lg bg-sky-950/80 border border-sky-400/40 text-white text-[10px] font-semibold"
-                  >
-                    {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
-                      <option key={`hud_a_${l.code}`} value={l.code}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="inline-flex items-center gap-1 text-[10px] text-sky-200/90">
+                    <span className="font-semibold">Me:</span>
+                    <select
+                      aria-label="My Country / Understand Language"
+                      value={speakerALangCode}
+                      onChange={(e) => handleMyLanguageChange(e.target.value)}
+                      className="px-2 py-0.5 rounded-lg bg-sky-950/85 border border-sky-400/50 text-white text-[10px] font-semibold max-w-[125px]"
+                    >
+                      {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
+                        <option key={`hud_a_${l.code}`} value={l.code}>
+                          {l.name} ({l.nativeName})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <ArrowLeftRight className="w-3 h-3 text-sky-300 shrink-0" />
-                  <select
-                    aria-label="Speaker B Call Language"
-                    value={speakerBLangCode}
-                    onChange={(e) => setSpeakerBLangCode(e.target.value)}
-                    className="px-2 py-0.5 rounded-lg bg-sky-950/80 border border-sky-400/40 text-white text-[10px] font-semibold"
-                  >
-                    {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
-                      <option key={`hud_b_${l.code}`} value={l.code}>
-                        {l.name}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="inline-flex items-center gap-1 text-[10px] text-sky-200/90">
+                    <span className="font-semibold">
+                      Remote{remoteLangSynced ? ' ✓' : ''}:
+                    </span>
+                    <select
+                      aria-label="Remote User Understand Language"
+                      value={speakerBLangCode}
+                      onChange={(e) => {
+                        setSpeakerBLangCode(e.target.value);
+                        setRemoteLangSynced(false);
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-sky-950/85 border border-sky-400/50 text-white text-[10px] font-semibold max-w-[125px]"
+                    >
+                      {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
+                        <option key={`hud_b_${l.code}`} value={l.code}>
+                          {l.name} ({l.nativeName})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -2815,7 +3425,7 @@ export function CallsView() {
                     }
                     className="px-2 py-0.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-300/40 text-sky-100 text-[10px] font-bold"
                   >
-                    {activeSpeakerRole === 'speaker_a' ? 'Speaking: A' : 'Speaking: B'}
+                    {activeSpeakerRole === 'speaker_a' ? 'Speaking: Me' : 'Simulating: Remote'}
                   </button>
                   <button
                     type="button"
@@ -2834,7 +3444,7 @@ export function CallsView() {
                     onClick={() => setAudioMode((m) => (m === 'translated' ? 'original' : 'translated'))}
                     className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[10px] font-semibold"
                   >
-                    {audioMode === 'translated' ? '🔊 Voice ON' : 'Captions Only'}
+                    {audioMode === 'translated' ? 'TTS Voice ON' : 'Captions Only'}
                   </button>
                 </div>
               </div>
@@ -2843,41 +3453,46 @@ export function CallsView() {
                 <div className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-300/35 text-[11px] flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sky-100 truncate">
                     {streamingPartial
-                      ? `Live: ${streamingPartial}`
+                      ? `Translating: ${streamingPartial}`
                       : bufferPreview
-                        ? `Hearing: ${bufferPreview}`
-                        : '🔊 Speaking translated voice in sync...'}
+                        ? `Listening (waiting for natural pause): ${bufferPreview}`
+                        : `Speaking translated voice in ${speakerALangObj.name}...`}
                   </span>
                   {activeSpeakingTurnId && (
                     <span className="text-[10px] font-bold text-[#7dd3fc] shrink-0">
-                      🔊 Audio Sync
+                      Audio Sync
                     </span>
                   )}
                 </div>
               )}
 
-              <div className="max-h-24 overflow-y-auto space-y-1.5 pr-1">
+              <div className="max-h-28 overflow-y-auto space-y-1.5 pr-1">
                 {turns.length === 0 ? (
-                  <p className="text-[11px] text-sky-100/80">
-                    Speak in {speakerALangObj.name}, {speakerBLangObj.name}, or Tanglish — live translated captions &amp; voice play automatically without interrupting video.
+                  <p className="text-[11px] text-sky-100/85">
+                    Any language spoken by remote caller translates into <span className="font-bold text-white">{speakerALangObj.name}</span> with spoken TTS; your speech translates into <span className="font-bold text-white">{speakerBLangObj.name}</span>{remotePeerCountry ? ` (${remotePeerCountry})` : ''}. Waits for natural speech pauses.
                   </p>
                 ) : (
-                  turns.slice(-2).map((turn) => (
+                  turns.slice(-2).map((turn, idx) => (
                     <div
-                      key={`overlay_${turn.id}`}
+                      key={`overlay_${turn.id || turn.sequenceId || idx}_${idx}`}
                       className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex items-start justify-between gap-2 ${
                         activeSpeakingTurnId === turn.id
                           ? 'bg-sky-500/30 border-[#7dd3fc]'
-                          : 'bg-slate-950/45 border-white/15'
+                          : turn.status === 'failed'
+                            ? 'bg-amber-950/50 border-amber-400/50'
+                            : 'bg-slate-950/45 border-white/15'
                       }`}
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <p className="text-sky-200/85 truncate">
-                          <span className="font-semibold text-white">{turn.speakerName}:</span>{' '}
+                          <span className="font-semibold text-white">{turn.speakerName}</span>{' '}
+                          <span className="text-[10px] text-sky-300/80">
+                            ({turn.detectedLanguageName} → {turn.targetLanguageName}):
+                          </span>{' '}
                           {turn.originalText}
                         </p>
                         <p className="font-bold text-[#bae6fd] leading-snug">
-                          → {turn.translatedText}
+                          → {turn.status === 'failed' ? turn.errorMessage || 'Translation failed' : turn.translatedText}
                         </p>
                       </div>
                       {turn.status !== 'failed' && turn.status !== 'translating' && (
@@ -2912,7 +3527,11 @@ export function CallsView() {
                   type="text"
                   value={spokenInput}
                   onChange={(e) => setSpokenInput(e.target.value)}
-                  placeholder={`Type speech/Tanglish as ${activeSpeakerRole === 'speaker_a' ? speakerALangObj.name : speakerBLangObj.name}...`}
+                  placeholder={
+                    activeSpeakerRole === 'speaker_a'
+                      ? `Speak or type in any language → translates to ${speakerBLangObj.name}...`
+                      : `Simulate remote speech in any language → translates to ${speakerALangObj.name}...`
+                  }
                   className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-sky-950/70 border border-sky-400/35 text-[11px] text-white placeholder:text-sky-200/60 focus:outline-none focus:border-[#7dd3fc]"
                 />
                 <button
@@ -3188,6 +3807,26 @@ export function CallsView() {
           </div>
         </div>
 
+        {mediaError && (
+          <div
+            role="alert"
+            className="rounded-2xl bg-amber-50/95 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 px-3.5 py-2.5 text-xs font-medium text-amber-950 dark:text-amber-100 flex items-start justify-between gap-2.5 shadow-sm"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <span className="break-words">{mediaError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMediaError(null)}
+              aria-label="Dismiss call alert"
+              className="p-1 rounded-full hover:bg-amber-200/60 dark:hover:bg-amber-900/60 text-amber-700 dark:text-amber-200 shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {/* WhatsApp "Create call link" + "Recent calls" Call History List */}
         <section className="rounded-[18px] bg-white/58 dark:bg-[#111B21]/92 backdrop-blur-[14px] border border-white/85 dark:border-[#222E35] overflow-hidden shadow-sm">
           <button
@@ -3267,7 +3906,7 @@ export function CallsView() {
             </div>
           ) : (
             <div className="divide-y divide-slate-100 dark:divide-[#222E35] max-h-80 overflow-y-auto">
-              {callRecords.slice(0, 20).map((rec) => {
+              {callRecords.slice(0, 20).map((rec, idx) => {
                 const isOutgoing = rec.callerId === userProfile?.uid;
                 const isMissed = !isOutgoing && rec.status === 'ended' && (rec.durationSeconds || 0) === 0;
                 const peerUid = rec.participantIds.find((id) => id !== userProfile?.uid);
@@ -3291,7 +3930,7 @@ export function CallsView() {
 
                 return (
                   <div
-                    key={rec.callId}
+                    key={`call_rec_${rec.callId || idx}_${idx}`}
                     className="min-h-[68px] h-[68px] px-4 py-2 flex items-center justify-between gap-3 hover:bg-slate-50 dark:hover:bg-[#202C33]/70 transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
@@ -3499,11 +4138,11 @@ export function CallsView() {
         </div>
       )}
 
-      {/* WhatsApp Contact Picker & Numeric Dial Pad */}
+      {/* PK Chat Contact Picker & Classical Marble Numeric Dial Pad */}
       {showDialPad && (
         <div
           id="pk-dialer-section"
-          className="relative overflow-hidden p-5 sm:p-6 rounded-[24px] bg-white/62 dark:bg-[#111B21]/92 backdrop-blur-[14px] border border-white/85 dark:border-[#222E35] shadow-lg w-full max-w-md mx-auto space-y-4"
+          className="relative overflow-hidden p-5 sm:p-6 rounded-[28px] pk-glass-marble dark:bg-[#111B21]/92 dark:border-[#222E35] w-full max-w-md mx-auto space-y-4"
         >
           <div className="relative z-10 space-y-3.5">
           {/* WhatsApp Mode Switcher: Numeric Dial Pad vs PK Chat Contact Picker */}
@@ -3741,13 +4380,13 @@ export function CallsView() {
                 onDoubleClick={() => {
                   if (digit === '0') setDialNumber((n) => `${n.slice(0, -1)}+`.slice(0, 20));
                 }}
-                className="w-[68px] h-[68px] rounded-full bg-[#F0F2F5] dark:bg-[#202C33] hover:bg-slate-200 dark:hover:bg-[#2A3942] flex flex-col items-center justify-center text-[#111B21] dark:text-[#E9EDEF] transition-transform active:scale-95"
+                className="w-[68px] h-[68px] rounded-full pk-marble-key dark:bg-[#202C33] dark:border-[#2A3942] dark:hover:bg-[#2A3942] hover:brightness-105 flex flex-col items-center justify-center text-[#0C2D48] dark:text-[#E9EDEF] transition-transform active:scale-95"
               >
                 <span className="text-[24px] font-semibold leading-none">
                   {digit}
                 </span>
                 {sub && (
-                  <span className="text-[11px] font-semibold tracking-wider text-[#667781] dark:text-[#8696A0] mt-1 leading-none">
+                  <span className="text-[11px] font-semibold tracking-wider text-[#0369A1]/75 dark:text-[#8696A0] mt-1 leading-none">
                     {sub}
                   </span>
                 )}
@@ -3865,9 +4504,9 @@ export function CallsView() {
                 </span>
               </div>
               <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                {filteredSaved.map((contact) => (
+                {filteredSaved.map((contact, idx) => (
                   <div
-                    key={contact.id}
+                    key={`saved_${contact.id || contact.phone || idx}_${idx}`}
                     className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F0F2F5] dark:bg-[#202C33] border border-slate-200/70 dark:border-[#2A3942] text-xs"
                   >
                     <button
@@ -3979,12 +4618,12 @@ export function CallsView() {
                       (contact.phoneMasked || '').toLowerCase().includes(q) ||
                       contact.country.toLowerCase().includes(q)
                   )
-                  .map((contact) => {
+                  .map((contact, idx) => {
                   const prof = directoryProfiles.find((p) => p.uid === contact.contactUid);
                   const isContactOnline = prof?.onlineStatus === 'online';
                   return (
                   <div
-                    key={contact.contactUid}
+                    key={`contact_${contact.id || contact.contactUid || idx}_${idx}`}
                     className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/55 dark:bg-slate-950/45 backdrop-blur-md border border-white/75 dark:border-slate-800 text-xs"
                   >
                     <div className="min-w-0 flex-1">
@@ -4577,11 +5216,11 @@ export function CallsView() {
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                  {t('calls.speakerA', 'Speaker A Language')}
+                  My Country / Understand Language
                 </label>
                 <select
                   value={speakerALangCode}
-                  onChange={(e) => setSpeakerALangCode(e.target.value)}
+                  onChange={(e) => handleMyLanguageChange(e.target.value)}
                   className="w-full px-2.5 py-2 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800"
                 >
                   {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
@@ -4593,11 +5232,14 @@ export function CallsView() {
               </div>
               <div>
                 <label className="block text-[11px] text-slate-600 dark:text-slate-400 mb-1">
-                  {t('calls.speakerB', 'Speaker B Language')}
+                  Remote User Language{remoteLangSynced ? ' (Synced)' : ''}
                 </label>
                 <select
                   value={speakerBLangCode}
-                  onChange={(e) => setSpeakerBLangCode(e.target.value)}
+                  onChange={(e) => {
+                    setSpeakerBLangCode(e.target.value);
+                    setRemoteLangSynced(false);
+                  }}
                   className="w-full px-2.5 py-2 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800"
                 >
                   {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
@@ -4804,12 +5446,12 @@ export function CallsView() {
                   </p>
                 </div>
               ) : (
-                turns.map((turn) => {
+                turns.map((turn, idx) => {
                   const isSyncedPlaying = activeSpeakingTurnId === turn.id;
                   const uncertain = turn.status === 'uncertain' || turn.clarificationNeeded;
                   return (
                     <div
-                      key={turn.id}
+                      key={`turn_${turn.id || turn.sequenceId || idx}_${idx}`}
                       className={`p-3.5 rounded-2xl border text-xs space-y-2 transition-all ${
                         isSyncedPlaying
                           ? 'bg-[#cdeaff]/90 dark:bg-sky-950/40 border-[#0284c7] ring-2 ring-[#38bdf8]/40'
@@ -4888,9 +5530,9 @@ export function CallsView() {
                       {turn.preservedEntities.length > 0 && (
                         <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
                           <span className="text-[10px] text-slate-500">Preserved entities:</span>
-                          {turn.preservedEntities.map((ent) => (
+                          {turn.preservedEntities.map((ent, entIdx) => (
                             <span
-                              key={ent}
+                              key={`ent_${turn.id || turn.sequenceId}_${entIdx}_${ent}`}
                               className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800 text-[10px] font-mono text-blue-800 dark:text-blue-200"
                             >
                               {ent}

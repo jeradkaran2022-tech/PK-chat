@@ -1286,10 +1286,13 @@ export function isRingbackActive(): boolean {
   return ringbackActive;
 }
 
+let ringbackSpeakerOn = false;
+
 export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
+  ringbackSpeakerOn = Boolean(speakerOn);
   if (activeRingbackAudioEl) {
     try {
-      activeRingbackAudioEl.volume = speakerOn ? 0.78 : 0.42;
+      activeRingbackAudioEl.volume = ringbackSpeakerOn ? 0.52 : 0.24;
     } catch {
       // ignore volume adjustment failure
     }
@@ -1297,7 +1300,7 @@ export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
   if (sharedAudioCtx && ringbackMasterGain) {
     try {
       ringbackMasterGain.gain.setTargetAtTime(
-        speakerOn ? 0.56 : 0.18,
+        ringbackSpeakerOn ? 0.24 : 0.11,
         sharedAudioCtx.currentTime,
         0.04
       );
@@ -1305,20 +1308,127 @@ export function setRingbackSpeakerMode(speakerOn: boolean): boolean {
       // ignore gain adjustment failure
     }
   }
-  return speakerOn;
+  return ringbackSpeakerOn;
+}
+
+function playOutgoingRingbackPulse(): void {
+  if (!ringbackActive || !isMasterSoundEnabled()) return;
+  const graph = getAudioGraph();
+  if (!graph) return;
+  const { ctx, destination } = graph;
+
+  const schedulePulse = () => {
+    if (!ringbackActive || !isMasterSoundEnabled()) return;
+    if (!ringbackMasterGain) {
+      ringbackMasterGain = ctx.createGain();
+      ringbackMasterGain.gain.setValueAtTime(
+        ringbackSpeakerOn ? 0.24 : 0.11,
+        ctx.currentTime
+      );
+      ringbackMasterGain.connect(destination);
+    }
+
+    const t0 = ctx.currentTime + 0.01;
+    const pulseDuration = 1.25; // Clean 1.25s telecom/WhatsApp-style ringback tone followed by 2.55s silence
+
+    const oscA = ctx.createOscillator();
+    const oscB = ctx.createOscillator();
+    const warmthFilter = ctx.createBiquadFilter();
+    const env = ctx.createGain();
+
+    // Classic gentle international dual-sine calling tone (440 Hz + 480 Hz)
+    oscA.type = 'sine';
+    oscB.type = 'sine';
+    oscA.frequency.setValueAtTime(440, t0);
+    oscB.frequency.setValueAtTime(480, t0);
+
+    // Subtle low-pass filter keeps the tone warm, clean, and non-fatiguing
+    warmthFilter.type = 'lowpass';
+    warmthFilter.frequency.setValueAtTime(1350, t0);
+    warmthFilter.Q.setValueAtTime(0.7, t0);
+
+    // Click-free smooth fade-in / sustain / fade-out envelope
+    env.gain.setValueAtTime(0.0001, t0);
+    env.gain.linearRampToValueAtTime(0.32, t0 + 0.035);
+    env.gain.setValueAtTime(0.32, t0 + pulseDuration - 0.055);
+    env.gain.exponentialRampToValueAtTime(0.0001, t0 + pulseDuration);
+
+    oscA.connect(warmthFilter);
+    oscB.connect(warmthFilter);
+    warmthFilter.connect(env);
+    env.connect(ringbackMasterGain);
+
+    const pulseNodes: Array<{ stop?: (when?: number) => void; disconnect: () => void }> = [
+      oscA,
+      oscB,
+      warmthFilter,
+      env,
+    ];
+    ringbackNodes.push(...pulseNodes);
+
+    oscA.onended = () => {
+      for (const node of pulseNodes) {
+        try {
+          node.disconnect();
+        } catch {
+          // ignore
+        }
+      }
+      ringbackNodes = ringbackNodes.filter((n) => !pulseNodes.includes(n));
+    };
+
+    oscA.start(t0);
+    oscB.start(t0);
+    oscA.stop(t0 + pulseDuration + 0.02);
+    oscB.stop(t0 + pulseDuration + 0.02);
+  };
+
+  if (ctx.state === 'running') {
+    schedulePulse();
+  } else if (ctx.state === 'suspended') {
+    pendingRingbackAutoplayRetry = () => {
+      if (ringbackActive) {
+        playOutgoingRingbackPulse();
+      }
+    };
+    void ctx
+      .resume()
+      .then(() => {
+        if (ringbackActive) {
+          pendingRingbackAutoplayRetry = null;
+          schedulePulse();
+        }
+      })
+      .catch(() => {
+        // Will auto-retry on next user pointer/touch gesture via installAudioGestureUnlock()
+      });
+  }
 }
 
 export function startOutgoingRingbackLoop(options?: { speakerOn?: boolean }): void {
   // STRICT RECEIVER-ONLY RINGTONE RULE:
-  // Never play pk_full_ringtone.mp3 or any ringtone song/music on the caller's device
-  // when dialing from the dial pad or pressing Call. Ringtone audio plays ONLY on the
-  // receiver's device via startRingingLoop() when an incoming call arrives.
+  // Never play pk_full_ringtone.mp3 or any music on the caller's device.
+  // Instead play a subtle, clean synthesized calling/ringback tone while in Ringing/Calling state.
   stopRingingLoop();
   stopOutgoingRingbackLoop();
   if (typeof window === 'undefined') return;
   installAudioGestureUnlock();
   setRingbackSpeakerMode(Boolean(options?.speakerOn));
   ringbackActive = true;
+
+  if (!isMasterSoundEnabled()) return;
+
+  playOutgoingRingbackPulse();
+  activeRingbackInterval = setInterval(() => {
+    if (!ringbackActive) {
+      if (activeRingbackInterval !== null) {
+        clearInterval(activeRingbackInterval);
+        activeRingbackInterval = null;
+      }
+      return;
+    }
+    playOutgoingRingbackPulse();
+  }, 3800);
 }
 
 export function stopOutgoingRingbackLoop(): void {
@@ -1336,6 +1446,15 @@ export function stopOutgoingRingbackLoop(): void {
   if (activeRingbackInterval !== null) {
     clearInterval(activeRingbackInterval);
     activeRingbackInterval = null;
+  }
+  if (ringbackMasterGain && sharedAudioCtx) {
+    try {
+      const now = sharedAudioCtx.currentTime;
+      ringbackMasterGain.gain.cancelScheduledValues(now);
+      ringbackMasterGain.gain.setTargetAtTime(0.0001, now, 0.012);
+    } catch {
+      // ignore
+    }
   }
   if (ringbackNodes.length > 0) {
     for (const node of ringbackNodes) {

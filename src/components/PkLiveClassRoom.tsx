@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   Check,
+  Copy,
+  Globe,
   Hand,
   LayoutGrid,
   MessageSquare,
@@ -9,10 +12,11 @@ import {
   MicOff,
   MonitorUp,
   PhoneOff,
+  RefreshCw,
   RotateCw,
   Send,
+  Settings,
   ShieldCheck,
-  Sparkles,
   Users,
   Video,
   VideoOff,
@@ -21,33 +25,39 @@ import {
   X,
 } from 'lucide-react';
 import {
-  OperationType,
-  auth,
-  collection,
-  db,
-  deleteDoc,
-  doc,
-  getDoc,
-  handleFirestoreError,
-  isTransientFirestoreError,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-  writeBatch,
-} from '../lib/firebase';
+  ConnectionState,
+  LocalVideoTrack,
+  Participant,
+  RemoteParticipant,
+  RemoteTrackPublication,
+  Room,
+  RoomEvent,
+  Track,
+  VideoPresets,
+} from 'livekit-client';
 import { usePkChat } from '../context/PkChatContext';
-import { buildSilentBeautyCssFilter, computeSilentNaturalLightProfile } from '../lib/silentBeautify';
-import { buildRtcIceServers } from '../lib/webrtcConfig';
 import {
   ensureFeaturePermissions,
   formatMediaPermissionError,
   isNativeAndroidBridgeAvailable,
   openAndroidAppSettings,
+  setAndroidCallAudioMode,
 } from '../lib/androidPermissions';
+import {
+  broadcastLiveClassRoomEvent,
+  createLiveClassRoomInSupabase,
+  endLiveClassRoomInSupabase,
+  fetchLiveClassMessagesFromSupabase,
+  LiveClassPresenceMember,
+  LiveClassRoomChatMessage,
+  requestLiveKitRoomToken,
+  sanitizeLiveRoomCode,
+  subscribeLiveClassPresence,
+  subscribeLiveClassRoomChannel,
+  syncLiveClassParticipantInSupabase,
+} from '../lib/livekitClass';
+import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
+import { translateText } from '../lib/api';
 import { UserAvatar } from './UserAvatar';
 
 export interface PkLiveClassUser {
@@ -64,112 +74,108 @@ export interface PkLiveClassRoomProps {
   currentUser?: PkLiveClassUser | null;
   isHost?: boolean;
   onLeave?: () => void;
+  onRoomEnded?: () => void;
 }
 
-interface ClassParticipantDoc {
-  id: string;
-  uid: string;
-  roomId: string;
+interface LiveParticipantView {
+  identity: string;
   name: string;
-  photoURL?: string;
-  role: 'host' | 'participant';
+  isLocal: boolean;
+  isHost: boolean;
+  isSpeaking: boolean;
   micOn: boolean;
   camOn: boolean;
   handRaised: boolean;
-  joinedAt?: unknown;
+  cameraTrack: Track | null;
+  screenTrack: Track | null;
+  audioTrack: Track | null;
+  fallbackCameraStream?: MediaStream | null;
+  fallbackScreenStream?: MediaStream | null;
 }
 
-interface ClassWaitingDoc {
-  id: string;
-  uid: string;
-  roomId: string;
-  name: string;
-  photoURL?: string;
-  requestedAt?: unknown;
+interface DataChannelPacket {
+  type: 'chat' | 'hand' | 'room-ended';
+  id?: string;
+  senderId?: string;
+  senderName?: string;
+  senderRole?: 'host' | 'participant';
+  text?: string;
+  raised?: boolean;
+  sentAtIso?: string;
 }
 
-interface ClassMessageDoc {
-  id: string;
-  roomId: string;
-  senderId: string;
-  senderName: string;
-  text: string;
-  sentAt?: unknown;
-}
-
-interface ClassSignalDoc {
-  id: string;
-  roomId: string;
-  fromUid: string;
-  toUid: string;
-  type: 'offer' | 'answer' | 'ice' | 'bye';
-  sdp?: string;
-  candidate?: string;
-  createdAt?: unknown;
-}
-
-function sanitizeRoomId(raw?: string): string {
-  const cleaned = (raw || 'pkc-global-class').replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 120);
-  return cleaned || 'pkc-global-class';
-}
-
-interface RemoteClassTileProps {
-  person: ClassParticipantDoc;
-  stream: MediaStream | undefined;
+interface LiveKitTileProps {
+  participant: LiveParticipantView;
+  useScreenTrack?: boolean;
   speakerOn: boolean;
-  mediaVersion: number;
   compact?: boolean;
-  onSelectSpotlight?: () => void;
   isSpotlight?: boolean;
+  mirrorLocal?: boolean;
+  onSelectSpotlight?: () => void;
 }
 
-function RemoteClassTile({
-  person,
-  stream,
+function LiveKitParticipantTile({
+  participant,
+  useScreenTrack = false,
   speakerOn,
-  mediaVersion,
   compact = false,
-  onSelectSpotlight,
   isSpotlight = false,
-}: RemoteClassTileProps) {
+  mirrorLocal = true,
+  onSelectSpotlight,
+}: LiveKitTileProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  const hasLiveVideoTrack = Boolean(
-    stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
-  );
-  const hasLiveAudioTrack = Boolean(
-    stream && stream.getAudioTracks().some((t) => t.readyState === 'live')
+  const activeVideoTrack = useScreenTrack ? participant.screenTrack : participant.cameraTrack;
+  const activeFallbackStream = useScreenTrack
+    ? participant.fallbackScreenStream || null
+    : participant.fallbackCameraStream || null;
+  const showVideo = Boolean(
+    (activeVideoTrack || activeFallbackStream) && (useScreenTrack || participant.camOn)
   );
 
   useEffect(() => {
-    const vEl = videoRef.current;
-    if (vEl) {
-      if (stream && hasLiveVideoTrack) {
-        if (vEl.srcObject !== stream) {
-          vEl.srcObject = stream;
-        }
-        vEl.play().catch(() => {});
-      } else {
-        vEl.srcObject = null;
-      }
+    const el = videoRef.current;
+    if (!el) return;
+    if (activeVideoTrack) {
+      el.srcObject = null;
+      activeVideoTrack.attach(el);
+      el.play().catch(() => {});
+      return () => {
+        activeVideoTrack.detach(el);
+      };
     }
-    const aEl = audioRef.current;
-    if (aEl) {
-      aEl.muted = !speakerOn;
-      aEl.volume = speakerOn ? 1 : 0;
-      if (stream && hasLiveAudioTrack) {
-        if (aEl.srcObject !== stream) {
-          aEl.srcObject = stream;
+    if (activeFallbackStream) {
+      el.srcObject = activeFallbackStream;
+      el.play().catch(() => {});
+      return () => {
+        if (el.srcObject === activeFallbackStream) {
+          el.srcObject = null;
         }
-        aEl.play().catch(() => {});
-      } else {
-        aEl.srcObject = null;
-      }
+      };
     }
-  }, [stream, hasLiveVideoTrack, hasLiveAudioTrack, speakerOn, mediaVersion]);
+    el.srcObject = null;
+    return undefined;
+  }, [activeFallbackStream, activeVideoTrack]);
 
-  const showVideo = person.camOn && hasLiveVideoTrack;
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || participant.isLocal || !participant.audioTrack) return;
+    participant.audioTrack.attach(el);
+    el.muted = !speakerOn;
+    el.volume = speakerOn ? 1 : 0;
+    el.play().catch(() => {});
+    return () => {
+      participant.audioTrack?.detach(el);
+    };
+  }, [participant.audioTrack, participant.isLocal, speakerOn]);
+
+  useEffect(() => {
+    const el = audioRef.current;
+    if (!el || participant.isLocal) return;
+    el.muted = !speakerOn;
+    el.volume = speakerOn ? 1 : 0;
+  }, [speakerOn, participant.isLocal]);
 
   return (
     <div
@@ -177,11 +183,15 @@ function RemoteClassTile({
       className={`relative bg-[#0b1628] rounded-2xl overflow-hidden flex items-center justify-center transition-all ${
         onSelectSpotlight ? 'cursor-pointer' : ''
       } ${
+        participant.isSpeaking
+          ? 'ring-2 ring-[#38bdf8] shadow-[0_0_24px_rgba(56,189,248,0.35)]'
+          : ''
+      } ${
         isSpotlight
           ? 'w-full h-full border border-[#38bdf8]/45 shadow-[0_14px_40px_rgba(2,132,199,0.28)]'
           : compact
             ? 'w-36 sm:w-44 h-24 sm:h-28 shrink-0 border border-[#7dd3fc]/35 hover:border-[#38bdf8]'
-            : 'min-h-[210px] border border-[#7dd3fc]/30'
+            : 'min-h-[195px] border border-[#7dd3fc]/30'
       }`}
     >
       <video
@@ -189,40 +199,80 @@ function RemoteClassTile({
         autoPlay
         muted
         playsInline
-        className={`w-full h-full object-cover ${showVideo ? '' : 'hidden'}`}
+        className={`w-full h-full ${useScreenTrack ? 'object-contain bg-black' : 'object-cover'} ${
+          participant.isLocal && !useScreenTrack && mirrorLocal ? '-scale-x-100' : ''
+        } ${showVideo ? '' : 'hidden'}`}
       />
-      <audio ref={audioRef} autoPlay playsInline muted={!speakerOn} className="hidden" />
-      {!showVideo && (
-        <UserAvatar
-          src={person.photoURL}
-          name={person.name}
-          size={compact ? 'md' : 'xl'}
-          className="ring-2 ring-[#38bdf8]/65"
-        />
+      {!participant.isLocal && (
+        <audio ref={audioRef} autoPlay playsInline muted={!speakerOn} className="hidden" />
       )}
+
+      {!showVideo && (
+        <div className="flex flex-col items-center justify-center gap-2 p-3">
+          <UserAvatar
+            name={participant.name}
+            size={compact ? 'md' : 'xl'}
+            className="ring-2 ring-[#38bdf8]/65"
+          />
+          {!compact && (
+            <span className="text-[11px] font-medium text-sky-200/80">
+              {participant.camOn ? 'Connecting camera...' : 'Camera off'}
+            </span>
+          )}
+        </div>
+      )}
+
       {!compact && (
         <div className="absolute top-3 left-3 bg-black/55 backdrop-blur-md px-2.5 py-0.5 rounded-full text-[10px] font-semibold text-sky-100 flex items-center gap-1.5">
           <span
             className={`w-1.5 h-1.5 rounded-full ${
-              hasLiveAudioTrack || hasLiveVideoTrack ? 'bg-[#38bdf8]' : 'bg-sky-200/50'
+              participant.isSpeaking ? 'bg-[#38bdf8] animate-pulse' : 'bg-[#0ea5e9]'
             }`}
           />
-          <span>{hasLiveAudioTrack || hasLiveVideoTrack ? 'Live' : 'Connected'}</span>
+          <span>
+            {useScreenTrack
+              ? `${participant.name}'s Screen`
+              : participant.isSpeaking
+                ? 'Speaking'
+                : 'Live'}
+          </span>
         </div>
       )}
-      <div className="absolute bottom-2 left-2 bg-black/65 backdrop-blur-md px-2 py-0.5 rounded-md text-[11px] flex items-center gap-1.5 max-w-[calc(100%-1rem)]">
-        {!person.micOn && <MicOff className="w-3 h-3 text-rose-400 shrink-0" />}
-        <span className="truncate">
-          {person.name} {person.role === 'host' ? '(Host)' : ''}
+
+      <div className="absolute bottom-2 left-2 bg-black/65 backdrop-blur-md px-2 py-0.5 rounded-md text-[11px] text-white flex items-center gap-1.5 max-w-[calc(100%-1rem)]">
+        {!participant.micOn && <MicOff className="w-3 h-3 text-rose-400 shrink-0" />}
+        <span className="truncate font-medium">
+          {participant.name}
+          {participant.isLocal ? ' (You)' : ''}
+          {participant.isHost ? ' · Host' : ''}
         </span>
       </div>
-      {person.handRaised && (
+
+      {participant.handRaised && (
         <div className="absolute top-2 right-2 bg-amber-400 text-slate-950 p-1 rounded-full shadow">
           <Hand className="w-3.5 h-3.5" />
         </div>
       )}
     </div>
   );
+}
+
+function getParticipantCameraTrack(p: Participant): Track | null {
+  const pub = p.getTrackPublication(Track.Source.Camera);
+  if (!pub || pub.isMuted) return null;
+  return pub.track || null;
+}
+
+function getParticipantScreenTrack(p: Participant): Track | null {
+  const pub = p.getTrackPublication(Track.Source.ScreenShare);
+  if (!pub || pub.isMuted) return null;
+  return pub.track || null;
+}
+
+function getParticipantAudioTrack(p: Participant): Track | null {
+  const pub = p.getTrackPublication(Track.Source.Microphone);
+  if (!pub || pub.isMuted) return null;
+  return pub.track || null;
 }
 
 export function PkLiveClassRoom({
@@ -231,1546 +281,1464 @@ export function PkLiveClassRoom({
   currentUser: propUser,
   isHost = false,
   onLeave,
+  onRoomEnded,
 }: PkLiveClassRoomProps) {
   const pkChat = usePkChat();
-  const cleanRoomId = useMemo(() => sanitizeRoomId(propRoomId), [propRoomId]);
+  const cleanRoomId = useMemo(() => sanitizeLiveRoomCode(propRoomId), [propRoomId]);
 
   const effectiveUid =
-    propUser?.uid || auth.currentUser?.uid || pkChat.userProfile?.uid || '';
-  const effectiveName =
+    propUser?.uid || pkChat.userProfile?.uid || pkChat.userAccount?.uid || 'pkchat_local_user';
+  const effectiveName = (
     propUser?.displayName ||
     propUser?.fullName ||
     pkChat.userProfile?.fullName ||
-    (isHost ? 'Host' : 'Student');
-  const effectivePhoto =
-    propUser?.photoURL ||
-    propUser?.avatarUrl ||
-    pkChat.profileMedia?.avatarDataUrl ||
-    pkChat.userProfile?.avatarUrl ||
-    '';
+    (isHost ? 'Host' : 'Student')
+  )
+    .trim()
+    .slice(0, 80);
 
+  const [connStatus, setConnStatus] = useState<
+    'connecting' | 'connected' | 'realtime' | 'reconnecting' | 'error'
+  >('connecting');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [infoBanner, setInfoBanner] = useState<string | null>(null);
   const [micOn, setMicOn] = useState(true);
   const [camOn, setCamOn] = useState(true);
-  const [cameraFacing, setCameraFacing] = useState<'user' | 'environment'>('user');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [switchingCamera, setSwitchingCamera] = useState(false);
+  const [screenSharing, setScreenSharing] = useState(false);
   const [speakerOn, setSpeakerOn] = useState(true);
-  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [mirrorMyVideo, setMirrorMyVideo] = useState(true);
   const [handRaised, setHandRaised] = useState(false);
-  const [beautyEnabled, setBeautyEnabled] = useState(true);
+  const [raisedHandsMap, setRaisedHandsMap] = useState<Record<string, boolean>>({});
   const [layoutMode, setLayoutMode] = useState<'speaker' | 'grid'>('speaker');
-  const [pinnedUid, setPinnedUid] = useState<string | null>(null);
-
-  const [participants, setParticipants] = useState<ClassParticipantDoc[]>([]);
-  const [waitingList, setWaitingList] = useState<ClassWaitingDoc[]>([]);
-  const [chatMessages, setChatMessages] = useState<ClassMessageDoc[]>([]);
+  const [spotlightIdentity, setSpotlightIdentity] = useState<string | null>(null);
+  const [activePanel, setActivePanel] = useState<'none' | 'chat' | 'participants' | 'settings'>('none');
+  const [chatMessages, setChatMessages] = useState<LiveClassRoomChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
-
-  const [activeSidePanel, setActiveSidePanel] = useState<'participants' | 'chat' | null>(null);
-  const [admitted, setAdmitted] = useState<boolean>(isHost);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [mediaPermDenied, setMediaPermDenied] = useState(false);
-  const [mediaRetryTick, setMediaRetryTick] = useState(0);
-  const [roomEnded, setRoomEnded] = useState(false);
-  const [remoteMediaVersion, setRemoteMediaVersion] = useState(0);
-
-  const localVideoRef = useRef<HTMLVideoElement | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const peerConnectionsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const remoteStreamsRef = useRef<Map<string, MediaStream>>(new Map());
-  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
-  const processedSignalIdsRef = useRef<Set<string>>(new Set());
-  const micOnRef = useRef(micOn);
-  micOnRef.current = micOn;
-
-  const beautyFilter = useMemo(
-    () => buildSilentBeautyCssFilter(computeSilentNaturalLightProfile(null, effectiveName)),
-    [effectiveName]
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [autoTranslateChat, setAutoTranslateChat] = useState(false);
+  const [targetLangCode, setTargetLangCode] = useState<string>(
+    pkChat.userProfile?.preferredLanguage || 'en'
   );
+  const [translatedChatMap, setTranslatedChatMap] = useState<Record<string, string>>({});
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [endingClass, setEndingClass] = useState(false);
+  const [rosterVersion, setRosterVersion] = useState(0);
+  const [connectAttempt, setConnectAttempt] = useState(0);
+  const [presenceMembers, setPresenceMembers] = useState<LiveClassPresenceMember[]>([]);
+  const [fallbackCameraStream, setFallbackCameraStream] = useState<MediaStream | null>(null);
+  const [fallbackScreenStream, setFallbackScreenStream] = useState<MediaStream | null>(null);
 
-  const sendSignal = useCallback(
-    async (
-      toUid: string,
-      type: 'offer' | 'answer' | 'ice' | 'bye',
-      payload?: { sdp?: string; candidate?: string }
-    ) => {
-      if (!cleanRoomId || !effectiveUid || !toUid || toUid === effectiveUid || !auth.currentUser) {
-        return;
-      }
-      const sigRef = doc(collection(db, 'classes', cleanRoomId, 'signals'));
-      const data: Record<string, unknown> = {
-        id: sigRef.id,
-        roomId: cleanRoomId,
-        fromUid: effectiveUid,
-        toUid,
-        type,
-        createdAt: serverTimestamp(),
-      };
-      if (payload?.sdp) {
-        data.sdp = payload.sdp.slice(0, 32000);
-      }
-      if (payload?.candidate) {
-        data.candidate = payload.candidate.slice(0, 4000);
-      }
-      try {
-        await setDoc(sigRef, data);
-      } catch {
-        // Ignore transient signaling errors
-      }
-    },
-    [cleanRoomId, effectiveUid]
-  );
+  const roomRef = useRef<Room | null>(null);
+  const fallbackCameraStreamRef = useRef<MediaStream | null>(null);
+  const fallbackScreenStreamRef = useRef<MediaStream | null>(null);
+  const presenceHandleRef = useRef<{
+    updateSelf: (patch: Partial<LiveClassPresenceMember>) => void;
+    unsubscribe: () => void;
+  } | null>(null);
+  const activePanelRef = useRef(activePanel);
+  activePanelRef.current = activePanel;
+  const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
-  const closePeerConnection = useCallback((peerUid: string) => {
-    const pc = peerConnectionsRef.current.get(peerUid);
-    if (pc) {
-      pc.onicecandidate = null;
-      pc.ontrack = null;
-      pc.onconnectionstatechange = null;
+  const stopStreamTracks = useCallback((stream: MediaStream | null) => {
+    if (!stream) return;
+    stream.getTracks().forEach((track) => {
       try {
-        pc.close();
+        track.stop();
       } catch {
-        // ignore close errors
+        // ignore stop error
       }
-      peerConnectionsRef.current.delete(peerUid);
-    }
-    remoteStreamsRef.current.delete(peerUid);
-    pendingIceRef.current.delete(peerUid);
-    setRemoteMediaVersion((v) => v + 1);
+    });
   }, []);
 
-  const closeAllPeerConnections = useCallback(
-    (notifyPeers = false) => {
-      const peerUids = Array.from(peerConnectionsRef.current.keys());
-      for (const peerUid of peerUids) {
-        if (notifyPeers) {
-          void sendSignal(peerUid, 'bye');
-        }
-        const pc = peerConnectionsRef.current.get(peerUid);
-        if (pc) {
-          pc.onicecandidate = null;
-          pc.ontrack = null;
-          pc.onconnectionstatechange = null;
-          try {
-            pc.close();
-          } catch {
-            // ignore
-          }
-        }
-      }
-      peerConnectionsRef.current.clear();
-      remoteStreamsRef.current.clear();
-      pendingIceRef.current.clear();
-      processedSignalIdsRef.current.clear();
-      setRemoteMediaVersion((v) => v + 1);
-    },
-    [sendSignal]
-  );
+  const stopAllFallbackMedia = useCallback(() => {
+    stopStreamTracks(fallbackCameraStreamRef.current);
+    fallbackCameraStreamRef.current = null;
+    setFallbackCameraStream(null);
+    stopStreamTracks(fallbackScreenStreamRef.current);
+    fallbackScreenStreamRef.current = null;
+    setFallbackScreenStream(null);
+    setScreenSharing(false);
+  }, [stopStreamTracks]);
 
-  const stopAllMediaTracks = useCallback(() => {
-    closeAllPeerConnections(false);
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
+  const appendChatMessage = useCallback((msg: LiveClassRoomChatMessage) => {
+    setChatMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev.slice(-149), msg];
+    });
+    if (activePanelRef.current !== 'chat' && msg.senderId !== effectiveUid) {
+      setUnreadChatCount((c) => c + 1);
     }
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
-      screenStreamRef.current = null;
-    }
-  }, [closeAllPeerConnections]);
+  }, [effectiveUid]);
 
-  const getActiveLocalVideoTrack = useCallback((): MediaStreamTrack | null => {
-    const screenTrack = screenStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live');
-    if (screenTrack) return screenTrack;
-    const camTrack = localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live');
-    return camTrack || null;
+  useEffect(() => {
+    if (activePanel === 'chat') {
+      setUnreadChatCount(0);
+      chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [activePanel, chatMessages.length]);
+
+  const handleToggleSpeaker = useCallback(() => {
+    setSpeakerOn((prev) => {
+      const next = !prev;
+      setAndroidCallAudioMode(true, next);
+      return next;
+    });
   }, []);
 
-  const getOrCreatePeerConnection = useCallback(
-    (peerUid: string): RTCPeerConnection | null => {
-      if (typeof RTCPeerConnection === 'undefined') return null;
-      const existing = peerConnectionsRef.current.get(peerUid);
-      if (existing && existing.connectionState !== 'closed') {
-        return existing;
-      }
-
-      const pc = new RTCPeerConnection({ iceServers: buildRtcIceServers() });
-      peerConnectionsRef.current.set(peerUid, pc);
-
-      const localAudioTrack = localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live');
-      if (localAudioTrack && localStreamRef.current) {
-        pc.addTrack(localAudioTrack, localStreamRef.current);
-      }
-      const activeVideoTrack = getActiveLocalVideoTrack();
-      const videoSourceStream =
-        screenStreamRef.current && screenStreamRef.current.getVideoTracks().includes(activeVideoTrack as MediaStreamTrack)
-          ? screenStreamRef.current
-          : localStreamRef.current;
-      if (activeVideoTrack && videoSourceStream) {
-        pc.addTrack(activeVideoTrack, videoSourceStream);
-      }
-
-      pc.onicecandidate = (ev) => {
-        if (ev.candidate) {
-          void sendSignal(peerUid, 'ice', {
-            candidate: JSON.stringify(ev.candidate.toJSON()),
-          });
-        }
-      };
-
-      pc.ontrack = (ev) => {
-        let remoteStream = remoteStreamsRef.current.get(peerUid);
-        if (!remoteStream) {
-          remoteStream = new MediaStream();
-          remoteStreamsRef.current.set(peerUid, remoteStream);
-        }
-        if (ev.streams && ev.streams[0]) {
-          ev.streams[0].getTracks().forEach((track) => {
-            if (!remoteStream!.getTracks().some((t) => t.id === track.id)) {
-              remoteStream!.addTrack(track);
-            }
-          });
-        } else if (ev.track && !remoteStream.getTracks().some((t) => t.id === ev.track.id)) {
-          remoteStream.addTrack(ev.track);
-        }
-        ev.track.onended = () => {
-          setRemoteMediaVersion((v) => v + 1);
-        };
-        setRemoteMediaVersion((v) => v + 1);
-      };
-
-      pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed') {
-          if (effectiveUid < peerUid && pc.signalingState === 'stable') {
-            pc.createOffer({ iceRestart: true })
-              .then((offer) => pc.setLocalDescription(offer).then(() => offer))
-              .then((offer) => {
-                if (offer.sdp) {
-                  void sendSignal(peerUid, 'offer', { sdp: offer.sdp });
-                }
-              })
-              .catch(() => {});
-          }
-        } else if (pc.connectionState === 'closed') {
-          remoteStreamsRef.current.delete(peerUid);
-          setRemoteMediaVersion((v) => v + 1);
-        }
-      };
-
-      return pc;
-    },
-    [effectiveUid, getActiveLocalVideoTrack, sendSignal]
-  );
-
-  // Sync local audio/video/screen tracks to all active peers and renegotiate cleanly when a new sender is added
-  const syncLocalTracksToAllPeers = useCallback(
-    async (videoTrackOverride?: MediaStreamTrack | null, videoStreamOverride?: MediaStream | null) => {
-      const localAudioTrack =
-        localStreamRef.current?.getAudioTracks().find((t) => t.readyState === 'live') || null;
-      const targetVideoTrack =
-        videoTrackOverride !== undefined ? videoTrackOverride : getActiveLocalVideoTrack();
-      const targetVideoStream =
-        videoStreamOverride !== undefined
-          ? videoStreamOverride
-          : screenStreamRef.current?.getVideoTracks().includes(targetVideoTrack as MediaStreamTrack)
-            ? screenStreamRef.current
-            : localStreamRef.current;
-
-      for (const [peerUid, pc] of peerConnectionsRef.current.entries()) {
-        if (pc.connectionState === 'closed') continue;
-        let needsRenegotiation = false;
-
-        try {
-          if (localAudioTrack && localStreamRef.current) {
-            const audioSender = pc.getSenders().find((s) => s.track?.kind === 'audio');
-            if (audioSender) {
-              if (audioSender.track !== localAudioTrack) {
-                await audioSender.replaceTrack(localAudioTrack);
-              }
-            } else {
-              pc.addTrack(localAudioTrack, localStreamRef.current);
-              needsRenegotiation = true;
-            }
-          }
-
-          const videoSender = pc.getSenders().find((s) => s.track?.kind === 'video');
-          if (videoSender) {
-            if (videoSender.track !== targetVideoTrack) {
-              await videoSender.replaceTrack(targetVideoTrack);
-            }
-          } else if (targetVideoTrack && targetVideoStream) {
-            pc.addTrack(targetVideoTrack, targetVideoStream);
-            needsRenegotiation = true;
-          }
-
-          if (needsRenegotiation && pc.signalingState === 'stable') {
-            const offer = await pc.createOffer();
-            await pc.setLocalDescription(offer);
-            if (offer.sdp) {
-              await sendSignal(peerUid, 'offer', { sdp: offer.sdp });
-            }
-          }
-        } catch {
-          // Keep remaining peer connections unaffected
-        }
-      }
-    },
-    [getActiveLocalVideoTrack, sendSignal]
-  );
-
-  // Attach active video stream whenever video element toggles between camera, screen share, or layout
-  const syncVideoElement = useCallback(() => {
-    const el = localVideoRef.current;
-    if (!el) return;
-    if (isScreenSharing && screenStreamRef.current) {
-      el.srcObject = screenStreamRef.current;
-      el.play().catch(() => {});
-    } else if (localStreamRef.current) {
-      el.srcObject = localStreamRef.current;
-      el.play().catch(() => {});
-    }
-  }, [isScreenSharing]);
-
+  // Automatically translate incoming in-class chat messages when Live Translate is enabled
   useEffect(() => {
-    syncVideoElement();
-  }, [admitted, camOn, isScreenSharing, layoutMode, pinnedUid, participants.length, syncVideoElement]);
+    if (!autoTranslateChat || chatMessages.length === 0) return;
+    const langObj =
+      findWorldLanguage(targetLangCode, WORLD_LANGUAGES_CATALOG) || WORLD_LANGUAGES_CATALOG[0];
+    const pending = chatMessages.filter((m) => !translatedChatMap[`${m.id}_${langObj.code}`]);
+    if (pending.length === 0) return;
 
-  // 1. Start local camera and microphone when admitted to classroom
-  useEffect(() => {
-    if (!admitted) return;
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setStatusNotice('Camera/microphone preview requires secure browser device permissions.');
-      return;
-    }
-
-    let active = true;
-    const startMedia = async () => {
-      try {
-        setMediaPermDenied(false);
-        const permCheck = await ensureFeaturePermissions('call_video');
-        if (!active) return;
-        if (permCheck.nativeAndroid && !permCheck.granted) {
-          setCamOn(false);
-          setMediaPermDenied(true);
-          setStatusNotice(
-            permCheck.deniedMessage ||
-              'Camera/Microphone permission denied; joined in listen-only mode.'
-          );
-          return;
-        }
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'user' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-          },
-        });
-        if (!active) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        stream.getAudioTracks().forEach((t) => {
-          t.enabled = micOnRef.current;
-        });
-        localStreamRef.current = stream;
-        setCamOn(true);
-        setStatusNotice(null);
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = stream;
-          localVideoRef.current.play().catch(() => {});
-        }
-        await syncLocalTracksToAllPeers();
-      } catch (err) {
-        setCamOn(false);
-        setMediaPermDenied(true);
-        setStatusNotice(
-          `${formatMediaPermissionError(err, 'camera_and_mic')} Joined in listen-only mode.`
-        );
-      }
-    };
-
-    void startMedia();
-
-    return () => {
-      active = false;
-      stopAllMediaTracks();
-    };
-  }, [admitted, mediaRetryTick, stopAllMediaTracks, syncLocalTracksToAllPeers]);
-
-  // 2. Host initializes room + joins participants; Student enters Waiting Room cleanly
-  useEffect(() => {
-    if (!cleanRoomId || !effectiveUid || !auth.currentUser) return;
     let cancelled = false;
-    let unsubStudentRoom: (() => void) | null = null;
-    let waitingSubmitted = false;
-
-    const joinClass = async () => {
-      const classRef = doc(db, 'classes', cleanRoomId);
-      try {
-        if (isHost) {
-          const existingSnap = await getDoc(classRef);
-          if (!existingSnap.exists()) {
-            await setDoc(classRef, {
-              roomId: cleanRoomId,
-              hostUid: effectiveUid,
-              hostName: effectiveName.slice(0, 100),
-              title: roomTitle.slice(0, 120),
-              status: 'active',
-              createdAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-          } else if (existingSnap.data()?.status === 'ended') {
-            setRoomEnded(true);
-            return;
-          }
-
-          if (cancelled) return;
-          const partPath = `classes/${cleanRoomId}/participants/${effectiveUid}`;
-          try {
-            await setDoc(doc(db, 'classes', cleanRoomId, 'participants', effectiveUid), {
-              uid: effectiveUid,
-              roomId: cleanRoomId,
-              name: effectiveName.slice(0, 100),
-              photoURL: effectivePhoto,
-              role: 'host',
-              micOn: true,
-              camOn: true,
-              handRaised: false,
-              joinedAt: serverTimestamp(),
-            });
-          } catch (err) {
-            if (!isTransientFirestoreError(err)) {
-              handleFirestoreError(err, OperationType.WRITE, partPath);
-            }
-          }
-          setAdmitted(true);
-        } else {
-          // Real-time student join via onSnapshot(doc(db, 'classes', cleanRoomId)) into waitingRoom
-          unsubStudentRoom = onSnapshot(
-            doc(db, 'classes', cleanRoomId),
-            async (roomSnap) => {
-              if (cancelled) return;
-              if (!roomSnap.exists()) {
-                setStatusNotice('Waiting for host to open this PK Live Class room...');
-                return;
-              }
-              if (roomSnap.data()?.status === 'ended') {
-                setRoomEnded(true);
-                return;
-              }
-
-              const selfPartSnap = await getDoc(
-                doc(db, 'classes', cleanRoomId, 'participants', effectiveUid)
-              ).catch(() => null);
-              if (cancelled) return;
-              if (selfPartSnap?.exists()) {
-                setStatusNotice(null);
-                setAdmitted(true);
-                return;
-              }
-
-              if (waitingSubmitted) return;
-              waitingSubmitted = true;
-              const waitPath = `classes/${cleanRoomId}/waitingRoom/${effectiveUid}`;
-              try {
-                await setDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', effectiveUid), {
-                  uid: effectiveUid,
-                  roomId: cleanRoomId,
-                  name: effectiveName.slice(0, 100),
-                  photoURL: effectivePhoto,
-                  requestedAt: serverTimestamp(),
-                });
-                setStatusNotice('In waiting room — waiting for host to admit you...');
-              } catch (err) {
-                waitingSubmitted = false;
-                if (!isTransientFirestoreError(err)) {
-                  handleFirestoreError(err, OperationType.WRITE, waitPath);
-                }
-              }
-            },
-            (err) => {
-              if (!isTransientFirestoreError(err)) {
-                setStatusNotice(err.message || 'Unable to connect to classroom.');
-              }
-            }
-          );
-        }
-      } catch (err) {
-        if (!isTransientFirestoreError(err)) {
-          setStatusNotice(err instanceof Error ? err.message : 'Unable to connect to classroom.');
-        }
-      }
-    };
-
-    void joinClass();
+    for (const msg of pending.slice(-12)) {
+      const cacheKey = `${msg.id}_${langObj.code}`;
+      void translateText({
+        text: msg.text,
+        targetLanguage: langObj.code,
+        targetLanguageName: langObj.name,
+      })
+        .then((res) => {
+          if (cancelled || !res?.translatedText) return;
+          setTranslatedChatMap((prev) => ({ ...prev, [cacheKey]: res.translatedText }));
+        })
+        .catch(() => {
+          // Keep original message cleanly visible if offline or translation unavailable
+        });
+    }
     return () => {
       cancelled = true;
-      unsubStudentRoom?.();
     };
-  }, [cleanRoomId, effectiveName, effectivePhoto, effectiveUid, isHost, roomTitle]);
+  }, [autoTranslateChat, chatMessages, targetLangCode, translatedChatMap]);
 
-  // 3. Real-time room lifecycle + self admission watcher
-  useEffect(() => {
-    if (!cleanRoomId || !effectiveUid || !auth.currentUser) return;
-
-    const unsubRoom = onSnapshot(
-      doc(db, 'classes', cleanRoomId),
-      (snap) => {
-        if (snap.exists() && snap.data()?.status === 'ended') {
-          setRoomEnded(true);
-          stopAllMediaTracks();
-        }
-      },
-      (err) => {
-        if (!isTransientFirestoreError(err)) {
-          setStatusNotice(err.message);
-        }
-      }
-    );
-
-    const selfPartRef = doc(db, 'classes', cleanRoomId, 'participants', effectiveUid);
-    const unsubSelf = onSnapshot(
-      selfPartRef,
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as ClassParticipantDoc;
-          setAdmitted(true);
-          if (!data.micOn && micOnRef.current) {
-            if (localStreamRef.current) {
-              localStreamRef.current.getAudioTracks().forEach((t) => {
-                t.enabled = false;
-              });
-            }
-            setMicOn(false);
-            setStatusNotice('Host muted participants.');
-          }
-        }
-      },
-      () => {
-        // Ignore until admitted
-      }
-    );
-
-    return () => {
-      unsubRoom();
-      unsubSelf();
-    };
-  }, [cleanRoomId, effectiveUid, stopAllMediaTracks]);
-
-  // 4. Real-time Participants, Host Waiting Room, and In-Class Chat (only after admission)
-  useEffect(() => {
-    if (!cleanRoomId || !auth.currentUser) return;
-
-    let unsubWaiting: (() => void) | null = null;
-    if (isHost) {
-      const waitPath = `classes/${cleanRoomId}/waitingRoom`;
-      unsubWaiting = onSnapshot(
-        collection(db, waitPath),
-        (snap) => {
-          setWaitingList(
-            snap.docs.map((d) => ({
-              ...(d.data() as Omit<ClassWaitingDoc, 'id'>),
-              id: d.id,
-            }))
-          );
-        },
-        (err) => {
-          if (!isTransientFirestoreError(err)) {
-            handleFirestoreError(err, OperationType.LIST, waitPath);
-          }
-        }
-      );
-    }
-
-    if (!admitted) {
-      return () => {
-        unsubWaiting?.();
-      };
-    }
-
-    const partPath = `classes/${cleanRoomId}/participants`;
-    const unsubParticipants = onSnapshot(
-      collection(db, partPath),
-      (snap) => {
-        const list = snap.docs.map((d) => ({
-          ...(d.data() as Omit<ClassParticipantDoc, 'id'>),
-          id: d.id,
-        }));
-        setParticipants(list);
-      },
-      (err) => {
-        if (!isTransientFirestoreError(err)) {
-          handleFirestoreError(err, OperationType.LIST, partPath);
-        }
-      }
-    );
-
-    const msgPath = `classes/${cleanRoomId}/messages`;
-    const chatQ = query(collection(db, msgPath), orderBy('sentAt', 'asc'));
-    const unsubChat = onSnapshot(
-      chatQ,
-      (snap) => {
-        setChatMessages(
-          snap.docs.map((d) => ({
-            ...(d.data() as Omit<ClassMessageDoc, 'id'>),
-            id: d.id,
-          }))
-        );
-      },
-      (err) => {
-        if (!isTransientFirestoreError(err)) {
-          handleFirestoreError(err, OperationType.LIST, msgPath);
-        }
-      }
-    );
-
-    return () => {
-      unsubWaiting?.();
-      unsubParticipants();
-      unsubChat();
-    };
-  }, [admitted, cleanRoomId, isHost]);
-
-  // 5. Real-time Multi-Peer WebRTC Mesh Management for Admitted Participants
-  useEffect(() => {
-    if (!admitted || !effectiveUid || !auth.currentUser || typeof RTCPeerConnection === 'undefined') {
-      return;
-    }
-    const activeRemoteUids = new Set(
-      participants.filter((p) => p.uid && p.uid !== effectiveUid).map((p) => p.uid)
-    );
-
-    for (const peerUid of activeRemoteUids) {
-      if (!peerConnectionsRef.current.has(peerUid)) {
-        const pc = getOrCreatePeerConnection(peerUid);
-        if (pc && effectiveUid < peerUid) {
-          void (async () => {
-            try {
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              if (offer.sdp) {
-                await sendSignal(peerUid, 'offer', { sdp: offer.sdp });
-              }
-            } catch {
-              // Peer will recover on next renegotiation or offer
-            }
-          })();
-        }
-      }
-    }
-
-    for (const existingPeerUid of Array.from(peerConnectionsRef.current.keys())) {
-      if (!activeRemoteUids.has(existingPeerUid)) {
-        closePeerConnection(existingPeerUid);
-      }
-    }
-  }, [admitted, closePeerConnection, effectiveUid, getOrCreatePeerConnection, participants, sendSignal]);
-
-  // 6. Real-time WebRTC Signaling Listener (classes/{roomId}/signals filtered to toUid == effectiveUid)
-  useEffect(() => {
-    if (
-      !admitted ||
-      !cleanRoomId ||
-      !effectiveUid ||
-      !auth.currentUser ||
-      typeof RTCPeerConnection === 'undefined'
-    ) {
-      return;
-    }
-
-    const sigPath = `classes/${cleanRoomId}/signals`;
-    const sigQ = query(collection(db, sigPath), where('toUid', '==', effectiveUid));
-
-    const unsubSignals = onSnapshot(
-      sigQ,
-      (snap) => {
-        snap.docChanges().forEach((change) => {
-          if (change.type !== 'added') return;
-          const sigDoc = change.doc;
-          if (processedSignalIdsRef.current.has(sigDoc.id)) return;
-          processedSignalIdsRef.current.add(sigDoc.id);
-
-          const signal = sigDoc.data() as ClassSignalDoc;
-          const fromUid = signal.fromUid;
-          if (!fromUid || fromUid === effectiveUid) {
-            void deleteDoc(sigDoc.ref).catch(() => {});
-            return;
-          }
-
-          void (async () => {
-            try {
-              if (signal.type === 'bye') {
-                closePeerConnection(fromUid);
-              } else if (signal.type === 'offer' && signal.sdp) {
-                const pc = getOrCreatePeerConnection(fromUid);
-                if (!pc) return;
-                if (pc.signalingState !== 'stable') {
-                  if (effectiveUid < fromUid) {
-                    return;
-                  }
-                  await pc.setLocalDescription({ type: 'rollback' });
-                }
-                await pc.setRemoteDescription(
-                  new RTCSessionDescription({ type: 'offer', sdp: signal.sdp })
-                );
-                const queued = pendingIceRef.current.get(fromUid) || [];
-                pendingIceRef.current.delete(fromUid);
-                for (const cand of queued) {
-                  await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-                }
-                const answer = await pc.createAnswer();
-                await pc.setLocalDescription(answer);
-                if (answer.sdp) {
-                  await sendSignal(fromUid, 'answer', { sdp: answer.sdp });
-                }
-              } else if (signal.type === 'answer' && signal.sdp) {
-                const pc = peerConnectionsRef.current.get(fromUid);
-                if (pc && pc.signalingState === 'have-local-offer') {
-                  await pc.setRemoteDescription(
-                    new RTCSessionDescription({ type: 'answer', sdp: signal.sdp })
-                  );
-                  const queued = pendingIceRef.current.get(fromUid) || [];
-                  pendingIceRef.current.delete(fromUid);
-                  for (const cand of queued) {
-                    await pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
-                  }
-                }
-              } else if (signal.type === 'ice' && signal.candidate) {
-                const parsed = JSON.parse(signal.candidate) as RTCIceCandidateInit;
-                const pc = peerConnectionsRef.current.get(fromUid);
-                if (pc && pc.remoteDescription) {
-                  await pc.addIceCandidate(new RTCIceCandidate(parsed)).catch(() => {});
-                } else {
-                  const list = pendingIceRef.current.get(fromUid) || [];
-                  list.push(parsed);
-                  pendingIceRef.current.set(fromUid, list);
-                }
-              }
-            } catch {
-              // Ignore stale/malformed signal packet
-            } finally {
-              void deleteDoc(sigDoc.ref).catch(() => {});
-            }
-          })();
-        });
-      },
-      (err) => {
-        if (!isTransientFirestoreError(err)) {
-          handleFirestoreError(err, OperationType.LIST, sigPath);
-        }
-      }
-    );
-
-    return () => {
-      unsubSignals();
-    };
-  }, [admitted, cleanRoomId, closePeerConnection, effectiveUid, getOrCreatePeerConnection, sendSignal]);
-
-  const toggleMic = async () => {
-    const nextState = !micOn;
-    setMicOn(nextState);
-    if (localStreamRef.current) {
-      localStreamRef.current.getAudioTracks().forEach((t) => {
-        t.enabled = nextState;
-      });
-    }
-    if (!effectiveUid || !admitted) return;
-    const path = `classes/${cleanRoomId}/participants/${effectiveUid}`;
-    try {
-      await updateDoc(doc(db, 'classes', cleanRoomId, 'participants', effectiveUid), {
-        micOn: nextState,
-      });
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
-    }
-  };
-
-  const toggleCamera = async () => {
-    const nextState = !camOn;
-    setCamOn(nextState);
-    if (nextState) {
-      const hasLiveCam = Boolean(
-        localStreamRef.current?.getVideoTracks().some((t) => t.readyState === 'live')
-      );
-      if (hasLiveCam) {
-        localStreamRef.current?.getVideoTracks().forEach((t) => {
-          t.enabled = true;
-        });
-      } else if (navigator.mediaDevices?.getUserMedia) {
+  const handleDisconnectAndExit = useCallback(
+    async (endedByHost = false) => {
+      const activeRoom = roomRef.current;
+      roomRef.current = null;
+      if (activeRoom) {
         try {
-          const camStream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: cameraFacing } },
-            audio: false,
-          });
-          const newCamTrack = camStream.getVideoTracks()[0];
-          if (newCamTrack) {
-            if (localStreamRef.current) {
-              localStreamRef.current.addTrack(newCamTrack);
-            } else {
-              localStreamRef.current = camStream;
-            }
-            if (localVideoRef.current && !isScreenSharing) {
-              localVideoRef.current.srcObject = localStreamRef.current;
-              localVideoRef.current.play().catch(() => {});
-            }
-            if (!isScreenSharing) {
-              await syncLocalTracksToAllPeers(newCamTrack, localStreamRef.current);
-            }
-          }
+          await activeRoom.disconnect(true);
         } catch {
-          setCamOn(false);
-          setStatusNotice('Unable to enable camera on this device.');
+          // ignore disconnect errors
+        }
+      }
+      stopAllFallbackMedia();
+      void syncLiveClassParticipantInSupabase({
+        roomCode: cleanRoomId,
+        userId: effectiveUid,
+        displayName: effectiveName,
+        role: isHost ? 'host' : 'participant',
+        handRaised: false,
+        left: true,
+      });
+      setAndroidCallAudioMode(false, false);
+      if (endedByHost) {
+        onRoomEnded?.();
+      }
+      onLeave?.();
+    },
+    [cleanRoomId, effectiveName, effectiveUid, isHost, onLeave, onRoomEnded, stopAllFallbackMedia]
+  );
+
+  // Supabase Realtime room channel, Presence roster, and persisted chat history
+  useEffect(() => {
+    let active = true;
+
+    // Load recent persisted messages from public.live_class_messages
+    void fetchLiveClassMessagesFromSupabase(cleanRoomId).then((history) => {
+      if (!active || history.length === 0) return;
+      setChatMessages((prev) => {
+        const byId = new Map<string, LiveClassRoomChatMessage>();
+        history.forEach((m) => byId.set(m.id, m));
+        prev.forEach((m) => byId.set(m.id, m));
+        return Array.from(byId.values())
+          .sort((a, b) => a.sentAtIso.localeCompare(b.sentAtIso))
+          .slice(-150);
+      });
+    });
+
+    // Register participant row in public.live_class_participants
+    void syncLiveClassParticipantInSupabase({
+      roomCode: cleanRoomId,
+      userId: effectiveUid,
+      displayName: effectiveName,
+      role: isHost ? 'host' : 'participant',
+      handRaised: false,
+      left: false,
+    });
+
+    const presence = subscribeLiveClassPresence(
+      cleanRoomId,
+      {
+        identity: effectiveUid,
+        name: effectiveName,
+        isHost,
+        micOn: true,
+        camOn: true,
+        handRaised: false,
+        joinedAtIso: new Date().toISOString(),
+      },
+      (members) => {
+        if (active) setPresenceMembers(members);
+      }
+    );
+    presenceHandleRef.current = presence;
+
+    const unsub = subscribeLiveClassRoomChannel(cleanRoomId, effectiveUid, {
+      onChatMessage: (msg) => appendChatMessage(msg),
+      onHandRaise: (uid, raised) => {
+        setRaisedHandsMap((prev) => ({ ...prev, [uid]: raised }));
+      },
+      onRoomEnded: () => {
+        setErrorBanner('The host has ended this PK Live Class.');
+        window.setTimeout(() => {
+          void handleDisconnectAndExit(true);
+        }, 1200);
+      },
+    });
+    return () => {
+      active = false;
+      presenceHandleRef.current = null;
+      try {
+        presence.unsubscribe();
+      } catch {
+        // ignore cleanup
+      }
+      try {
+        unsub();
+      } catch {
+        // ignore cleanup
+      }
+    };
+  }, [appendChatMessage, cleanRoomId, effectiveName, effectiveUid, handleDisconnectAndExit, isHost]);
+
+  // Keep Supabase Presence synced with local mic, camera, and hand-raise controls
+  useEffect(() => {
+    presenceHandleRef.current?.updateSelf({
+      micOn,
+      camOn,
+      handRaised,
+      name: effectiveName,
+      isHost,
+    });
+  }, [camOn, effectiveName, handRaised, isHost, micOn]);
+
+  // Start local camera/mic preview when running in Supabase Realtime Live Class fallback mode
+  const startFallbackLocalMedia = useCallback(
+    async (requestedFacing: 'user' | 'environment', wantVideo: boolean, wantAudio: boolean) => {
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getUserMedia !== 'function'
+      ) {
+        setCamOn(false);
+        setMicOn(false);
+        return;
+      }
+
+      stopStreamTracks(fallbackCameraStreamRef.current);
+      fallbackCameraStreamRef.current = null;
+      setFallbackCameraStream(null);
+
+      if (!wantVideo && !wantAudio) {
+        setCamOn(false);
+        setMicOn(false);
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: wantVideo
+            ? {
+                facingMode: { ideal: requestedFacing },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              }
+            : false,
+          audio: wantAudio,
+        });
+        fallbackCameraStreamRef.current = stream;
+        setFallbackCameraStream(stream);
+        setCamOn(wantVideo && stream.getVideoTracks().length > 0);
+        setMicOn(wantAudio && stream.getAudioTracks().length > 0);
+      } catch {
+        // Retry audio-only if camera hardware/permission is unavailable
+        if (wantAudio) {
+          try {
+            const audioOnly = await navigator.mediaDevices.getUserMedia({
+              video: false,
+              audio: true,
+            });
+            fallbackCameraStreamRef.current = audioOnly;
+            setFallbackCameraStream(audioOnly);
+            setCamOn(false);
+            setMicOn(true);
+            return;
+          } catch {
+            // Keep room live in chat & whiteboard mode even without mic/camera
+          }
+        }
+        setCamOn(false);
+        setMicOn(false);
+      }
+    },
+    [stopStreamTracks]
+  );
+
+  // Connect to LiveKit SFU via Supabase Edge Function `generate-livekit-token`,
+  // falling back seamlessly to Supabase Realtime Live Class mode if Edge Function is not deployed yet
+  useEffect(() => {
+    let cancelled = false;
+    setConnStatus('connecting');
+    setErrorBanner(null);
+    setInfoBanner(null);
+
+    const activateRealtimeFallback = async () => {
+      if (cancelled) return;
+      setConnStatus('realtime');
+      setErrorBanner(null);
+      setInfoBanner(
+        'Connected via Supabase Realtime Live Class. Chat, presence, camera, mic & screen share are active — deploy Edge Function `generate-livekit-token` for multi-stream LiveKit HD video.'
+      );
+      await startFallbackLocalMedia('user', true, true);
+    };
+
+    const connectLiveKit = async () => {
+      if (isHost) {
+        void createLiveClassRoomInSupabase({
+          roomCode: cleanRoomId,
+          title: roomTitle,
+          hostId: effectiveUid,
+          hostName: effectiveName,
+        });
+      }
+
+      setAndroidCallAudioMode(true, true);
+      await ensureFeaturePermissions('call_video').catch(() => {});
+
+      const tokenRes = await requestLiveKitRoomToken({
+        roomName: cleanRoomId,
+        participantIdentity: effectiveUid,
+        participantName: effectiveName,
+        isHost,
+      });
+
+      if (cancelled) return;
+
+      if (!tokenRes.ok || !tokenRes.token || !tokenRes.serverUrl) {
+        await activateRealtimeFallback();
+        return;
+      }
+
+      const room = new Room({
+        adaptiveStream: true,
+        dynacast: true,
+        videoCaptureDefaults: {
+          resolution: VideoPresets.h720.resolution,
+          facingMode: 'user',
+        },
+        publishDefaults: {
+          simulcast: true,
+        },
+      });
+      roomRef.current = room;
+
+      const bumpRoster = () => {
+        if (!cancelled) setRosterVersion((v) => v + 1);
+      };
+
+      room
+        .on(RoomEvent.ParticipantConnected, bumpRoster)
+        .on(RoomEvent.ParticipantDisconnected, (p: RemoteParticipant) => {
+          setRaisedHandsMap((prev) => {
+            if (!(p.identity in prev)) return prev;
+            const next = { ...prev };
+            delete next[p.identity];
+            return next;
+          });
+          bumpRoster();
+        })
+        .on(RoomEvent.TrackSubscribed, (_track, _pub: RemoteTrackPublication) => bumpRoster())
+        .on(RoomEvent.TrackUnsubscribed, bumpRoster)
+        .on(RoomEvent.LocalTrackPublished, bumpRoster)
+        .on(RoomEvent.LocalTrackUnpublished, bumpRoster)
+        .on(RoomEvent.TrackMuted, bumpRoster)
+        .on(RoomEvent.TrackUnmuted, bumpRoster)
+        .on(RoomEvent.ActiveSpeakersChanged, bumpRoster)
+        .on(RoomEvent.Reconnecting, () => {
+          if (!cancelled) setConnStatus('reconnecting');
+        })
+        .on(RoomEvent.Reconnected, () => {
+          if (!cancelled) {
+            setConnStatus('connected');
+            setErrorBanner(null);
+            bumpRoster();
+          }
+        })
+        .on(RoomEvent.Disconnected, () => {
+          if (!cancelled) {
+            bumpRoster();
+          }
+        })
+        .on(RoomEvent.DataReceived, (payload: Uint8Array, participant?: RemoteParticipant) => {
+          try {
+            const text = new TextDecoder().decode(payload);
+            const packet = JSON.parse(text) as DataChannelPacket;
+            if (packet.type === 'chat' && packet.text) {
+              appendChatMessage({
+                id: packet.id || `lk_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                roomId: cleanRoomId,
+                senderId: packet.senderId || participant?.identity || 'remote',
+                senderName: packet.senderName || participant?.name || 'Student',
+                senderRole: packet.senderRole === 'host' ? 'host' : 'participant',
+                text: String(packet.text).slice(0, 2000),
+                sentAtIso: packet.sentAtIso || new Date().toISOString(),
+              });
+            } else if (packet.type === 'hand' && (packet.senderId || participant?.identity)) {
+              const targetId = packet.senderId || participant!.identity;
+              setRaisedHandsMap((prev) => ({ ...prev, [targetId]: Boolean(packet.raised) }));
+            } else if (packet.type === 'room-ended') {
+              setErrorBanner('The host has ended this PK Live Class.');
+              window.setTimeout(() => {
+                void handleDisconnectAndExit(true);
+              }, 1000);
+            }
+          } catch {
+            // Ignore malformed data packets
+          }
+        });
+
+      try {
+        await room.connect(tokenRes.serverUrl, tokenRes.token);
+        if (cancelled) {
+          await room.disconnect(true);
           return;
         }
+        setConnStatus('connected');
+        bumpRoster();
+
+        // Enable mic & camera independently so a missing camera still allows voice participation
+        try {
+          await room.localParticipant.setMicrophoneEnabled(true);
+          setMicOn(true);
+        } catch (micErr) {
+          setMicOn(false);
+          setErrorBanner(formatMediaPermissionError(micErr, 'microphone'));
+        }
+
+        try {
+          await room.localParticipant.setCameraEnabled(true);
+          setCamOn(true);
+        } catch (camErr) {
+          setCamOn(false);
+          setErrorBanner((prev) => prev || formatMediaPermissionError(camErr, 'camera_and_mic'));
+        }
+        bumpRoster();
+      } catch {
+        if (cancelled) return;
+        roomRef.current = null;
+        await activateRealtimeFallback();
       }
-    } else if (localStreamRef.current) {
-      localStreamRef.current.getVideoTracks().forEach((t) => {
-        t.enabled = false;
+    };
+
+    void connectLiveKit();
+
+    return () => {
+      cancelled = true;
+      const activeRoom = roomRef.current;
+      roomRef.current = null;
+      if (activeRoom) {
+        void activeRoom.disconnect(true).catch(() => {});
+      }
+      stopAllFallbackMedia();
+      setAndroidCallAudioMode(false, false);
+    };
+  }, [
+    appendChatMessage,
+    cleanRoomId,
+    connectAttempt,
+    effectiveName,
+    effectiveUid,
+    handleDisconnectAndExit,
+    isHost,
+    roomTitle,
+    startFallbackLocalMedia,
+    stopAllFallbackMedia,
+  ]);
+
+  // Build unified participant views from LiveKit SFU or Supabase Realtime Presence
+  const participants = useMemo<LiveParticipantView[]>(() => {
+    void rosterVersion;
+    const room = roomRef.current;
+    const list: LiveParticipantView[] = [];
+
+    if (room && room.state !== ConnectionState.Disconnected) {
+      const lp = room.localParticipant;
+      list.push({
+        identity: lp.identity || effectiveUid,
+        name: lp.name || effectiveName,
+        isLocal: true,
+        isHost,
+        isSpeaking: lp.isSpeaking,
+        micOn: lp.isMicrophoneEnabled,
+        camOn: lp.isCameraEnabled,
+        handRaised,
+        cameraTrack: getParticipantCameraTrack(lp),
+        screenTrack: getParticipantScreenTrack(lp),
+        audioTrack: null,
+      });
+
+      room.remoteParticipants.forEach((rp) => {
+        let rpIsHost = false;
+        try {
+          if (rp.metadata) {
+            const meta = JSON.parse(rp.metadata) as { isHost?: boolean; role?: string };
+            rpIsHost = Boolean(meta.isHost || meta.role === 'host');
+          }
+        } catch {
+          // ignore non-JSON metadata
+        }
+        list.push({
+          identity: rp.identity,
+          name: rp.name || rp.identity || 'Student',
+          isLocal: false,
+          isHost: rpIsHost,
+          isSpeaking: rp.isSpeaking,
+          micOn: rp.isMicrophoneEnabled,
+          camOn: rp.isCameraEnabled,
+          handRaised: Boolean(raisedHandsMap[rp.identity]),
+          cameraTrack: getParticipantCameraTrack(rp),
+          screenTrack: getParticipantScreenTrack(rp),
+          audioTrack: getParticipantAudioTrack(rp),
+        });
+      });
+    } else {
+      list.push({
+        identity: effectiveUid,
+        name: effectiveName,
+        isLocal: true,
+        isHost,
+        isSpeaking: false,
+        micOn,
+        camOn,
+        handRaised,
+        cameraTrack: null,
+        screenTrack: null,
+        audioTrack: null,
+        fallbackCameraStream,
+        fallbackScreenStream,
+      });
+
+      presenceMembers.forEach((member) => {
+        if (member.identity === effectiveUid) return;
+        list.push({
+          identity: member.identity,
+          name: member.name || 'Student',
+          isLocal: false,
+          isHost: member.isHost,
+          isSpeaking: false,
+          micOn: member.micOn,
+          camOn: member.camOn,
+          handRaised: Boolean(raisedHandsMap[member.identity] ?? member.handRaised),
+          cameraTrack: null,
+          screenTrack: null,
+          audioTrack: null,
+        });
       });
     }
 
-    if (!effectiveUid || !admitted) return;
-    const path = `classes/${cleanRoomId}/participants/${effectiveUid}`;
-    try {
-      await updateDoc(doc(db, 'classes', cleanRoomId, 'participants', effectiveUid), {
-        camOn: nextState,
-      });
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
+    return list;
+  }, [
+    camOn,
+    effectiveName,
+    effectiveUid,
+    fallbackCameraStream,
+    fallbackScreenStream,
+    handRaised,
+    isHost,
+    micOn,
+    presenceMembers,
+    raisedHandsMap,
+    rosterVersion,
+  ]);
+
+  const activeScreenSharer = useMemo(
+    () => participants.find((p) => Boolean(p.screenTrack || p.fallbackScreenStream)) || null,
+    [participants]
+  );
+
+  const spotlightParticipant = useMemo(() => {
+    if (activeScreenSharer) return activeScreenSharer;
+    if (spotlightIdentity) {
+      const matched = participants.find((p) => p.identity === spotlightIdentity);
+      if (matched) return matched;
+    }
+    const activeSpeaker = participants.find((p) => !p.isLocal && p.isSpeaking);
+    if (activeSpeaker) return activeSpeaker;
+    const firstRemote = participants.find((p) => !p.isLocal);
+    return firstRemote || participants[0];
+  }, [activeScreenSharer, participants, spotlightIdentity]);
+
+  const handleToggleMic = async () => {
+    const room = roomRef.current;
+    const next = !micOn;
+    setErrorBanner(null);
+    if (!room || room.state !== ConnectionState.Connected) {
+      const stream = fallbackCameraStreamRef.current;
+      if (stream && stream.getAudioTracks().length > 0) {
+        stream.getAudioTracks().forEach((t) => {
+          t.enabled = next;
+        });
+        setMicOn(next);
+      } else if (next) {
+        await startFallbackLocalMedia(facingMode, camOn, true);
+      } else {
+        setMicOn(false);
       }
+      return;
+    }
+    try {
+      await room.localParticipant.setMicrophoneEnabled(next);
+      setMicOn(room.localParticipant.isMicrophoneEnabled);
+      setRosterVersion((v) => v + 1);
+    } catch (err) {
+      setErrorBanner(formatMediaPermissionError(err, 'microphone'));
     }
   };
 
-  // Switch between Front and Back camera cleanly during live class
-  const handleSwitchCamera = async () => {
-    if (switchingCamera || isScreenSharing || !camOn || !navigator.mediaDevices?.getUserMedia) {
+  const handleToggleCamera = async () => {
+    const room = roomRef.current;
+    const next = !camOn;
+    setErrorBanner(null);
+    if (!room || room.state !== ConnectionState.Connected) {
+      const stream = fallbackCameraStreamRef.current;
+      if (stream && stream.getVideoTracks().length > 0) {
+        stream.getVideoTracks().forEach((t) => {
+          t.enabled = next;
+        });
+        setCamOn(next);
+      } else if (next) {
+        await startFallbackLocalMedia(facingMode, true, micOn);
+      } else {
+        setCamOn(false);
+      }
       return;
     }
-    const nextFacing: 'user' | 'environment' = cameraFacing === 'user' ? 'environment' : 'user';
-    setSwitchingCamera(true);
     try {
-      const currentStream = localStreamRef.current;
-      currentStream?.getVideoTracks().forEach((t) => {
-        t.stop();
-        currentStream.removeTrack(t);
-      });
-      const newCamStream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: nextFacing }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
-      const newTrack = newCamStream.getVideoTracks()[0];
-      if (newTrack) {
-        if (localStreamRef.current) {
-          localStreamRef.current.addTrack(newTrack);
-        } else {
-          localStreamRef.current = newCamStream;
-        }
-        setCameraFacing(nextFacing);
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = localStreamRef.current;
-          localVideoRef.current.play().catch(() => {});
-        }
-        await syncLocalTracksToAllPeers(newTrack, localStreamRef.current);
+      await room.localParticipant.setCameraEnabled(next);
+      setCamOn(room.localParticipant.isCameraEnabled);
+      setRosterVersion((v) => v + 1);
+    } catch (err) {
+      setErrorBanner(formatMediaPermissionError(err, 'camera_and_mic'));
+    }
+  };
+
+  const handleSwitchCamera = async () => {
+    const room = roomRef.current;
+    if (switchingCamera) return;
+    setSwitchingCamera(true);
+    setErrorBanner(null);
+    const nextFacing: 'user' | 'environment' = facingMode === 'user' ? 'environment' : 'user';
+
+    if (!room || room.state !== ConnectionState.Connected) {
+      try {
+        await startFallbackLocalMedia(nextFacing, true, micOn);
+        setFacingMode(nextFacing);
+      } catch (err) {
+        setErrorBanner(
+          err instanceof Error ? `Unable to switch camera: ${err.message}` : 'Unable to switch camera.'
+        );
+      } finally {
+        setSwitchingCamera(false);
       }
-    } catch {
-      setStatusNotice('Only one camera is available on this device.');
+      return;
+    }
+
+    try {
+      const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+      const localTrack = camPub?.track as LocalVideoTrack | undefined;
+      if (localTrack && typeof localTrack.restartTrack === 'function') {
+        await localTrack.restartTrack({
+          facingMode: nextFacing,
+          resolution: VideoPresets.h720.resolution,
+        });
+        setFacingMode(nextFacing);
+        setRosterVersion((v) => v + 1);
+      } else {
+        const devices = await Room.getLocalDevices('videoinput');
+        if (devices.length > 1) {
+          const currentId = localTrack?.mediaStreamTrack?.getSettings?.().deviceId;
+          const nextDevice = devices.find((d) => d.deviceId !== currentId) || devices[0];
+          await room.switchActiveDevice('videoinput', nextDevice.deviceId);
+          setFacingMode(nextFacing);
+          setRosterVersion((v) => v + 1);
+        } else {
+          setErrorBanner('Only one camera was detected on this device.');
+        }
+      }
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? `Unable to switch camera: ${err.message}` : 'Unable to switch camera.'
+      );
     } finally {
       setSwitchingCamera(false);
     }
   };
 
-  const restoreCameraTrackAfterShare = useCallback(async () => {
-    screenStreamRef.current?.getTracks().forEach((t) => t.stop());
-    screenStreamRef.current = null;
-    setIsScreenSharing(false);
-    if (localVideoRef.current && localStreamRef.current) {
-      localVideoRef.current.srcObject = localStreamRef.current;
-      localVideoRef.current.play().catch(() => {});
-    }
-    const camTrack = localStreamRef.current?.getVideoTracks().find((t) => t.readyState === 'live') || null;
-    await syncLocalTracksToAllPeers(camTrack, localStreamRef.current);
-  }, [syncLocalTracksToAllPeers]);
+  const handleToggleScreenShare = async () => {
+    const room = roomRef.current;
+    setErrorBanner(null);
+    const next = !screenSharing;
 
-  const toggleScreenShare = async () => {
-    try {
-      if (!isScreenSharing) {
-        if (!navigator.mediaDevices?.getDisplayMedia) {
-          setStatusNotice('Screen sharing is not supported in this browser preview.');
-          return;
-        }
-        const screenStream = await navigator.mediaDevices.getDisplayMedia({
+    if (!room || room.state !== ConnectionState.Connected) {
+      if (!next) {
+        stopStreamTracks(fallbackScreenStreamRef.current);
+        fallbackScreenStreamRef.current = null;
+        setFallbackScreenStream(null);
+        setScreenSharing(false);
+        return;
+      }
+      if (
+        typeof navigator === 'undefined' ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+      ) {
+        setErrorBanner('Screen sharing is not supported in this browser tab.');
+        return;
+      }
+      try {
+        const displayStream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
+          audio: true,
         });
-        screenStreamRef.current = screenStream;
-        if (localVideoRef.current) {
-          localVideoRef.current.srcObject = screenStream;
-          localVideoRef.current.play().catch(() => {});
-        }
-        setIsScreenSharing(true);
-
-        const firstTrack = screenStream.getVideoTracks()[0];
-        if (firstTrack) {
-          await syncLocalTracksToAllPeers(firstTrack, screenStream);
-          firstTrack.onended = () => {
-            void restoreCameraTrackAfterShare();
+        const videoTrack = displayStream.getVideoTracks()[0];
+        if (videoTrack) {
+          videoTrack.onended = () => {
+            stopStreamTracks(fallbackScreenStreamRef.current);
+            fallbackScreenStreamRef.current = null;
+            setFallbackScreenStream(null);
+            setScreenSharing(false);
           };
         }
-      } else {
-        await restoreCameraTrackAfterShare();
+        fallbackScreenStreamRef.current = displayStream;
+        setFallbackScreenStream(displayStream);
+        setScreenSharing(true);
+      } catch (err) {
+        setScreenSharing(false);
+        setErrorBanner(
+          err instanceof Error
+            ? `Screen share canceled: ${err.message}`
+            : 'Screen sharing is not supported or was canceled on this device.'
+        );
       }
+      return;
+    }
+
+    try {
+      await room.localParticipant.setScreenShareEnabled(next, { audio: true });
+      setScreenSharing(room.localParticipant.isScreenShareEnabled);
+      setRosterVersion((v) => v + 1);
+    } catch (err) {
+      setScreenSharing(false);
+      setErrorBanner(
+        err instanceof Error
+          ? `Screen share unavailable: ${err.message}`
+          : 'Screen sharing is not supported or was canceled on this device.'
+      );
+    }
+  };
+
+  const publishDataPacket = useCallback((packet: DataChannelPacket) => {
+    const room = roomRef.current;
+    if (!room || room.state !== ConnectionState.Connected) return;
+    try {
+      const encoded = new TextEncoder().encode(JSON.stringify(packet));
+      void room.localParticipant.publishData(encoded, { reliable: true });
     } catch {
-      setStatusNotice('Screen share was cancelled.');
+      // Non-fatal; Supabase Realtime channel also delivers the packet
     }
-  };
+  }, []);
 
-  const toggleRaiseHand = async () => {
-    const nextHand = !handRaised;
-    setHandRaised(nextHand);
-    if (!effectiveUid || !admitted) return;
-    const path = `classes/${cleanRoomId}/participants/${effectiveUid}`;
-    try {
-      await updateDoc(doc(db, 'classes', cleanRoomId, 'participants', effectiveUid), {
-        handRaised: nextHand,
-      });
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.UPDATE, path);
-      }
-    }
-  };
-
-  const admitStudent = async (student: ClassWaitingDoc) => {
-    if (!isHost) return;
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'classes', cleanRoomId, 'participants', student.uid), {
-      uid: student.uid,
-      roomId: cleanRoomId,
-      name: student.name.slice(0, 100),
-      photoURL: student.photoURL || '',
-      role: 'participant',
-      micOn: false,
-      camOn: true,
-      handRaised: false,
-      joinedAt: serverTimestamp(),
+  const handleToggleHand = () => {
+    const next = !handRaised;
+    setHandRaised(next);
+    publishDataPacket({ type: 'hand', senderId: effectiveUid, raised: next });
+    void broadcastLiveClassRoomEvent(cleanRoomId, 'hand-raise', {
+      uid: effectiveUid,
+      raised: next,
     });
-    batch.delete(doc(db, 'classes', cleanRoomId, 'waitingRoom', student.uid));
+  };
+
+  const handleSendChat = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const cleanText = chatInput.trim();
+    if (!cleanText) return;
+    setChatInput('');
+
+    const msg: LiveClassRoomChatMessage = {
+      id: `chat_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      roomId: cleanRoomId,
+      senderId: effectiveUid,
+      senderName: effectiveName,
+      senderRole: isHost ? 'host' : 'participant',
+      text: cleanText.slice(0, 2000),
+      sentAtIso: new Date().toISOString(),
+    };
+    appendChatMessage(msg);
+    publishDataPacket({
+      type: 'chat',
+      id: msg.id,
+      senderId: msg.senderId,
+      senderName: msg.senderName,
+      senderRole: msg.senderRole,
+      text: msg.text,
+      sentAtIso: msg.sentAtIso,
+    });
+    void broadcastLiveClassRoomEvent(cleanRoomId, 'room-chat', {
+      ...msg,
+    });
+  };
+
+  const handleEndClassForAll = async () => {
+    if (endingClass) return;
+    setEndingClass(true);
+    publishDataPacket({ type: 'room-ended', senderId: effectiveUid });
+    await endLiveClassRoomInSupabase(cleanRoomId, effectiveUid);
+    await handleDisconnectAndExit(true);
+  };
+
+  const handleCopyRoomCode = async () => {
     try {
-      await batch.commit();
-      setStatusNotice(`Admitted ${student.name} to PK Live Class.`);
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.WRITE, `classes/${cleanRoomId}/participants/${student.uid}`);
-      }
+      await navigator.clipboard?.writeText(cleanRoomId);
+      setCopiedCode(true);
+      window.setTimeout(() => setCopiedCode(false), 1800);
+    } catch {
+      // ignore clipboard restriction
     }
   };
 
-  const denyStudent = async (student: ClassWaitingDoc) => {
-    if (!isHost) return;
-    const waitPath = `classes/${cleanRoomId}/waitingRoom/${student.uid}`;
-    try {
-      await deleteDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', student.uid));
-      setStatusNotice(`Removed ${student.name} from the Waiting Room.`);
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.DELETE, waitPath);
-      }
-    }
-  };
-
-  const muteAllParticipants = async () => {
-    if (!isHost) return;
-    const targets = participants.filter((p) => p.role !== 'host' && p.micOn);
-    if (targets.length === 0) return;
-    const batch = writeBatch(db);
-    for (const p of targets) {
-      batch.update(doc(db, 'classes', cleanRoomId, 'participants', p.uid), {
-        micOn: false,
-      });
-    }
-    try {
-      await batch.commit();
-      setStatusNotice('All students muted.');
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.UPDATE, `classes/${cleanRoomId}/participants`);
-      }
-    }
-  };
-
-  const sendClassMessage = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanText = chatInput.trim().slice(0, 2000);
-    if (!cleanText || !effectiveUid || !admitted) return;
-
-    const msgRef = doc(collection(db, 'classes', cleanRoomId, 'messages'));
-    const path = `classes/${cleanRoomId}/messages/${msgRef.id}`;
-    try {
-      await setDoc(msgRef, {
-        id: msgRef.id,
-        roomId: cleanRoomId,
-        senderId: effectiveUid,
-        senderName: effectiveName.slice(0, 100),
-        text: cleanText,
-        sentAt: serverTimestamp(),
-      });
-      setChatInput('');
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.CREATE, path);
-      }
-    }
-  };
-
-  const handleLeaveClass = async () => {
-    closeAllPeerConnections(true);
-    stopAllMediaTracks();
-    if (effectiveUid) {
-      try {
-        if (isHost) {
-          await updateDoc(doc(db, 'classes', cleanRoomId), {
-            status: 'ended',
-            updatedAt: serverTimestamp(),
-          });
-        }
-        await deleteDoc(doc(db, 'classes', cleanRoomId, 'participants', effectiveUid)).catch(
-          () => {}
-        );
-        await deleteDoc(doc(db, 'classes', cleanRoomId, 'waitingRoom', effectiveUid)).catch(
-          () => {}
-        );
-      } catch {
-        // Ignore cleanup errors on exit
-      }
-    }
-    if (onLeave) {
-      onLeave();
-    } else {
-      pkChat.setActiveScreen('home');
-    }
-  };
-
-  const renderPortal = (node: React.ReactNode) => {
-    if (typeof document !== 'undefined' && document.body) {
-      return createPortal(node, document.body);
-    }
-    return node;
-  };
-
-  if (roomEnded) {
-    return renderPortal(
-      <div className="fixed inset-0 w-screen h-[100dvh] z-[92] bg-gradient-to-br from-[#021b38] via-[#0a2342] to-[#0f172a] text-white flex flex-col items-center justify-center p-6 text-center">
-        <ShieldCheck className="w-14 h-14 text-[#38bdf8] mb-4" />
-        <h2 className="text-xl font-bold mb-2">This PK Live Class has ended</h2>
-        <p className="text-sm text-sky-200 mb-6">Room ID: {cleanRoomId}</p>
-        <button
-          type="button"
-          onClick={() => (onLeave ? onLeave() : pkChat.setActiveScreen('home'))}
-          className="px-6 py-2.5 bg-[#0284c7] hover:bg-[#0369a1] rounded-2xl text-sm font-semibold text-white"
-        >
-          Return to PK Chat
-        </button>
-      </div>
-    );
-  }
-
-  if (!admitted) {
-    return renderPortal(
-      <div className="fixed inset-0 w-screen h-[100dvh] z-[92] bg-gradient-to-br from-[#021b38] via-[#0a2342] to-[#0f172a] text-white flex flex-col items-center justify-center p-6 text-center">
-        <div className="max-w-md w-full rounded-3xl bg-[#e3f3ff]/15 backdrop-blur-2xl border border-[#7dd3fc]/40 p-8 shadow-2xl space-y-4">
-          <ShieldCheck className="w-14 h-14 text-[#38bdf8] mx-auto animate-pulse" />
-          <h2 className="text-xl font-bold">
-            Please wait, the class host will let you in soon
-          </h2>
-          <p className="text-sm text-sky-100">
-            PK Live Class • Room ID: {cleanRoomId}
-          </p>
-          {statusNotice && (
-            <p className="text-xs text-amber-200 bg-amber-500/20 border border-amber-400/30 rounded-xl px-3 py-2">
-              {statusNotice}
-            </p>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleLeaveClass()}
-            className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 rounded-xl text-sm font-semibold text-white"
-          >
-            Leave Waiting Room
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  const remoteParticipants = participants.filter((p) => p.uid !== effectiveUid);
-  const spotlightRemote =
-    layoutMode === 'speaker' && !isScreenSharing && remoteParticipants.length > 0
-      ? remoteParticipants.find((p) => p.uid === pinnedUid) ||
-        remoteParticipants.find((p) => p.role === 'host') ||
-        remoteParticipants[0]
-      : null;
-  const thumbnailRemotes = spotlightRemote
-    ? remoteParticipants.filter((p) => p.uid !== spotlightRemote.uid)
-    : remoteParticipants;
-
-  const renderLocalTile = (compact: boolean) => (
-    <div
-      onClick={() => {
-        if (compact) setPinnedUid(null);
-      }}
-      className={`relative bg-[#0b1628] rounded-2xl overflow-hidden flex items-center justify-center transition-all ${
-        compact
-          ? 'w-36 sm:w-44 h-24 sm:h-28 shrink-0 border border-[#7dd3fc]/45 cursor-pointer hover:border-[#38bdf8]'
-          : layoutMode === 'speaker'
-            ? 'w-full h-full border border-[#38bdf8]/40'
-            : 'min-h-[210px] border border-[#7dd3fc]/35'
-      }`}
-    >
-      <video
-        ref={localVideoRef}
-        autoPlay
-        muted
-        playsInline
-        style={beautyEnabled && !isScreenSharing ? { filter: beautyFilter } : undefined}
-        className={`w-full h-full ${
-          isScreenSharing
-            ? 'object-contain bg-black'
-            : cameraFacing === 'user'
-              ? 'object-cover -scale-x-100'
-              : 'object-cover'
-        } ${!camOn && !isScreenSharing ? 'hidden' : ''}`}
-      />
-      {!camOn && !isScreenSharing && (
-        <UserAvatar
-          src={effectivePhoto}
-          name={effectiveName}
-          size={compact ? 'md' : 'xl'}
-          className="ring-2 ring-[#38bdf8]"
-        />
-      )}
-      <div className="absolute bottom-2 left-2 bg-black/65 backdrop-blur-md px-2 py-0.5 rounded-md text-[11px] flex items-center gap-1.5 max-w-[calc(100%-1rem)]">
-        {!micOn && <MicOff className="w-3 h-3 text-rose-400 shrink-0" />}
-        <span className="truncate">
-          {effectiveName} {isHost ? '(Host · You)' : '(You)'}
-        </span>
-      </div>
-      {handRaised && (
-        <div className="absolute top-2 right-2 bg-amber-400 text-slate-950 p-1 rounded-full shadow">
-          <Hand className="w-3.5 h-3.5" />
-        </div>
-      )}
-    </div>
-  );
-
-  return renderPortal(
+  const content = (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="PK Live Class Meeting Room"
-      className="fixed inset-0 w-screen h-[100dvh] z-[92] bg-[#061221] text-white flex flex-col overflow-hidden"
+      aria-label="PK Live Class Room"
+      className="fixed inset-0 z-[92] w-screen h-[100dvh] bg-[#071426] text-white flex flex-col overflow-hidden"
     >
-      {/* Top Meeting Bar: Room Info, Beauty, Speaker/Gallery Switch, Leave/End */}
-      <div className="h-13 shrink-0 flex items-center justify-between px-3 sm:px-4 bg-[#081a30]/95 backdrop-blur-xl border-b border-[#7dd3fc]/20">
-        <div className="flex items-center gap-2 min-w-0">
-          <ShieldCheck className="w-4 h-4 text-[#38bdf8] shrink-0" />
-          <span className="font-bold text-sm truncate">{roomTitle}</span>
-          <span className="hidden sm:inline-block text-[11px] bg-[#0284c7]/35 border border-[#7dd3fc]/35 text-sky-100 px-2 py-0.5 rounded-full shrink-0">
-            ID: {cleanRoomId}
+      {/* Classic Blue Top Header Bar */}
+      <header className="px-3 sm:px-5 py-2.5 bg-gradient-to-r from-[#0284c7] to-[#0369a1] border-b border-white/15 flex items-center justify-between gap-2 shrink-0 shadow-md">
+        <div className="min-w-0 flex items-center gap-2.5">
+          <span className="w-8 h-8 rounded-xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-4 h-4 text-white" />
           </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm sm:text-base font-bold text-white truncate">{roomTitle}</h2>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide ${
+                  connStatus === 'connected'
+                    ? 'bg-emerald-400/25 text-emerald-100 border border-emerald-300/40'
+                    : connStatus === 'realtime'
+                      ? 'bg-white/20 text-white border border-white/30'
+                      : connStatus === 'error'
+                        ? 'bg-rose-500/80 text-white'
+                        : 'bg-sky-950/50 text-sky-100 animate-pulse'
+                }`}
+              >
+                {connStatus === 'connected'
+                  ? 'LiveKit HD'
+                  : connStatus === 'realtime'
+                    ? 'Realtime Live'
+                    : connStatus === 'reconnecting'
+                      ? 'Reconnecting...'
+                      : connStatus === 'error'
+                        ? 'Disconnected'
+                        : 'Connecting...'}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px] text-sky-100/90">
+              <span className="font-mono truncate">Room: {cleanRoomId}</span>
+              <button
+                type="button"
+                onClick={() => void handleCopyRoomCode()}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-semibold"
+              >
+                {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => setBeautyEnabled((b) => !b)}
-            className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 border ${
-              beautyEnabled
-                ? 'bg-[#0284c7] border-[#7dd3fc] text-white'
-                : 'bg-white/10 border-white/15 text-sky-100'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">{beautyEnabled ? 'Beauty On' : 'Beauty Off'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLayoutMode((m) => (m === 'grid' ? 'speaker' : 'grid'))}
-            className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold flex items-center gap-1 text-sky-100"
+            onClick={() => setLayoutMode((m) => (m === 'speaker' ? 'grid' : 'speaker'))}
+            aria-label="Toggle video layout"
+            className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold inline-flex items-center gap-1.5"
           >
             <LayoutGrid className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              {layoutMode === 'grid' ? 'Grid View' : 'Speaker View'}
-            </span>
+            <span className="hidden sm:inline">{layoutMode === 'speaker' ? 'Grid' : 'Speaker'}</span>
           </button>
-
           <button
             type="button"
-            onClick={() => void handleLeaveClass()}
-            className="bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5"
+            onClick={handleToggleSpeaker}
+            aria-label={speakerOn ? 'Mute room speaker' : 'Unmute room speaker'}
+            className="p-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white"
           >
-            <PhoneOff className="w-3.5 h-3.5" />
-            <span>{isHost ? 'End' : 'Leave'}</span>
+            {speakerOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-rose-200" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleDisconnectAndExit(false)}
+            aria-label="Close live class room"
+            className="p-2 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white"
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      </header>
 
-      {statusNotice && (
+      {/* Subtle Non-blocking Realtime Fallback Info Bar */}
+      {infoBanner && !errorBanner && (
         <div
-          role="alert"
-          className="mx-3 mt-2 px-3 py-2 rounded-xl bg-[#0284c7]/35 border border-[#7dd3fc]/40 text-sky-100 text-xs flex flex-wrap items-center justify-between gap-2 shrink-0"
+          role="status"
+          className="mx-3 sm:mx-5 mt-2.5 px-3.5 py-2 rounded-2xl bg-[#0284c7]/25 border border-[#38bdf8]/45 text-sky-100 text-xs font-medium flex flex-wrap items-center justify-between gap-2 shrink-0"
         >
-          <span className="flex-1 min-w-[180px]">{statusNotice}</span>
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <ShieldCheck className="w-4 h-4 text-[#38bdf8] shrink-0" />
+            <span className="break-words">{infoBanner}</span>
+          </div>
           <div className="flex items-center gap-2 shrink-0">
-            {mediaPermDenied && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setMediaRetryTick((t) => t + 1)}
-                  className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
-                >
-                  Retry Camera/Mic
-                </button>
-                {isNativeAndroidBridgeAvailable() && (
-                  <button
-                    type="button"
-                    onClick={() => openAndroidAppSettings()}
-                    className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold"
-                  >
-                    Open App Settings
-                  </button>
-                )}
-              </>
-            )}
-            <button type="button" onClick={() => setStatusNotice(null)} aria-label="Dismiss notice">
+            <button
+              type="button"
+              onClick={() => setConnectAttempt((a) => a + 1)}
+              className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold inline-flex items-center gap-1"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Retry LiveKit</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInfoBanner(null)}
+              aria-label="Dismiss info banner"
+              className="p-1 rounded-full hover:bg-white/15 text-sky-100"
+            >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
       )}
 
-      {/* Main Meeting Stage: Speaker Spotlight + Strip OR Gallery Grid + Slide-in Side Panel */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {layoutMode === 'speaker' ? (
-          <div className="flex-1 flex flex-col p-3 gap-2.5 min-w-0 min-h-0">
-            {/* Main Spotlight Video Stage */}
-            <div className="flex-1 min-h-0">
-              {spotlightRemote ? (
-                <RemoteClassTile
-                  key={`spot_${spotlightRemote.uid}`}
-                  person={spotlightRemote}
-                  stream={remoteStreamsRef.current.get(spotlightRemote.uid)}
-                  speakerOn={speakerOn}
-                  mediaVersion={remoteMediaVersion}
-                  isSpotlight
-                />
-              ) : (
-                renderLocalTile(false)
-              )}
-            </div>
-
-            {/* Bottom Participant Strip (shown whenever 1+ remote participants are present) */}
-            {remoteParticipants.length > 0 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-0.5 shrink-0">
-                {spotlightRemote && renderLocalTile(true)}
-                {thumbnailRemotes.map((person) => (
-                  <RemoteClassTile
-                    key={`thumb_${person.uid}`}
-                    person={person}
-                    stream={remoteStreamsRef.current.get(person.uid)}
-                    speakerOn={speakerOn}
-                    mediaVersion={remoteMediaVersion}
-                    compact
-                    onSelectSpotlight={() => setPinnedUid(person.uid)}
-                  />
-                ))}
-              </div>
-            )}
+      {/* Non-blocking Permission / Connection Error Alert */}
+      {errorBanner && (
+        <div
+          role="alert"
+          className="mx-3 sm:mx-5 mt-2.5 px-3.5 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-300/60 text-amber-100 text-xs font-medium flex flex-wrap items-center justify-between gap-2 shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="break-words">{errorBanner}</span>
           </div>
-        ) : (
-          <div className="flex-1 p-3 grid gap-2.5 overflow-y-auto grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 auto-rows-fr">
-            {renderLocalTile(false)}
-            {remoteParticipants.map((person) => (
-              <RemoteClassTile
-                key={person.uid}
-                person={person}
-                stream={remoteStreamsRef.current.get(person.uid)}
-                speakerOn={speakerOn}
-                mediaVersion={remoteMediaVersion}
-                onSelectSpotlight={() => {
-                  setPinnedUid(person.uid);
-                  setLayoutMode('speaker');
-                }}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* Light-Blue Frosted Glass Side Panel: Participants or In-Class Chat */}
-        {activeSidePanel && (
-          <div className="w-80 max-w-[85vw] bg-[#e3f3ff]/96 dark:bg-slate-900 backdrop-blur-2xl border-l border-[#7dd3fc]/70 dark:border-slate-800 text-slate-900 dark:text-white flex flex-col shrink-0">
-            <div className="flex items-center justify-between px-4 py-3 bg-gradient-to-r from-[#0284c7] to-[#0369a1] text-white">
-              <span className="font-bold text-sm">
-                {activeSidePanel === 'participants'
-                  ? `Participants (${participants.length})`
-                  : 'In-Class Chat'}
-              </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {connStatus === 'error' && (
               <button
                 type="button"
-                onClick={() => setActiveSidePanel(null)}
-                className="p-1 rounded-full bg-white/15 hover:bg-white/25"
+                onClick={() => setConnectAttempt((a) => a + 1)}
+                className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white font-bold inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Retry</span>
+              </button>
+            )}
+            {isNativeAndroidBridgeAvailable() && (
+              <button
+                type="button"
+                onClick={() => openAndroidAppSettings()}
+                className="px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-white font-bold"
+              >
+                App Settings
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setErrorBanner(null)}
+              aria-label="Dismiss error"
+              className="p-1 rounded-full hover:bg-white/15 text-amber-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Stage + Optional Chat / Participants Side Drawer */}
+      <div className="flex-1 min-h-0 flex overflow-hidden p-2.5 sm:p-4 gap-3">
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col gap-2.5">
+          {layoutMode === 'speaker' && spotlightParticipant ? (
+            <>
+              <div className="flex-1 min-h-0">
+                <LiveKitParticipantTile
+                  participant={spotlightParticipant}
+                  useScreenTrack={Boolean(
+                    activeScreenSharer &&
+                      activeScreenSharer.identity === spotlightParticipant.identity
+                  )}
+                  speakerOn={speakerOn}
+                  isSpotlight
+                  mirrorLocal={mirrorMyVideo && facingMode === 'user'}
+                />
+              </div>
+              {participants.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 shrink-0">
+                  {participants.map((p) => (
+                    <LiveKitParticipantTile
+                      key={p.identity}
+                      participant={p}
+                      speakerOn={speakerOn}
+                      compact
+                      mirrorLocal={mirrorMyVideo && facingMode === 'user'}
+                      onSelectSpotlight={() => setSpotlightIdentity(p.identity)}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 auto-rows-fr">
+              {participants.map((p) => (
+                <LiveKitParticipantTile
+                  key={p.identity}
+                  participant={p}
+                  useScreenTrack={Boolean(p.screenTrack || p.fallbackScreenStream)}
+                  speakerOn={speakerOn}
+                  mirrorLocal={mirrorMyVideo && facingMode === 'user'}
+                  onSelectSpotlight={() => {
+                    setSpotlightIdentity(p.identity);
+                    setLayoutMode('speaker');
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Live Room Chat / Participant List Drawer */}
+        {activePanel !== 'none' && (
+          <aside className="fixed inset-x-2 bottom-20 top-16 z-30 sm:static sm:inset-auto sm:w-80 bg-[#0d1f38]/95 backdrop-blur-2xl border border-[#38bdf8]/35 rounded-2xl flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-3.5 py-2.5 bg-[#0284c7]/25 border-b border-white/10 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                {activePanel === 'chat' ? (
+                  <MessageSquare className="w-4 h-4 text-[#38bdf8]" />
+                ) : activePanel === 'settings' ? (
+                  <Settings className="w-4 h-4 text-[#38bdf8]" />
+                ) : (
+                  <Users className="w-4 h-4 text-[#38bdf8]" />
+                )}
+                <h3 className="text-xs font-bold uppercase tracking-wider text-white">
+                  {activePanel === 'chat'
+                    ? 'Live Room Chat'
+                    : activePanel === 'settings'
+                      ? 'In-Class Settings'
+                      : `Participants (${participants.length})`}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActivePanel('none')}
                 aria-label="Close side panel"
+                className="p-1 rounded-lg hover:bg-white/15 text-sky-100"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {activeSidePanel === 'participants' ? (
-              <div className="flex-1 overflow-y-auto p-3 space-y-4">
-                {isHost && waitingList.length > 0 && (
-                  <div className="bg-[#d2ecff]/80 dark:bg-slate-800/80 border border-[#7dd3fc]/70 rounded-2xl p-3 space-y-2">
-                    <p className="text-xs font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                      Waiting Room ({waitingList.length})
-                    </p>
-                    {waitingList.map((student) => (
-                      <div
-                        key={student.uid}
-                        className="flex items-center justify-between gap-2 py-1"
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <UserAvatar src={student.photoURL} name={student.name} size="xs" />
-                          <span className="text-xs font-medium truncate">{student.name}</span>
-                        </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void admitStudent(student)}
-                            className="bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold px-2.5 py-1 rounded-lg flex items-center gap-1"
-                          >
-                            <Check className="w-3 h-3" /> Admit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void denyStudent(student)}
-                            aria-label={`Deny ${student.name}`}
-                            className="bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold px-2 py-1 rounded-lg flex items-center gap-0.5"
-                          >
-                            <X className="w-3 h-3" /> Deny
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                <div className="space-y-2">
-                  {participants.map((p) => (
-                    <div
-                      key={p.uid}
-                      className="flex items-center justify-between py-2 px-2.5 rounded-xl bg-[#d2ecff]/60 dark:bg-slate-800/60"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <UserAvatar src={p.photoURL} name={p.name} size="xs" />
-                        <span className="text-xs font-semibold truncate">
-                          {p.name} {p.role === 'host' ? '(Host)' : ''}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {p.handRaised && <Hand className="w-3.5 h-3.5 text-amber-500" />}
-                        {p.micOn ? (
-                          <Mic className="w-3.5 h-3.5 text-[#0284c7]" />
-                        ) : (
-                          <MicOff className="w-3.5 h-3.5 text-rose-500" />
-                        )}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {isHost && (
+            {activePanel === 'chat' ? (
+              <>
+                <div className="px-3 py-2 bg-[#091628]/80 border-b border-white/10 flex items-center justify-between gap-2 text-[11px]">
                   <button
                     type="button"
-                    onClick={() => void muteAllParticipants()}
-                    className="w-full py-2.5 bg-[#0284c7] hover:bg-[#0369a1] text-white rounded-xl text-xs font-bold shadow-sm"
+                    onClick={() => setAutoTranslateChat((v) => !v)}
+                    className={`px-2.5 py-1 rounded-full font-bold inline-flex items-center gap-1 transition-colors ${
+                      autoTranslateChat
+                        ? 'bg-[#38bdf8] text-slate-950'
+                        : 'bg-white/10 text-sky-100 hover:bg-white/20'
+                    }`}
                   >
-                    Mute All
+                    <Globe className="w-3 h-3" />
+                    <span>{autoTranslateChat ? 'Translate ON' : 'Translate'}</span>
                   </button>
-                )}
-              </div>
-            ) : (
-              <div className="flex-1 flex flex-col overflow-hidden">
+                  <select
+                    aria-label="In-class chat translation language"
+                    value={targetLangCode}
+                    onChange={(e) => setTargetLangCode(e.target.value)}
+                    className="px-2 py-1 rounded-lg bg-white/10 border border-white/15 text-white text-[11px] max-w-[140px]"
+                  >
+                    {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
+                      <option key={`pk_cls_lang_${l.code}`} value={l.code} className="bg-[#0b1628] text-white">
+                        {l.name} ({l.nativeName})
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div className="flex-1 overflow-y-auto p-3 space-y-2.5">
                   {chatMessages.length === 0 ? (
-                    <p className="text-center text-xs text-slate-500 py-8">
-                      No messages yet. Say hello to the class!
+                    <p className="text-center text-xs text-sky-200/70 py-8">
+                      No messages yet. Say hello to everyone in the live class.
                     </p>
                   ) : (
-                    chatMessages.map((msg) => (
-                      <div
-                        key={msg.id}
-                        className="bg-[#d2ecff]/80 dark:bg-slate-800 rounded-2xl p-2.5 border border-[#7dd3fc]/50 dark:border-slate-700"
-                      >
-                        <p className="text-[11px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                          {msg.senderName}
-                        </p>
-                        <p className="text-xs text-slate-800 dark:text-slate-100 mt-0.5 break-words">
-                          {msg.text}
-                        </p>
-                      </div>
-                    ))
+                    chatMessages.map((msg) => {
+                      const isMine = msg.senderId === effectiveUid;
+                      const translated = autoTranslateChat
+                        ? translatedChatMap[`${msg.id}_${targetLangCode}`]
+                        : undefined;
+                      return (
+                        <div
+                          key={msg.id}
+                          className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                        >
+                          <span className="text-[10px] text-sky-200/80 mb-0.5 px-1">
+                            {msg.senderName}
+                            {msg.senderRole === 'host' ? ' · Host' : ''}
+                          </span>
+                          <div
+                            className={`px-3 py-2 rounded-2xl text-xs max-w-[88%] break-words ${
+                              isMine
+                                ? 'bg-[#0284c7] text-white rounded-br-sm'
+                                : 'bg-white/10 text-sky-50 border border-white/10 rounded-bl-sm'
+                            }`}
+                          >
+                            <p>{msg.text}</p>
+                            {translated && translated !== msg.text && (
+                              <p className="mt-1 pt-1 border-t border-white/20 text-[11px] text-sky-100/95">
+                                {translated}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
                   )}
+                  <div ref={chatBottomRef} />
                 </div>
                 <form
-                  onSubmit={sendClassMessage}
-                  className="p-2.5 border-t border-[#7dd3fc]/60 dark:border-slate-800 flex gap-2"
+                  onSubmit={(e) => void handleSendChat(e)}
+                  className="p-2.5 border-t border-white/10 flex items-center gap-2 bg-[#091628]"
                 >
                   <input
                     type="text"
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
-                    placeholder="Type message to class..."
-                    className="flex-1 bg-white/80 dark:bg-slate-800 border border-[#7dd3fc]/70 text-xs text-slate-900 dark:text-white rounded-xl px-3 py-2 outline-none"
+                    placeholder="Type a message..."
+                    maxLength={2000}
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-xs text-white placeholder:text-sky-200/60 focus:outline-none focus:border-[#38bdf8]"
                   />
                   <button
                     type="submit"
-                    disabled={!chatInput.trim()}
-                    className="bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white p-2 rounded-xl"
-                    aria-label="Send class chat message"
+                    aria-label="Send live class message"
+                    className="p-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white shrink-0"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <Send className="w-4 h-4" />
                   </button>
                 </form>
+              </>
+            ) : activePanel === 'settings' ? (
+              <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs text-sky-50">
+                <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                    Audio &amp; Video Controls
+                  </p>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>Room Speaker Output</span>
+                    <input
+                      type="checkbox"
+                      checked={speakerOn}
+                      onChange={handleToggleSpeaker}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer">
+                    <span>Mirror My Front Camera</span>
+                    <input
+                      type="checkbox"
+                      checked={mirrorMyVideo}
+                      onChange={(e) => setMirrorMyVideo(e.target.checked)}
+                    />
+                  </label>
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <span>Camera Lens</span>
+                    <button
+                      type="button"
+                      disabled={switchingCamera || !camOn}
+                      onClick={() => void handleSwitchCamera()}
+                      className="px-2.5 py-1 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-45 text-white font-semibold inline-flex items-center gap-1"
+                    >
+                      <RotateCw className={`w-3 h-3 ${switchingCamera ? 'animate-spin' : ''}`} />
+                      <span>{facingMode === 'user' ? 'Front · Flip' : 'Back · Flip'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#38bdf8]">
+                    Layout &amp; Live Translation
+                  </p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setLayoutMode('speaker')}
+                      className={`py-1.5 rounded-lg font-bold border ${
+                        layoutMode === 'speaker'
+                          ? 'bg-[#0284c7] border-[#38bdf8] text-white'
+                          : 'bg-white/5 border-white/15 text-sky-100'
+                      }`}
+                    >
+                      Speaker View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLayoutMode('grid')}
+                      className={`py-1.5 rounded-lg font-bold border ${
+                        layoutMode === 'grid'
+                          ? 'bg-[#0284c7] border-[#38bdf8] text-white'
+                          : 'bg-white/5 border-white/15 text-sky-100'
+                      }`}
+                    >
+                      Grid View
+                    </button>
+                  </div>
+                  <label className="flex items-center justify-between cursor-pointer pt-1">
+                    <span>Auto-Translate Class Chat</span>
+                    <input
+                      type="checkbox"
+                      checked={autoTranslateChat}
+                      onChange={(e) => setAutoTranslateChat(e.target.checked)}
+                    />
+                  </label>
+                  <div>
+                    <label className="block text-[11px] text-sky-200/80 mb-1">
+                      My Translation Language
+                    </label>
+                    <select
+                      value={targetLangCode}
+                      onChange={(e) => setTargetLangCode(e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white/10 border border-white/15 text-white text-xs"
+                    >
+                      {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
+                        <option key={`pk_set_lang_${l.code}`} value={l.code} className="bg-[#0b1628] text-white">
+                          {l.name} ({l.nativeName})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+                {participants.map((p) => (
+                  <div
+                    key={p.identity}
+                    className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <UserAvatar name={p.name} size="sm" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white truncate">
+                          {p.name}
+                          {p.isLocal ? ' (You)' : ''}
+                        </p>
+                        <p className="text-[10px] text-sky-200/80">
+                          {p.isHost ? 'Host' : 'Participant'}
+                          {p.isSpeaking ? ' · Speaking' : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {p.handRaised && <Hand className="w-3.5 h-3.5 text-amber-400" />}
+                      {p.micOn ? (
+                        <Mic className="w-3.5 h-3.5 text-[#38bdf8]" />
+                      ) : (
+                        <MicOff className="w-3.5 h-3.5 text-rose-400" />
+                      )}
+                      {p.camOn ? (
+                        <Video className="w-3.5 h-3.5 text-[#38bdf8]" />
+                      ) : (
+                        <VideoOff className="w-3.5 h-3.5 text-slate-400" />
+                      )}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
-          </div>
+          </aside>
         )}
       </div>
 
-      {/* Bottom Meeting Controls Bar (Mic, Video, Flip Camera, Speaker, Share Screen, Participants, Chat, Raise Hand) */}
-      <div className="shrink-0 bg-[#081a30]/96 backdrop-blur-xl border-t border-[#7dd3fc]/20 px-2 sm:px-4 py-2.5 flex items-center justify-center gap-2 sm:gap-5 overflow-x-auto">
+      {/* Bottom LiveKit Controls Bar */}
+      <footer className="px-3 py-3 bg-[#091628]/95 border-t border-white/10 flex flex-wrap items-center justify-center gap-2 sm:gap-3 shrink-0">
         <button
           type="button"
-          onClick={() => void toggleMic()}
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={() => void handleToggleMic()}
+          aria-label={micOn ? 'Mute microphone' : 'Unmute microphone'}
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            micOn
+              ? 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+              : 'bg-rose-600 hover:bg-rose-700 text-white'
+          }`}
         >
-          <div className={`p-2.5 rounded-xl ${micOn ? 'bg-white/12' : 'bg-rose-600'}`}>
-            {micOn ? <Mic className="w-5 h-5" /> : <MicOff className="w-5 h-5" />}
-          </div>
-          <span>{micOn ? 'Mute' : 'Unmute'}</span>
+          {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+          <span className="hidden sm:inline">{micOn ? 'Mute' : 'Unmute'}</span>
         </button>
 
         <button
           type="button"
-          onClick={() => void toggleCamera()}
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={() => void handleToggleCamera()}
+          aria-label={camOn ? 'Turn camera off' : 'Turn camera on'}
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            camOn
+              ? 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+              : 'bg-rose-600 hover:bg-rose-700 text-white'
+          }`}
         >
-          <div className={`p-2.5 rounded-xl ${camOn ? 'bg-white/12' : 'bg-rose-600'}`}>
-            {camOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
-          </div>
-          <span>{camOn ? 'Stop Video' : 'Start Video'}</span>
+          {camOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
+          <span className="hidden sm:inline">{camOn ? 'Camera On' : 'Camera Off'}</span>
         </button>
 
         <button
           type="button"
           onClick={() => void handleSwitchCamera()}
-          disabled={switchingCamera || !camOn || isScreenSharing}
-          aria-label="Switch Camera"
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white disabled:opacity-45 shrink-0 min-w-[52px]"
+          disabled={switchingCamera || !camOn}
+          aria-label="Switch camera"
+          className="px-3 py-2.5 rounded-2xl bg-white/12 hover:bg-white/20 disabled:opacity-45 text-white border border-white/15 text-xs font-bold inline-flex items-center gap-1.5"
         >
-          <div className="p-2.5 rounded-xl bg-white/12">
-            <RotateCw className={`w-5 h-5 ${switchingCamera ? 'animate-spin' : ''}`} />
-          </div>
-          <span>Flip</span>
+          <RotateCw className={`w-4 h-4 ${switchingCamera ? 'animate-spin' : ''}`} />
+          <span className="hidden sm:inline">Switch</span>
         </button>
 
         <button
           type="button"
-          onClick={() => setSpeakerOn((prev) => !prev)}
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={() => void handleToggleScreenShare()}
+          aria-label={screenSharing ? 'Stop screen share' : 'Share screen'}
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            screenSharing
+              ? 'bg-[#0284c7] hover:bg-[#0369a1] text-white'
+              : 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+          }`}
         >
-          <div className={`p-2.5 rounded-xl ${speakerOn ? 'bg-white/12' : 'bg-rose-600'}`}>
-            {speakerOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-          </div>
-          <span>{speakerOn ? 'Speaker' : 'Muted'}</span>
+          <MonitorUp className="w-4 h-4" />
+          <span className="hidden sm:inline">{screenSharing ? 'Stop Share' : 'Share'}</span>
         </button>
 
         <button
           type="button"
-          onClick={() => void toggleScreenShare()}
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={handleToggleHand}
+          aria-label={handRaised ? 'Lower hand' : 'Raise hand'}
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            handRaised
+              ? 'bg-amber-400 text-slate-950'
+              : 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+          }`}
         >
-          <div
-            className={`p-2.5 rounded-xl ${
-              isScreenSharing
-                ? 'bg-[#0284c7] text-white'
-                : 'bg-white/12 text-[#38bdf8]'
-            }`}
-          >
-            <MonitorUp className="w-5 h-5" />
-          </div>
-          <span>{isScreenSharing ? 'Stop Share' : 'Share'}</span>
+          <Hand className="w-4 h-4" />
+          <span className="hidden md:inline">{handRaised ? 'Lower' : 'Hand'}</span>
         </button>
 
         <button
           type="button"
-          onClick={() =>
-            setActiveSidePanel((prev) =>
-              prev === 'participants' ? null : 'participants'
-            )
-          }
-          className="relative flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={() => setActivePanel((p) => (p === 'chat' ? 'none' : 'chat'))}
+          aria-label="Toggle live room chat"
+          className={`relative px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            activePanel === 'chat'
+              ? 'bg-[#0284c7] text-white'
+              : 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+          }`}
         >
-          <div
-            className={`p-2.5 rounded-xl ${
-              activeSidePanel === 'participants' ? 'bg-[#0284c7] text-white' : 'bg-white/12'
-            }`}
-          >
-            <Users className="w-5 h-5" />
-          </div>
-          <span>People ({participants.length})</span>
-          {isHost && waitingList.length > 0 && (
-            <span className="absolute -top-1 right-0.5 bg-amber-400 text-slate-950 text-[10px] font-bold px-1.5 rounded-full">
-              {waitingList.length}
+          <MessageSquare className="w-4 h-4" />
+          <span className="hidden sm:inline">Chat</span>
+          {unreadChatCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-extrabold">
+              {unreadChatCount}
             </span>
           )}
         </button>
 
         <button
           type="button"
-          onClick={() =>
-            setActiveSidePanel((prev) => (prev === 'chat' ? null : 'chat'))
-          }
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={handleToggleSpeaker}
+          aria-label={speakerOn ? 'Mute speaker' : 'Turn speaker on'}
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            speakerOn
+              ? 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+              : 'bg-amber-500/85 text-slate-950'
+          }`}
         >
-          <div
-            className={`p-2.5 rounded-xl ${
-              activeSidePanel === 'chat' ? 'bg-[#0284c7] text-white' : 'bg-white/12'
-            }`}
-          >
-            <MessageSquare className="w-5 h-5" />
-          </div>
-          <span>Chat</span>
+          {speakerOn ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+          <span className="hidden sm:inline">{speakerOn ? 'Speaker' : 'Muted'}</span>
         </button>
 
         <button
           type="button"
-          onClick={() => void toggleRaiseHand()}
-          className="flex flex-col items-center gap-1 text-[11px] text-sky-100 hover:text-white shrink-0 min-w-[52px]"
+          onClick={() => setActivePanel((p) => (p === 'participants' ? 'none' : 'participants'))}
+          aria-label="Toggle participant list"
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            activePanel === 'participants'
+              ? 'bg-[#0284c7] text-white'
+              : 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+          }`}
         >
-          <div
-            className={`p-2.5 rounded-xl ${
-              handRaised ? 'bg-amber-400 text-slate-950' : 'bg-white/12'
-            }`}
-          >
-            <Hand className="w-5 h-5" />
-          </div>
-          <span>Hand</span>
+          <Users className="w-4 h-4" />
+          <span>{participants.length}</span>
         </button>
-      </div>
+
+        <button
+          type="button"
+          onClick={() => setActivePanel((p) => (p === 'settings' ? 'none' : 'settings'))}
+          aria-label="Toggle in-class settings"
+          className={`px-3 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+            activePanel === 'settings'
+              ? 'bg-[#0284c7] text-white'
+              : 'bg-white/12 hover:bg-white/20 text-white border border-white/15'
+          }`}
+        >
+          <Settings className="w-4 h-4" />
+          <span className="hidden md:inline">Settings</span>
+        </button>
+
+        {isHost && (
+          <button
+            type="button"
+            disabled={endingClass}
+            onClick={() => void handleEndClassForAll()}
+            className="px-3.5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg"
+          >
+            <PhoneOff className="w-4 h-4" />
+            <span>End Class</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={() => void handleDisconnectAndExit(false)}
+          className={`px-3.5 py-2.5 rounded-2xl text-xs font-bold inline-flex items-center gap-1.5 ${
+            isHost
+              ? 'bg-white/15 hover:bg-white/25 text-white border border-white/20'
+              : 'bg-rose-600 hover:bg-rose-700 text-white shadow-lg'
+          }`}
+        >
+          <PhoneOff className="w-4 h-4" />
+          <span>Leave</span>
+        </button>
+      </footer>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(content, document.body);
+  }
+  return content;
 }
 
 export const ZoomClassRoom = PkLiveClassRoom;

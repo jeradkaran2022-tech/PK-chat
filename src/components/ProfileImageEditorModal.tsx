@@ -250,7 +250,7 @@ export function ProfileImageEditorModal({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/*"
               onChange={handleGalleryFileChange}
               className="hidden"
             />

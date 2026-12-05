@@ -1,4 +1,5 @@
 import { SpeakingSpeedOption, TranslationConfidenceLevel } from '../types/pkchat';
+import { resolveApiUrl } from './api';
 
 export interface ContextTurn {
   speaker: string;
@@ -33,10 +34,13 @@ export function isUncertainTranslation(result: {
   return false;
 }
 
+const DEFAULT_NATURAL_PAUSE_MS = 1100;
+
 /**
- * Buffers interim streaming speech fragments into complete sentences,
- * assigns monotonic sequence numbers, and deduplicates overlapping chunks
- * so no sentence is duplicated, skipped, or reordered.
+ * Buffers streaming speech fragments until natural speech pauses or finalized
+ * sentence boundaries (. ! ? । ؟), assigns monotonic sequence numbers,
+ * defers flushing while interim words are still arriving, and deduplicates
+ * overlapping chunks so partial words do not cause mistranslations.
  */
 export class SentenceTranslationBuffer {
   private pendingBuffer = '';
@@ -47,7 +51,23 @@ export class SentenceTranslationBuffer {
 
   constructor(private readonly onSentenceReady: (sentence: string, sequenceId: number) => void) {}
 
-  public pushText(rawChunk: string, autoFlushMs = 900) {
+  /**
+   * Called whenever interim (non-final) speech recognition activity is detected.
+   * Extends the natural-pause flush timer so pending finalized words are NOT sent
+   * prematurely to Gemini while the speaker is still mid-sentence.
+   */
+  public notifyInterimActivity(interimText: string, pauseWindowMs = DEFAULT_NATURAL_PAUSE_MS) {
+    if (!interimText || !interimText.trim()) return;
+    if (!this.pendingBuffer) return;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushNow();
+    }, Math.max(400, pauseWindowMs));
+  }
+
+  public pushText(rawChunk: string, autoFlushMs = DEFAULT_NATURAL_PAUSE_MS) {
     const clean = rawChunk.replace(/\s+/g, ' ').trim();
     if (!clean) return;
 
@@ -62,7 +82,7 @@ export class SentenceTranslationBuffer {
       this.pendingBuffer = clean;
     }
 
-    // Flush completed sentences ending with sentence punctuation (. ! ? । ؟)
+    // Flush completed sentences ending with terminal sentence punctuation (. ! ? । ؟)
     const sentenceRegex = /[^.!?।؟\n]+[.!?।؟\n]+/g;
     let match: RegExpExecArray | null;
     let consumedLength = 0;
@@ -83,8 +103,22 @@ export class SentenceTranslationBuffer {
     if (this.pendingBuffer) {
       this.flushTimer = setTimeout(() => {
         this.flushNow();
-      }, autoFlushMs);
+      }, Math.max(50, autoFlushMs));
     }
+  }
+
+  /**
+   * Schedules a delayed flush after a natural speech pause instead of chopping
+   * mid-sentence during browser SpeechRecognition auto-restarts.
+   */
+  public flushAfterPause(pauseMs = DEFAULT_NATURAL_PAUSE_MS) {
+    if (!this.pendingBuffer.trim()) return;
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+    }
+    this.flushTimer = setTimeout(() => {
+      this.flushNow();
+    }, Math.max(300, pauseMs));
   }
 
   public flushNow() {
@@ -97,6 +131,10 @@ export class SentenceTranslationBuffer {
     if (tail) {
       this.emitDeduplicated(tail);
     }
+  }
+
+  public hasPendingText(): boolean {
+    return this.pendingBuffer.trim().length > 0;
   }
 
   public getPendingPreview(): string {
@@ -115,7 +153,11 @@ export class SentenceTranslationBuffer {
 
   private emitDeduplicated(sentence: string) {
     const norm = sentence.toLowerCase().replace(/\s+/g, ' ').trim();
-    if (!norm || this.recentEmittedNormalized.has(norm)) {
+    // Ignore stray punctuation-only fragments or 1-character Latin noise
+    const stripped = norm.replace(/^[\p{P}\p{S}\s]+|[\p{P}\p{S}\s]+$/gu, '');
+    if (!stripped) return;
+    if (/^[a-z0-9]$/i.test(stripped)) return;
+    if (this.recentEmittedNormalized.has(norm)) {
       return;
     }
     this.recentEmittedNormalized.add(norm);
@@ -147,18 +189,19 @@ export async function translateSentenceWithRetry(params: {
   const maxRetries = params.maxRetries ?? 2;
   let lastError: Error | null = null;
   const startedAt = performance.now();
+  const effectiveSourceLanguage = params.sourceLanguage || 'auto';
 
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
     try {
       if (params.streamTokens && !params.lowBandwidth) {
-        const res = await fetch('/api/translate/stream', {
+        const res = await fetch(resolveApiUrl('/api/translate/stream'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             text: params.text,
             targetLanguage: params.targetLanguage,
             targetLanguageName: params.targetLanguageName,
-            sourceLanguage: params.sourceLanguage,
+            sourceLanguage: effectiveSourceLanguage,
             accentHint: params.accentHint,
             speakingSpeed: params.speakingSpeed,
             contextHistory: params.contextHistory?.slice(-4),
@@ -237,14 +280,14 @@ export async function translateSentenceWithRetry(params: {
         };
       }
 
-      const res = await fetch('/api/translate', {
+      const res = await fetch(resolveApiUrl('/api/translate'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           text: params.text,
           targetLanguage: params.targetLanguage,
           targetLanguageName: params.targetLanguageName,
-          sourceLanguage: params.sourceLanguage,
+          sourceLanguage: effectiveSourceLanguage,
           accentHint: params.accentHint,
           speakingSpeed: params.speakingSpeed,
           lowBandwidth: params.lowBandwidth,
