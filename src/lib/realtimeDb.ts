@@ -83,6 +83,7 @@ export async function publishMessageToRtdb(msg: RtdbMessageInput): Promise<boole
     mediaUrl: msg.mediaPreviewData?.startsWith('https://') ? msg.mediaPreviewData : undefined,
     replyToId: msg.replyToId,
     replyToText: msg.replyToText,
+    expiresAtMs: msg.expiresAtMs,
   });
 }
 
@@ -598,7 +599,7 @@ export async function setChatDisappearingTimerInRtdb(
 
 export interface RtdbChatEffectEvent {
   effectId: string;
-  effectType: 'rain' | 'night' | 'hearts' | 'confetti' | 'sparks' | 'weather';
+  effectType: 'rain' | 'sunrise' | 'night' | 'arrive' | 'hearts' | 'confetti' | 'sparks' | 'weather';
   emoji: string;
   soundmojiId?: string;
   senderUid: string;

@@ -28,24 +28,15 @@ import {
   tryReadAndroidBridgeGps,
 } from '../lib/offlineSmsSos';
 import { searchManualLocationPlaces } from '../lib/emergencyService';
-import { getCachedGpsFix, saveCachedGpsFix } from '../lib/connectivityAndDnd';
 import { ConsentedLocation } from '../types/pkchat';
 import { WazeNavigationModal } from './WazeNavigationModal';
 import { localizeRedAlert, markOfficialIdsRead } from '../lib/officialInboxEngine';
 import { MessengerDisasterAlerts } from './MessengerDisasterAlerts';
-
-function formatCountdownMs(ms: number): string {
-  const clamped = Math.max(0, Math.floor(ms / 1000));
-  const hrs = Math.floor(clamped / 3600);
-  const mins = Math.floor((clamped % 3600) / 60);
-  const secs = clamped % 60;
-  return `${String(hrs).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-function getCardinalDirection(deg: number): string {
-  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  return dirs[Math.round(((deg % 360) + 360) % 360 / 45) % 8];
-}
+import {
+  formatCountdownMs,
+  getCardinalDirection,
+  useCompassAndSos,
+} from '../hooks/useCompassAndSos';
 
 export function SafetyAndDisasterView() {
   const {
@@ -95,6 +86,7 @@ export function SafetyAndDisasterView() {
   const [alsoSendOfflineSms, setAlsoSendOfflineSms] = useState(() =>
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
+  const [alsoDialEmergencyCall, setAlsoDialEmergencyCall] = useState(true);
   const [sosNote, setSosNote] = useState('');
   const [sosBusy, setSosBusy] = useState(false);
   const [geoCoords, setGeoCoords] = useState<{ lat: number; lng: number } | null>(null);
@@ -125,67 +117,28 @@ export function SafetyAndDisasterView() {
   const sirenIntervalRef = useRef<number | null>(null);
   const torchStreamRef = useRef<MediaStream | null>(null);
 
-  // 5-hour SOS live countdown tick
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!sosTrackingExpiresAtMs) return;
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [sosTrackingExpiresAtMs]);
-
-  // Offline GPS & Magnetometer Compass
-  const [compassHeading, setCompassHeading] = useState<number>(0);
-  const [compassActive, setCompassActive] = useState(false);
-  const [compassError, setCompassError] = useState<string | null>(null);
-  const [offlineCoords, setOfflineCoords] = useState<{
-    lat: number;
-    lng: number;
-    accuracy?: number;
-    altitude?: number | null;
-    source?: string;
-    capturedAtMs?: number;
-  } | null>(() => {
-    if (consentedLocation?.latitude !== undefined && consentedLocation?.longitude !== undefined) {
-      return {
-        lat: consentedLocation.latitude,
-        lng: consentedLocation.longitude,
-        accuracy: consentedLocation.accuracyMeters,
-        source: 'Live GPS',
-        capturedAtMs: Date.now(),
-      };
-    }
-    const cached = getCachedGpsFix();
-    if (cached) {
-      return {
-        lat: cached.latitude,
-        lng: cached.longitude,
-        accuracy: cached.accuracyMeters,
-        source: 'Cached GPS',
-        capturedAtMs: cached.capturedAtMs,
-      };
-    }
-    return null;
+  // Unified Compass, Supabase SOS + Non-VIP Emergency Call & Live Timer Hook
+  const {
+    compassHeading,
+    cardinalDirection,
+    compassActive,
+    compassSource,
+    compassError,
+    gpsCoords: offlineCoords,
+    activateCompass,
+    stopCompass,
+    primaryEmergencyDialNumber,
+    triggerSosWithCall,
+    nowMs,
+  } = useCompassAndSos({
+    userId: userProfile?.uid,
+    userName: userProfile?.fullName,
+    countryCode: consentedLocation?.countryCode || userProfile?.countryCode || 'LK',
+    consentedLocation,
+    emergencyContacts,
+    sosTrackingExpiresAtMs,
+    onPersistLocalSos: triggerSosAlert,
   });
-
-  useEffect(() => {
-    if (consentedLocation?.latitude !== undefined && consentedLocation?.longitude !== undefined) {
-      const capturedAtMs = Date.now();
-      setOfflineCoords({
-        lat: consentedLocation.latitude,
-        lng: consentedLocation.longitude,
-        accuracy: consentedLocation.accuracyMeters,
-        source: 'Live GPS',
-        capturedAtMs,
-      });
-      saveCachedGpsFix({
-        latitude: consentedLocation.latitude,
-        longitude: consentedLocation.longitude,
-        accuracyMeters: consentedLocation.accuracyMeters,
-        source: 'live_gps',
-        capturedAtMs,
-      });
-    }
-  }, [consentedLocation]);
 
   const stopSiren = useCallback(() => {
     if (sirenIntervalRef.current !== null) {
@@ -284,68 +237,6 @@ export function SafetyAndDisasterView() {
       // Screen high-contrast strobe override remains active cleanly when hardware torch is unavailable
     }
   };
-
-  const activateCompass = async () => {
-    setCompassError(null);
-    try {
-      const devOrient = window.DeviceOrientationEvent as unknown as {
-        requestPermission?: () => Promise<'granted' | 'denied'>;
-      };
-      if (typeof devOrient?.requestPermission === 'function') {
-        const res = await devOrient.requestPermission();
-        if (res !== 'granted') {
-          setCompassError('Compass orientation permission denied. Showing manual/GPS bearing.');
-          return;
-        }
-      }
-      setCompassActive(true);
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            const fixLat = Number(pos.coords.latitude.toFixed(5));
-            const fixLng = Number(pos.coords.longitude.toFixed(5));
-            const fixAcc = Math.round(pos.coords.accuracy || 0);
-            const capturedAtMs = Date.now();
-            setOfflineCoords({
-              lat: fixLat,
-              lng: fixLng,
-              accuracy: fixAcc,
-              altitude: pos.coords.altitude,
-              source: 'Live GPS',
-              capturedAtMs,
-            });
-            saveCachedGpsFix({
-              latitude: fixLat,
-              longitude: fixLng,
-              accuracyMeters: fixAcc,
-              source: 'live_gps',
-              capturedAtMs,
-            });
-          },
-          () => {
-            // Works offline even if GPS fix is still acquiring
-          },
-          { enableHighAccuracy: true, timeout: 6000 }
-        );
-      }
-    } catch {
-      setCompassError('Device compass sensor unavailable on this desktop browser; displaying GPS fallback.');
-    }
-  };
-
-  useEffect(() => {
-    if (!compassActive) return;
-    const handler = (ev: DeviceOrientationEvent) => {
-      const iosHeading = (ev as unknown as { webkitCompassHeading?: number }).webkitCompassHeading;
-      if (typeof iosHeading === 'number') {
-        setCompassHeading(Math.round(iosHeading));
-      } else if (typeof ev.alpha === 'number') {
-        setCompassHeading(Math.round((360 - ev.alpha) % 360));
-      }
-    };
-    window.addEventListener('deviceorientation', handler, true);
-    return () => window.removeEventListener('deviceorientation', handler, true);
-  }, [compassActive]);
 
   const [hazardFilter, setHazardFilter] = useState<'all' | 'earthquake' | 'tsunami' | 'flood' | 'severe_weather'>('all');
   const [refreshingDisasters, setRefreshingDisasters] = useState(false);
@@ -446,12 +337,15 @@ export function SafetyAndDisasterView() {
         handleSendOfflineSimSms();
       }
       if (typeof navigator === 'undefined' || navigator.onLine) {
-        await triggerSosAlert({
-          shareLiveLocation: shareLocation && Boolean(geoCoords),
-          latitude: geoCoords?.lat,
-          longitude: geoCoords?.lng,
+        const res = await triggerSosWithCall({
+          shareLiveLocation: shareLocation,
+          coordsOverride: geoCoords,
           note: sosNote,
+          initiateEmergencyCall: alsoDialEmergencyCall,
         });
+        setSafeAlertBanner(
+          `SOS Alert activated${res.savedToSupabase ? ' & saved to Supabase sos_alerts' : ''}${res.hasGps ? ' with live GPS' : ''}${res.callInitiated && res.emergencyNumberDialed ? ` · Calling ${res.emergencyNumberDialed}` : ''}.`
+        );
       } else if (!alsoSendOfflineSms) {
         handleSendOfflineSimSms();
       }
@@ -948,11 +842,11 @@ export function SafetyAndDisasterView() {
                 </button>
                 <button
                   type="button"
-                  onClick={activateCompass}
+                  onClick={() => (compassActive ? stopCompass() : void activateCompass())}
                   className="px-3.5 py-2 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold flex items-center gap-1.5"
                 >
                   <Compass className="w-3.5 h-3.5" />
-                  <span>{compassActive ? 'Compass Active' : 'Start Offline Compass'}</span>
+                  <span>{compassActive ? 'Stop Compass' : 'Start Offline Compass'}</span>
                 </button>
               </div>
 
@@ -1054,7 +948,12 @@ export function SafetyAndDisasterView() {
                 </div>
                 <div className="text-xs space-y-0.5">
                   <p className="font-bold text-slate-900 dark:text-white">
-                    Offline GPS &amp; Sensor Compass: {compassHeading}° {getCardinalDirection(compassHeading)}
+                    Offline GPS &amp; Sensor Compass: {compassHeading}° {cardinalDirection}
+                    {compassSource === 'magnetometer'
+                      ? ' (Live Sensor)'
+                      : compassSource === 'gps_bearing'
+                        ? ' (GPS Bearing)'
+                        : ''}
                   </p>
                   <p className="text-[11px] text-slate-500">
                     {offlineCoords
@@ -1250,6 +1149,19 @@ export function SafetyAndDisasterView() {
               <p className="text-sm text-slate-700 dark:text-slate-300">
                 This will notify your {emergencyContacts.length} saved Personal / Family SOS contact(s) inside PK CHAT and start 5-hour live GPS tracking if enabled.
               </p>
+              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={alsoDialEmergencyCall}
+                  onChange={(e) => setAlsoDialEmergencyCall(e.target.checked)}
+                  className="rounded text-rose-600"
+                />
+                <span>
+                  Start emergency call to{' '}
+                  <strong className="font-mono">{primaryEmergencyDialNumber || '119'}</strong>{' '}
+                  after saving location to Supabase <code className="font-mono">sos_alerts</code>
+                </span>
+              </label>
               {emergencyContacts.length > 0 && (
                 <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#dff1ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
@@ -1288,6 +1200,8 @@ export function SafetyAndDisasterView() {
           initialLat={consentedLocation?.latitude}
           initialLng={consentedLocation?.longitude}
           initialMode="live_8h"
+          userId={userProfile?.uid}
+          userName={userProfile?.fullName}
         />
       </div>
     );

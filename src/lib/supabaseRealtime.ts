@@ -9,6 +9,7 @@ import type {
 } from '../types/pkchat';
 import { CHAT_MEDIA_BUCKET, getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
 import { sanitizeLocalPhoneNumber } from './pkLocalProfile';
+import { isVipFounderFreeNumber } from './subscriptionBilling';
 
 export type SupabaseCallSignalEvent =
   | 'incoming-call'
@@ -96,6 +97,7 @@ interface SupabaseMessageRow {
   reply_to_text?: string | null;
   delivered_to?: string[] | null;
   read_by?: string[] | null;
+  expires_at?: string | null;
   created_at?: string;
 }
 
@@ -296,6 +298,7 @@ export async function lookupPhoneProfileInSupabase(
 export interface SupabaseProfileRecord {
   uid: string;
   displayName: string;
+  email?: string;
   phoneNumber?: string;
   avatarUrl?: string;
   about?: string;
@@ -305,6 +308,7 @@ export interface SupabaseProfileRecord {
   dialCode?: string;
   preferredLanguage?: string;
   preferredLanguageName?: string;
+  lastSeenIso?: string;
   updatedAtIso?: string;
 }
 
@@ -335,10 +339,15 @@ export async function saveProfileToSupabase(
   let synced = false;
   try {
     const client = getSupabaseClient();
+    const cleanEmail =
+      typeof profile.email === 'string' && profile.email.includes('@')
+        ? profile.email.trim().toLowerCase().slice(0, 160)
+        : '';
     const row: Record<string, unknown> = {
       id: safeUid,
       display_name: cleanName,
       full_name: cleanName,
+      ...(cleanEmail ? { email: cleanEmail } : {}),
       ...(cleanPhone ? { phone_number: cleanPhone } : {}),
       ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
       ...(profile.about !== undefined ? { about: String(profile.about).slice(0, 140) } : {}),
@@ -354,6 +363,7 @@ export async function saveProfileToSupabase(
       ...(profile.preferredLanguageName
         ? { preferred_language_name: String(profile.preferredLanguageName).slice(0, 64) }
         : {}),
+      last_seen: profile.lastSeenIso || nowIso,
       updated_at: nowIso,
     };
     const { error } = await client.from('profiles').upsert(row, { onConflict: 'id' });
@@ -464,9 +474,14 @@ export async function fetchProfileFromSupabase(params: {
         typeof row.avatar_url === 'string'
           ? sanitizeSafeAvatarForDb(row.avatar_url)
           : undefined;
+      const resolvedEmail =
+        typeof row.email === 'string' && row.email.includes('@')
+          ? row.email.trim().toLowerCase().slice(0, 160)
+          : undefined;
       return {
         uid: resolvedUid,
         displayName: resolvedName || 'PK Chat User',
+        ...(resolvedEmail ? { email: resolvedEmail } : {}),
         ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
         ...(resolvedAvatar ? { avatarUrl: resolvedAvatar } : {}),
         ...(typeof row.about === 'string' ? { about: row.about.slice(0, 140) } : {}),
@@ -482,6 +497,7 @@ export async function fetchProfileFromSupabase(params: {
         ...(typeof row.preferred_language_name === 'string' && row.preferred_language_name.trim()
           ? { preferredLanguageName: row.preferred_language_name.trim().slice(0, 64) }
           : {}),
+        ...(typeof row.last_seen === 'string' ? { lastSeenIso: row.last_seen } : {}),
         ...(typeof row.updated_at === 'string' ? { updatedAtIso: row.updated_at } : {}),
       };
     }
@@ -910,6 +926,15 @@ function mapSupabaseRowToChatMessage(row: SupabaseMessageRow): ChatMessage | nul
   const messageType = validMessageTypes.has(rawType) ? rawType : 'text';
   const safeMediaUrl = isValidHttpsMediaUrl(row.media_url) ? row.media_url!.trim() : undefined;
 
+  const parsedExpiresAtMs =
+    typeof row.expires_at === 'string' && row.expires_at.trim()
+      ? Date.parse(row.expires_at)
+      : Number.NaN;
+  const expiresAtMs = Number.isFinite(parsedExpiresAtMs) ? parsedExpiresAtMs : undefined;
+  if (typeof expiresAtMs === 'number' && expiresAtMs <= Date.now()) {
+    return null;
+  }
+
   return {
     messageId,
     chatId,
@@ -928,6 +953,7 @@ function mapSupabaseRowToChatMessage(row: SupabaseMessageRow): ChatMessage | nul
     mediaPreviewData: safeMediaUrl,
     replyToId: row.reply_to_id ? String(row.reply_to_id).slice(0, 128) : undefined,
     replyToText: row.reply_to_text ? String(row.reply_to_text).slice(0, 300) : undefined,
+    ...(typeof expiresAtMs === 'number' ? { expiresAtMs } : {}),
     deliveredTo: Array.isArray(row.delivered_to)
       ? row.delivered_to.filter((id): id is string => typeof id === 'string').slice(0, 100)
       : [senderId],
@@ -1042,12 +1068,17 @@ export async function publishMessageToSupabase(msg: {
   mediaUrl?: string;
   replyToId?: string;
   replyToText?: string;
+  expiresAtMs?: number;
 }): Promise<boolean> {
   const safeChatId = sanitizeSupabaseChannelKey(msg.chatId);
   if (!safeChatId || !msg.messageId || !msg.senderId) return false;
 
   const createdAt = new Date().toISOString();
   const safeMediaUrl = isValidHttpsMediaUrl(msg.mediaUrl) ? msg.mediaUrl!.trim() : null;
+  const expiresAtIso =
+    typeof msg.expiresAtMs === 'number' && Number.isFinite(msg.expiresAtMs) && msg.expiresAtMs > Date.now()
+      ? new Date(msg.expiresAtMs).toISOString()
+      : null;
   const rowPayload: SupabaseMessageRow = {
     message_id: msg.messageId.slice(0, 128),
     chat_id: msg.chatId.slice(0, 128),
@@ -1065,6 +1096,7 @@ export async function publishMessageToSupabase(msg: {
     reply_to_text: msg.replyToText ? msg.replyToText.slice(0, 300) : null,
     delivered_to: [msg.senderId],
     read_by: [msg.senderId],
+    ...(expiresAtIso ? { expires_at: expiresAtIso } : {}),
     created_at: createdAt,
   };
 
@@ -1087,7 +1119,15 @@ export async function publishMessageToSupabase(msg: {
   try {
     const client = getSupabaseClient();
     const { error } = await client.from('messages').insert(rowPayload);
-    if (!error) dbOk = true;
+    if (!error) {
+      dbOk = true;
+    } else if (expiresAtIso && (error.code === '42703' || error.code === 'PGRST204')) {
+      // Fallback if expires_at column has not been applied yet on remote SQL
+      const fallbackRow = { ...rowPayload };
+      delete fallbackRow.expires_at;
+      const retry = await client.from('messages').insert(fallbackRow);
+      if (!retry.error) dbOk = true;
+    }
   } catch {
     // Non-fatal
   }
@@ -1101,14 +1141,29 @@ export async function fetchChatMessagesFromSupabase(
 ): Promise<ChatMessage[]> {
   const cleanChatId = String(chatId || '').trim();
   if (!cleanChatId) return [];
+  const safeLimit = Math.max(1, Math.min(200, limitCount));
+  const nowIso = new Date().toISOString();
   try {
     const client = getSupabaseClient();
-    const { data, error } = await client
+    let { data, error } = await client
       .from('messages')
       .select('*')
       .eq('chat_id', cleanChatId)
+      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
       .order('created_at', { ascending: true })
-      .limit(Math.max(1, Math.min(200, limitCount)));
+      .limit(safeLimit);
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      const retry = await client
+        .from('messages')
+        .select('*')
+        .eq('chat_id', cleanChatId)
+        .order('created_at', { ascending: true })
+        .limit(safeLimit);
+      data = retry.data;
+      error = retry.error;
+    }
+
     if (error || !Array.isArray(data)) return [];
     return data
       .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
@@ -1979,4 +2034,692 @@ export function subscribeCallPeerSignalsFromSupabase(
     }
   };
 }
+
+// ============================================================================
+// SOS Alerts, Auto-Expiring Live Locations, and Scheduled Messages (Supabase)
+// ============================================================================
+
+export interface SupabaseSosAlertRecord {
+  id: string;
+  alertId: string;
+  userId: string;
+  userName: string;
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number;
+  locationLabel?: string;
+  note: string;
+  status: 'active' | 'resolved' | 'cancelled';
+  shareLiveLocation: boolean;
+  emergencyNumberDialed?: string;
+  expiresAtIso?: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
+
+export async function saveSosAlertToSupabase(params: {
+  alertId: string;
+  userId: string;
+  userName: string;
+  latitude?: number;
+  longitude?: number;
+  accuracyMeters?: number;
+  locationLabel?: string;
+  note?: string;
+  status?: 'active' | 'resolved' | 'cancelled';
+  shareLiveLocation?: boolean;
+  emergencyNumberDialed?: string | null;
+  expiresAtMs?: number;
+}): Promise<{ saved: boolean; alertId: string }> {
+  const safeAlertId = String(params.alertId || '').trim().slice(0, 128);
+  const safeUserId = String(params.userId || '').trim().slice(0, 128);
+  if (!safeAlertId || !safeUserId) {
+    return { saved: false, alertId: safeAlertId };
+  }
+
+  // Strictly block VIP founder numbers from ever being logged or dialed via SOS
+  const rawDial = typeof params.emergencyNumberDialed === 'string' ? params.emergencyNumberDialed.trim() : '';
+  const safeDialNumber =
+    rawDial && !isVipFounderFreeNumber(rawDial) ? rawDial.replace(/[^0-9+*#()-]/g, '').slice(0, 32) : null;
+
+  const nowIso = new Date().toISOString();
+  const expiresAtIso =
+    typeof params.expiresAtMs === 'number' && Number.isFinite(params.expiresAtMs)
+      ? new Date(params.expiresAtMs).toISOString()
+      : new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString();
+
+  const payload = {
+    id: safeAlertId,
+    alert_id: safeAlertId,
+    user_id: safeUserId,
+    user_name: String(params.userName || 'PK Chat User').trim().slice(0, 100),
+    latitude:
+      typeof params.latitude === 'number' && Number.isFinite(params.latitude)
+        ? Number(params.latitude.toFixed(6))
+        : null,
+    longitude:
+      typeof params.longitude === 'number' && Number.isFinite(params.longitude)
+        ? Number(params.longitude.toFixed(6))
+        : null,
+    accuracy_meters:
+      typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters)
+        ? Math.max(0, Math.round(params.accuracyMeters))
+        : null,
+    location_label: params.locationLabel ? String(params.locationLabel).trim().slice(0, 200) : null,
+    note: String(params.note || 'User-triggered SOS alert').trim().slice(0, 500),
+    status: params.status || 'active',
+    share_live_location: params.shareLiveLocation !== false,
+    emergency_number_dialed: safeDialNumber,
+    expires_at: expiresAtIso,
+    updated_at: nowIso,
+  };
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client.from('sos_alerts').upsert(payload, { onConflict: 'id' });
+    return { saved: !error, alertId: safeAlertId };
+  } catch {
+    return { saved: false, alertId: safeAlertId };
+  }
+}
+
+export async function updateSosAlertInSupabase(
+  alertId: string,
+  patch: {
+    status?: 'active' | 'resolved' | 'cancelled';
+    latitude?: number;
+    longitude?: number;
+    accuracyMeters?: number;
+    note?: string;
+  }
+): Promise<boolean> {
+  const safeAlertId = String(alertId || '').trim().slice(0, 128);
+  if (!safeAlertId) return false;
+
+  const updateRow: Record<string, unknown> = {
+    updated_at: new Date().toISOString(),
+  };
+  if (patch.status) updateRow.status = patch.status;
+  if (typeof patch.latitude === 'number' && Number.isFinite(patch.latitude)) {
+    updateRow.latitude = Number(patch.latitude.toFixed(6));
+  }
+  if (typeof patch.longitude === 'number' && Number.isFinite(patch.longitude)) {
+    updateRow.longitude = Number(patch.longitude.toFixed(6));
+  }
+  if (typeof patch.accuracyMeters === 'number' && Number.isFinite(patch.accuracyMeters)) {
+    updateRow.accuracy_meters = Math.max(0, Math.round(patch.accuracyMeters));
+  }
+  if (typeof patch.note === 'string') {
+    updateRow.note = patch.note.trim().slice(0, 500);
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('sos_alerts')
+      .update(updateRow)
+      .eq('alert_id', safeAlertId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export interface SupabaseLiveLocationRecord {
+  id: string;
+  userId: string;
+  userName: string;
+  chatId?: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  heading?: number;
+  label?: string;
+  isActive: boolean;
+  expiresAtMs: number;
+  updatedAtIso: string;
+}
+
+interface RawLiveLocationRow {
+  id?: string;
+  user_id?: string;
+  user_name?: string;
+  chat_id?: string | null;
+  latitude?: number;
+  longitude?: number;
+  accuracy_meters?: number | null;
+  heading?: number | null;
+  label?: string | null;
+  is_active?: boolean;
+  expires_at?: string;
+  updated_at?: string;
+}
+
+function mapRawLiveLocationRow(row: RawLiveLocationRow): SupabaseLiveLocationRecord | null {
+  const id = String(row.id || '').trim();
+  const userId = String(row.user_id || '').trim();
+  const lat = Number(row.latitude);
+  const lng = Number(row.longitude);
+  const expiresAtMs = row.expires_at ? Date.parse(row.expires_at) : Number.NaN;
+  if (!id || !userId || !Number.isFinite(lat) || !Number.isFinite(lng) || !Number.isFinite(expiresAtMs)) {
+    return null;
+  }
+  if (row.is_active === false || expiresAtMs <= Date.now()) {
+    return null;
+  }
+  return {
+    id,
+    userId,
+    userName: String(row.user_name || 'PK Chat User').slice(0, 100),
+    chatId: row.chat_id ? String(row.chat_id) : undefined,
+    latitude: lat,
+    longitude: lng,
+    accuracyMeters:
+      typeof row.accuracy_meters === 'number' && Number.isFinite(row.accuracy_meters)
+        ? Math.round(row.accuracy_meters)
+        : undefined,
+    heading:
+      typeof row.heading === 'number' && Number.isFinite(row.heading)
+        ? Math.round(row.heading)
+        : undefined,
+    label: row.label ? String(row.label).slice(0, 200) : undefined,
+    isActive: true,
+    expiresAtMs,
+    updatedAtIso: row.updated_at || new Date().toISOString(),
+  };
+}
+
+export async function upsertLiveLocationToSupabase(params: {
+  id?: string;
+  userId: string;
+  userName: string;
+  chatId?: string;
+  latitude: number;
+  longitude: number;
+  accuracyMeters?: number;
+  heading?: number;
+  label?: string;
+  durationMs?: number;
+  expiresAtMs?: number;
+}): Promise<{ saved: boolean; id: string; expiresAtMs: number }> {
+  const safeUserId = String(params.userId || '').trim().slice(0, 128);
+  const id =
+    String(params.id || '').trim().slice(0, 128) ||
+    `liveloc_${sanitizeSupabaseChannelKey(safeUserId)}_${sanitizeSupabaseChannelKey(params.chatId || 'global')}`;
+  const durationMs = Math.max(60_000, Math.min(24 * 60 * 60 * 1000, params.durationMs ?? 8 * 60 * 60 * 1000));
+  const expiresAtMs =
+    typeof params.expiresAtMs === 'number' && Number.isFinite(params.expiresAtMs)
+      ? params.expiresAtMs
+      : Date.now() + durationMs;
+
+  if (!safeUserId || !Number.isFinite(params.latitude) || !Number.isFinite(params.longitude)) {
+    return { saved: false, id, expiresAtMs };
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client.from('live_locations').upsert(
+      {
+        id,
+        user_id: safeUserId,
+        user_name: String(params.userName || 'PK Chat User').trim().slice(0, 100),
+        chat_id: params.chatId ? String(params.chatId).trim().slice(0, 128) : null,
+        latitude: Number(params.latitude.toFixed(6)),
+        longitude: Number(params.longitude.toFixed(6)),
+        accuracy_meters:
+          typeof params.accuracyMeters === 'number' && Number.isFinite(params.accuracyMeters)
+            ? Math.max(0, Math.round(params.accuracyMeters))
+            : null,
+        heading:
+          typeof params.heading === 'number' && Number.isFinite(params.heading)
+            ? Math.round(((params.heading % 360) + 360) % 360)
+            : null,
+        label: params.label ? String(params.label).trim().slice(0, 200) : null,
+        is_active: true,
+        expires_at: new Date(expiresAtMs).toISOString(),
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+    return { saved: !error, id, expiresAtMs };
+  } catch {
+    return { saved: false, id, expiresAtMs };
+  }
+}
+
+export async function stopLiveLocationInSupabase(id: string): Promise<boolean> {
+  const safeId = String(id || '').trim().slice(0, 128);
+  if (!safeId) return false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('live_locations')
+      .update({
+        is_active: false,
+        expires_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', safeId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchActiveLiveLocationsFromSupabase(
+  chatId?: string
+): Promise<SupabaseLiveLocationRecord[]> {
+  try {
+    const client = getSupabaseClient();
+    let query = client
+      .from('live_locations')
+      .select('*')
+      .eq('is_active', true)
+      .gt('expires_at', new Date().toISOString())
+      .order('updated_at', { ascending: false })
+      .limit(50);
+
+    if (chatId && chatId.trim()) {
+      query = query.eq('chat_id', chatId.trim());
+    }
+
+    const { data, error } = await query;
+    if (error || !Array.isArray(data)) return [];
+    return data
+      .map((row) => mapRawLiveLocationRow(row as RawLiveLocationRow))
+      .filter((item): item is SupabaseLiveLocationRecord => item !== null);
+  } catch {
+    return [];
+  }
+}
+
+export interface SupabaseScheduledMessageRecord {
+  id: string;
+  senderId: string;
+  receiverId: string;
+  chatId: string;
+  postType: 'chat_wish' | 'status';
+  message: string;
+  emojiKey: string;
+  mediaUrl: string;
+  scheduledForIso: string;
+  status: 'pending' | 'sent' | 'cancelled' | 'failed';
+  sentAtIso?: string;
+}
+
+export async function saveScheduledMessageToSupabase(params: {
+  id: string;
+  senderId: string;
+  receiverId: string;
+  chatId: string;
+  postType: 'chat_wish' | 'status';
+  message: string;
+  emojiKey?: string;
+  mediaUrl?: string;
+  scheduledFor: Date;
+}): Promise<boolean> {
+  const safeId = String(params.id || '').trim().slice(0, 128);
+  const safeSender = String(params.senderId || '').trim().slice(0, 128);
+  if (!safeId || !safeSender) return false;
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client.from('scheduled_messages').upsert(
+      {
+        id: safeId,
+        sender_id: safeSender,
+        receiver_id: String(params.receiverId || '').trim().slice(0, 128) || null,
+        chat_id: String(params.chatId || '').trim().slice(0, 128) || null,
+        post_type: params.postType === 'status' ? 'status' : 'chat_wish',
+        message: String(params.message || '').trim().slice(0, 2000),
+        emoji_key: String(params.emojiKey || '').trim().slice(0, 64) || null,
+        media_url: String(params.mediaUrl || '').trim().slice(0, 2048) || null,
+        scheduled_for: params.scheduledFor.toISOString(),
+        status: 'pending',
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: 'id' }
+    );
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function updateScheduledMessageStatusInSupabase(
+  id: string,
+  status: 'pending' | 'sent' | 'cancelled' | 'failed',
+  sentAtIso?: string
+): Promise<boolean> {
+  const safeId = String(id || '').trim().slice(0, 128);
+  if (!safeId) return false;
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('scheduled_messages')
+      .update({
+        status,
+        ...(sentAtIso ? { sent_at: sentAtIso } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', safeId);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchPendingScheduledMessagesFromSupabase(
+  senderId: string
+): Promise<SupabaseScheduledMessageRecord[]> {
+  const safeSender = String(senderId || '').trim().slice(0, 128);
+  if (!safeSender) return [];
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('scheduled_messages')
+      .select('*')
+      .eq('sender_id', safeSender)
+      .eq('status', 'pending')
+      .order('scheduled_for', { ascending: true })
+      .limit(100);
+    if (error || !Array.isArray(data)) return [];
+    return data.map((row) => ({
+      id: String(row.id || ''),
+      senderId: String(row.sender_id || safeSender),
+      receiverId: String(row.receiver_id || ''),
+      chatId: String(row.chat_id || ''),
+      postType: row.post_type === 'status' ? 'status' : 'chat_wish',
+      message: String(row.message || ''),
+      emojiKey: String(row.emoji_key || ''),
+      mediaUrl: String(row.media_url || ''),
+      scheduledForIso: String(row.scheduled_for || new Date().toISOString()),
+      status: 'pending' as const,
+      sentAtIso: typeof row.sent_at === 'string' ? row.sent_at : undefined,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+// ============================================================================
+// Email OTP Auth (Supabase Auth signInWithOtp / verifyOtp), Last Seen, & Status Likes
+// ============================================================================
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function normalizeAuthEmail(raw: string): string {
+  return String(raw || '').trim().toLowerCase().slice(0, 160);
+}
+
+export function isValidAuthEmail(raw: string): boolean {
+  return EMAIL_REGEX.test(normalizeAuthEmail(raw));
+}
+
+export async function sendEmailOtpWithSupabase(
+  rawEmail: string
+): Promise<{ ok: boolean; email: string; error?: string }> {
+  const email = normalizeAuthEmail(rawEmail);
+  if (!isValidAuthEmail(email)) {
+    return {
+      ok: false,
+      email,
+      error: 'Please enter a valid email address (e.g., name@example.com).',
+    };
+  }
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client.auth.signInWithOtp({
+      email,
+      options: {
+        shouldCreateUser: true,
+      },
+    });
+    if (error) {
+      const msg = error.message || 'Unable to send OTP email right now.';
+      if (/rate|seconds|too many/i.test(msg)) {
+        return {
+          ok: false,
+          email,
+          error: 'Please wait a few seconds before requesting another 6-digit OTP code.',
+        };
+      }
+      return { ok: false, email, error: msg };
+    }
+    return { ok: true, email };
+  } catch (err) {
+    return {
+      ok: false,
+      email,
+      error: err instanceof Error ? err.message : 'Network error sending Email OTP.',
+    };
+  }
+}
+
+export async function verifyEmailOtpWithSupabase(
+  rawEmail: string,
+  rawToken: string
+): Promise<{
+  ok: boolean;
+  user?: {
+    id: string;
+    email?: string | null;
+    phone?: string | null;
+    user_metadata?: Record<string, unknown>;
+  };
+  error?: string;
+}> {
+  const email = normalizeAuthEmail(rawEmail);
+  const token = String(rawToken || '').replace(/\D/g, '').slice(0, 6);
+  if (!isValidAuthEmail(email)) {
+    return { ok: false, error: 'Please enter a valid email address.' };
+  }
+  if (token.length !== 6) {
+    return { ok: false, error: 'Enter the complete 6-digit OTP code sent to your email.' };
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const primary = await client.auth.verifyOtp({
+      email,
+      token,
+      type: 'email',
+    });
+    if (!primary.error && primary.data?.user) {
+      return { ok: true, user: primary.data.user };
+    }
+
+    // Fallback for projects where first-time OTP tokens validate as 'signup' or 'magiclink'
+    for (const fallbackType of ['signup', 'magiclink'] as const) {
+      const retry = await client.auth.verifyOtp({
+        email,
+        token,
+        type: fallbackType,
+      });
+      if (!retry.error && retry.data?.user) {
+        return { ok: true, user: retry.data.user };
+      }
+    }
+
+    const rawMsg = primary.error?.message || 'Invalid or expired 6-digit OTP code.';
+    return {
+      ok: false,
+      error: /expired|invalid|token/i.test(rawMsg)
+        ? 'OTP code is invalid or expired. Please check your email or tap Resend OTP.'
+        : rawMsg,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to verify Email OTP.',
+    };
+  }
+}
+
+export async function updateUserLastSeenInSupabase(uid: string): Promise<boolean> {
+  const safeUid = sanitizeSupabaseChannelKey(uid);
+  if (!safeUid) return false;
+  const nowIso = new Date().toISOString();
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('profiles')
+      .update({ last_seen: nowIso, updated_at: nowIso })
+      .eq('id', safeUid);
+    return !error;
+  } catch {
+    return false;
+  }
+}
+
+export interface SupabaseStatusLikeRecord {
+  id: string;
+  statusId: string;
+  userId: string;
+  userName: string;
+  userAvatar?: string;
+  emoji: string;
+  createdAt: string;
+}
+
+export async function saveStatusLikeToSupabase(params: {
+  statusId: string;
+  userId: string;
+  userName: string;
+  userAvatar?: string;
+  emoji?: string;
+}): Promise<{ saved: boolean; id: string }> {
+  const safeStatusId = String(params.statusId || '').trim().slice(0, 128);
+  const safeUserId = String(params.userId || '').trim().slice(0, 128);
+  const likeId = `${sanitizeSupabaseChannelKey(safeStatusId)}_${sanitizeSupabaseChannelKey(safeUserId)}`;
+  if (!safeStatusId || !safeUserId) {
+    return { saved: false, id: likeId };
+  }
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    id: likeId,
+    status_id: safeStatusId,
+    user_id: safeUserId,
+    user_name: String(params.userName || 'PK Chat User').trim().slice(0, 100),
+    user_avatar: sanitizeSafeAvatarForDb(params.userAvatar) || null,
+    emoji: String(params.emoji || '❤️').trim().slice(0, 8) || '❤️',
+    created_at: nowIso,
+    updated_at: nowIso,
+  };
+
+  try {
+    const ch = await getOrJoinBroadcastChannel(GLOBAL_STATUS_TOPIC);
+    if (ch) {
+      await ch.send({ type: 'broadcast', event: 'status-like', payload });
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('status_likes')
+      .upsert(payload, { onConflict: 'status_id,user_id' });
+    if (!error) return { saved: true, id: likeId };
+
+    // Fallback if table uses id conflict only
+    const retry = await client
+      .from('status_likes')
+      .upsert(payload, { onConflict: 'id' });
+    return { saved: !retry.error, id: likeId };
+  } catch {
+    return { saved: false, id: likeId };
+  }
+}
+
+export async function fetchStatusLikesFromSupabase(
+  statusIds: string[]
+): Promise<SupabaseStatusLikeRecord[]> {
+  const cleanIds = Array.from(new Set(statusIds.map((id) => String(id || '').trim()).filter(Boolean))).slice(0, 120);
+  if (cleanIds.length === 0) return [];
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('status_likes')
+      .select('*')
+      .in('status_id', cleanIds)
+      .order('created_at', { ascending: true })
+      .limit(500);
+    if (error || !Array.isArray(data)) return [];
+    return data
+      .map((row) => ({
+        id: String(row.id || ''),
+        statusId: String(row.status_id || ''),
+        userId: String(row.user_id || ''),
+        userName: String(row.user_name || 'PK Chat User').slice(0, 100),
+        userAvatar: typeof row.user_avatar === 'string' ? row.user_avatar : undefined,
+        emoji: String(row.emoji || '❤️').slice(0, 8),
+        createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+      }))
+      .filter((r) => Boolean(r.statusId && r.userId));
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeStatusLikesFromSupabase(
+  onLike: (like: SupabaseStatusLikeRecord) => void
+): () => void {
+  const client = getSupabaseClient();
+  const mapRow = (row: Record<string, unknown>): SupabaseStatusLikeRecord | null => {
+    const statusId = String(row.status_id || '').trim();
+    const userId = String(row.user_id || '').trim();
+    if (!statusId || !userId) return null;
+    return {
+      id: String(row.id || `${statusId}_${userId}`),
+      statusId,
+      userId,
+      userName: String(row.user_name || 'PK Chat User').slice(0, 100),
+      userAvatar: typeof row.user_avatar === 'string' ? row.user_avatar : undefined,
+      emoji: String(row.emoji || '❤️').slice(0, 8),
+      createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
+    };
+  };
+
+  const dbChannel = client
+    .channel(`${GLOBAL_STATUS_TOPIC}:likes_db_${Math.random().toString(36).slice(2, 7)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'status_likes' },
+      (payload) => {
+        if (payload.eventType === 'DELETE') return;
+        const mapped = mapRow((payload.new || {}) as Record<string, unknown>);
+        if (mapped) onLike(mapped);
+      }
+    )
+    .subscribe();
+
+  const broadcastChannel = client
+    .channel(`${GLOBAL_STATUS_TOPIC}:likes_bc`, {
+      config: { broadcast: { self: false } },
+    })
+    .on('broadcast', { event: 'status-like' }, (msg) => {
+      const mapped = mapRow((msg.payload || {}) as Record<string, unknown>);
+      if (mapped) onLike(mapped);
+    })
+    .subscribe();
+
+  return () => {
+    try {
+      void client.removeChannel(dbChannel);
+    } catch {
+      // ignore
+    }
+    try {
+      void client.removeChannel(broadcastChannel);
+    } catch {
+      // ignore
+    }
+  };
+}
+
+
 

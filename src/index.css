@@ -555,6 +555,122 @@
   will-change: transform, opacity;
 }
 
+/* Smooth 5.4s Ambient Receiver Display Effect Veil (auto-opens & auto-closes cleanly without blocking chat) */
+@keyframes pk-ambient-veil-long {
+  0% {
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-pk-ambient-veil-long {
+  animation: pk-ambient-veil-long 5.4s ease-in-out forwards;
+  will-change: opacity;
+}
+
+/* Realistic Good Morning Sunrise Rising Orb & Spreading Sunlight Rays */
+@keyframes pk-sunrise-orb {
+  0% {
+    transform: translate(-50%, 62%) scale(0.7);
+    opacity: 0;
+  }
+  22% {
+    opacity: 0.96;
+  }
+  75% {
+    transform: translate(-50%, -10%) scale(1.16);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -18%) scale(1.25);
+    opacity: 0;
+  }
+}
+
+.animate-pk-sunrise-orb {
+  animation: pk-sunrise-orb 5.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes pk-sunrise-rays {
+  0% {
+    transform: translate(-50%, 35%) scale(0.55) rotate(-8deg);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.85;
+  }
+  80% {
+    transform: translate(-50%, -5%) scale(1.22) rotate(8deg);
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate(-50%, -12%) scale(1.32) rotate(12deg);
+    opacity: 0;
+  }
+}
+
+.animate-pk-sunrise-rays {
+  animation: pk-sunrise-rays 5.4s ease-out forwards;
+  will-change: transform, opacity;
+}
+
+/* PK Chat Exclusive Car Arriving ("வந்தேன்") Smooth Drive-Across */
+@keyframes pk-car-arrive {
+  0% {
+    transform: translate3d(110vw, 0, 0) scale(0.9);
+    opacity: 0;
+  }
+  15% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(-25vw, 0, 0) scale(1.06);
+    opacity: 0;
+  }
+}
+
+.animate-pk-car-arrive {
+  animation: pk-car-arrive 3.4s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+/* Status Viewer Like Button ONLY: Upward Floating Blue-Red PKZ Heart */
+@keyframes pkz-status-heart-float {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.55) rotate(-8deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(var(--pkz-drift-mid, -12px), -54px, 0) scale(1.18) rotate(6deg);
+  }
+  65% {
+    opacity: 0.92;
+    transform: translate3d(var(--pkz-drift-end, 14px), -210px, 0) scale(1.02) rotate(-6deg);
+  }
+  100% {
+    transform: translate3d(var(--pkz-drift-top, -8px), -340px, 0) scale(1.32) rotate(8deg);
+    opacity: 0;
+  }
+}
+
+.animate-pkz-status-heart-float {
+  animation: pkz-status-heart-float 1.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -562,4 +678,5 @@
     transition-duration: 0.01ms !important;
   }
 }
+
 

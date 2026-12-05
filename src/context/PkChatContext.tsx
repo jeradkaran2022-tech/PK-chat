@@ -31,20 +31,35 @@ import {
   deleteStatusInSupabase,
   fetchActiveStatusesFromSupabase,
   fetchChatMessagesFromSupabase,
+  fetchPendingScheduledMessagesFromSupabase,
   fetchPhoneProfileFromSupabase,
   fetchProfileFromSupabase,
   fetchRecentCallsFromSupabase,
+  fetchStatusLikesFromSupabase,
   lookupPhoneProfileInSupabase,
   markMessageReadInSupabase,
   publishMessageToSupabase,
   publishStatusToSupabase,
   savePhoneProfileToSupabase,
   saveProfileToSupabase,
+  saveScheduledMessageToSupabase,
+  saveSosAlertToSupabase,
+  saveStatusLikeToSupabase,
+  sendEmailOtpWithSupabase,
   subscribeChatMessagesFromSupabase,
+  subscribeStatusLikesFromSupabase,
   subscribeStatusesFromSupabase,
   subscribeUserCallSignalsFromSupabase,
+  updateScheduledMessageStatusInSupabase,
+  updateSosAlertInSupabase,
   updateStatusInSupabase,
+  updateUserLastSeenInSupabase,
+  verifyEmailOtpWithSupabase,
 } from '../lib/supabaseRealtime';
+import {
+  initiateSosPhoneDial,
+  resolveSosEmergencyDialNumber,
+} from '../hooks/useCompassAndSos';
 import {
   ALL_SCREENS_META,
   BUILT_IN_WALLPAPERS,
@@ -339,6 +354,16 @@ interface PkChatContextValue {
   ) => Promise<boolean>;
   sendVoiceCallOtp: (phoneE164: string) => Promise<boolean>;
   verifyPhoneOtp: (code: string) => Promise<boolean>;
+  supabaseUser: { id: string; email?: string | null; phone?: string | null } | null;
+  isSessionLocked: boolean;
+  sendEmailOtp: (email: string) => Promise<{ ok: boolean; email: string; error?: string }>;
+  verifyEmailOtp: (params: {
+    email: string;
+    token: string;
+    fullName?: string;
+    phoneNumber?: string;
+    avatarUrl?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
   startTrialWithLanguage: (params: {
     languageCode: string;
     languageName: string;
@@ -515,7 +540,16 @@ interface PkChatContextValue {
   addEmergencyContact: (contact: Omit<EmergencyContact, 'id' | 'userId' | 'createdAt'>) => Promise<void>;
   removeEmergencyContact: (id: string) => Promise<void>;
   clearAllEmergencyContacts: () => Promise<number>;
-  triggerSosAlert: (params: { shareLiveLocation: boolean; latitude?: number; longitude?: number; note?: string }) => Promise<void>;
+  triggerSosAlert: (params: {
+    alertId?: string;
+    shareLiveLocation: boolean;
+    latitude?: number;
+    longitude?: number;
+    note?: string;
+    initiateEmergencyCall?: boolean;
+    preferredCallNumber?: string;
+    skipSupabaseWrite?: boolean;
+  }) => Promise<void>;
   resolveSosAlert: (
     alertId: string,
     status: 'resolved' | 'cancelled',
@@ -665,10 +699,30 @@ function isVerifiedAccountUser(user: User | null): boolean {
 
 export function PkChatProvider({ children }: { children: React.ReactNode }) {
   const initialLocalProfile = useMemo(() => loadLocalProfileSnapshot(), []);
-  const [authReady, setAuthReady] = useState(true);
+  const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [supabaseUser, setSupabaseUser] = useState<{
+    id: string;
+    email?: string | null;
+    phone?: string | null;
+  } | null>(null);
+  const [isSessionLocked, setIsSessionLocked] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('pkchat_session_locked_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [firestoreConnected, setFirestoreConnected] = useState(true);
-  const [activeScreen, setActiveScreenState] = useState<ScreenId>('chat_list');
+  const [activeScreen, setActiveScreenState] = useState<ScreenId>(() => {
+    try {
+      const locked = window.localStorage.getItem('pkchat_session_locked_v1') === '1';
+      const loggedOut = window.localStorage.getItem('pkchat_logged_out_v1') === '1';
+      return locked && !loggedOut ? 'chat_list' : 'welcome';
+    } catch {
+      return 'welcome';
+    }
+  });
   const [selectedCountry, setSelectedCountry] = useState<CountryOption>(() => {
     const detectedIso = detectInitialCountryCodeFromLocale();
     return (
@@ -1677,7 +1731,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }
     })();
 
-    // Hydrate Supabase OAuth (Google/Gmail) session without overwriting user's custom Display Name
+    // Hydrate Supabase Auth session (Email OTP or OAuth) with WhatsApp-style Session Locking
     const applySupabaseAuthUser = (sbUser: {
       id: string;
       email?: string | null;
@@ -1705,8 +1759,20 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       const safeAvatar =
         latestLocal.avatarUrl ||
         (rawAvatar.startsWith('https://') ? rawAvatar : '');
-      const cleanEmail = typeof sbUser.email === 'string' ? sbUser.email.trim() : undefined;
+      const cleanEmail = typeof sbUser.email === 'string' ? sbUser.email.trim().toLowerCase() : undefined;
       const resolvedPhone = latestLocal.phoneNumber || sbUser.phone || undefined;
+
+      // Lock session like WhatsApp so app restarts open directly into Chats until explicit Logout
+      try {
+        window.localStorage.setItem('pkchat_session_locked_v1', '1');
+        window.localStorage.removeItem('pkchat_logged_out_v1');
+      } catch {
+        // Non-fatal storage restriction
+      }
+      setSupabaseUser({ id: sbUser.id, email: cleanEmail || null, phone: resolvedPhone || null });
+      setIsSessionLocked(true);
+      setIsLocalPreviewSession(false);
+      setAuthReady(true);
 
       saveLocalProfileSnapshot({
         uid: sbUser.id,
@@ -1758,13 +1824,15 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           : prev
       );
 
-      // Hydrate or auto-upsert `public.profiles` (id, display_name, phone_number, avatar_url) on login
+      // Hydrate or auto-upsert `public.profiles` (id, email, display_name, phone_number, avatar_url, last_seen) on login
       void fetchProfileFromSupabase({ uid: sbUser.id, phoneNumber: resolvedPhone }).then((remote) => {
         if (cancelled) return;
+        const nowIso = new Date().toISOString();
         if (!remote) {
           void saveProfileToSupabase({
             uid: sbUser.id,
             displayName,
+            ...(cleanEmail ? { email: cleanEmail } : {}),
             ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
             ...(safeAvatar ? { avatarUrl: safeAvatar } : {}),
             about: latestLocal.about,
@@ -1774,6 +1842,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
             dialCode: latestLocal.dialCode,
             preferredLanguage: latestLocal.preferredLanguage,
             preferredLanguageName: latestLocal.preferredLanguageName,
+            lastSeenIso: nowIso,
           });
           return;
         }
@@ -1835,54 +1904,79 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
                 ttsVoice: 'Kore',
               }
         );
-        if (finalPhone) {
+        if (finalPhone || cleanEmail) {
           setUserAccount((prev) =>
             prev
               ? {
                   ...prev,
-                  phoneNumber: finalPhone,
-                  phoneDiscoveryEnabled: true,
+                  ...(cleanEmail ? { email: cleanEmail, recoveryEmail: cleanEmail } : {}),
+                  ...(finalPhone ? { phoneNumber: finalPhone, phoneDiscoveryEnabled: true } : {}),
                 }
               : prev
           );
         }
-        // Backfill phone/avatar/language into `public.profiles` if user had them locally but remote row lacked them
-        if (
-          (!remote.phoneNumber && finalPhone) ||
-          (!remote.avatarUrl && finalAvatar) ||
-          (!remote.preferredLanguage && finalLangCode)
-        ) {
-          void saveProfileToSupabase({
-            uid: sbUser.id,
-            displayName: finalName,
-            ...(finalPhone ? { phoneNumber: finalPhone } : {}),
-            ...(finalAvatar ? { avatarUrl: finalAvatar } : {}),
-            ...(finalCountry ? { country: finalCountry } : {}),
-            preferredLanguage: finalLangCode,
-            preferredLanguageName: finalLangName,
-          });
-        }
+        // Always refresh `last_seen` and backfill any missing email/phone/avatar into `public.profiles`
+        void saveProfileToSupabase({
+          uid: sbUser.id,
+          displayName: finalName,
+          ...(cleanEmail || remote.email ? { email: cleanEmail || remote.email } : {}),
+          ...(finalPhone ? { phoneNumber: finalPhone } : {}),
+          ...(finalAvatar ? { avatarUrl: finalAvatar } : {}),
+          ...(finalCountry ? { country: finalCountry } : {}),
+          preferredLanguage: finalLangCode,
+          preferredLanguageName: finalLangName,
+          lastSeenIso: nowIso,
+        });
       });
     };
 
     const sbClient = getSupabaseClient();
+    const authBootFallback = window.setTimeout(() => {
+      if (!cancelled) setAuthReady(true);
+    }, 1200);
+
     void sbClient.auth
       .getSession()
       .then(({ data }) => {
+        window.clearTimeout(authBootFallback);
+        if (cancelled) return;
         if (data?.session?.user) {
           applySupabaseAuthUser(data.session.user);
+        } else {
+          setAuthReady(true);
+          try {
+            const locked = window.localStorage.getItem('pkchat_session_locked_v1') === '1';
+            const loggedOut = window.localStorage.getItem('pkchat_logged_out_v1') === '1';
+            if (!locked || loggedOut) {
+              setIsLocalPreviewSession(false);
+              setActiveScreenState((prev) =>
+                prev === 'disaster_alerts' || prev === 'help_support' ? prev : 'welcome'
+              );
+            }
+          } catch {
+            // keep current state
+          }
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        window.clearTimeout(authBootFallback);
+        if (!cancelled) setAuthReady(true);
+      });
 
-    const { data: authSub } = sbClient.auth.onAuthStateChange((_event, session) => {
+    const { data: authSub } = sbClient.auth.onAuthStateChange((event, session) => {
+      if (cancelled) return;
       if (session?.user) {
         applySupabaseAuthUser(session.user);
+      } else if (event === 'SIGNED_OUT') {
+        setSupabaseUser(null);
+        setIsSessionLocked(false);
+        setIsLocalPreviewSession(false);
       }
     });
 
     return () => {
       cancelled = true;
+      window.clearTimeout(authBootFallback);
       try {
         authSub?.subscription?.unsubscribe();
       } catch {
@@ -1890,6 +1984,26 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }
     };
   }, []);
+
+  // Keep Supabase `profiles.last_seen` continuously fresh while the authenticated user is active
+  useEffect(() => {
+    const activeUid = supabaseUser?.id;
+    if (!activeUid) return;
+    void updateUserLastSeenInSupabase(activeUid);
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void updateUserLastSeenInSupabase(activeUid);
+      }
+    }, 60_000);
+    const onVisibility = () => {
+      void updateUserLastSeenInSupabase(activeUid);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [supabaseUser?.id]);
 
   // Keep localStorage synced whenever messages, chats, contacts, or call history change in public mode
   useEffect(() => {
@@ -2027,9 +2141,38 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       applyStatusList(cached);
     }
 
+    const mergeStatusLikeIntoList = (like: {
+      statusId: string;
+      userId: string;
+      userName: string;
+      emoji: string;
+      createdAt: string;
+    }) => {
+      const mergeInto = (prev: StatusUpdate[]) =>
+        prev.map((st) => {
+          if (st.statusId !== like.statusId) return st;
+          const nextReactions = [
+            ...(st.reactions || []).filter((r) => !(r.userId === like.userId && r.emoji === like.emoji)),
+            {
+              userId: like.userId,
+              userName: like.userName,
+              emoji: like.emoji,
+              reactedAt: like.createdAt,
+            },
+          ].slice(0, 200);
+          return { ...st, reactions: nextReactions };
+        });
+      setOwnStatuses(mergeInto);
+      setSharedStatuses(mergeInto);
+    };
+
     void fetchActiveStatusesFromSupabase().then((remote) => {
       if (cancelled || remote.length === 0) return;
       applyStatusList(remote);
+      void fetchStatusLikesFromSupabase(remote.map((s) => s.statusId)).then((likes) => {
+        if (cancelled || likes.length === 0) return;
+        likes.forEach((lk) => mergeStatusLikeIntoList(lk));
+      });
     });
 
     const unsubStatuses = subscribeStatusesFromSupabase({
@@ -2044,10 +2187,20 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       },
     });
 
+    const unsubStatusLikes = subscribeStatusLikesFromSupabase((like) => {
+      if (cancelled) return;
+      mergeStatusLikeIntoList(like);
+    });
+
     return () => {
       cancelled = true;
       try {
         unsubStatuses();
+      } catch {
+        // ignore cleanup error
+      }
+      try {
+        unsubStatusLikes();
       } catch {
         // ignore cleanup error
       }
@@ -3118,6 +3271,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         localStorage.setItem('pk_chat_language', cleanLangName);
         localStorage.setItem('pk_app_language_v1', cleanLangCode);
         localStorage.setItem('pk_app_language_name_v1', cleanLangName);
+        localStorage.setItem('pkchat_session_locked_v1', '1');
+        localStorage.removeItem('pkchat_logged_out_v1');
         if (!localStorage.getItem('pk_chat_trial_start')) {
           localStorage.setItem('pk_chat_trial_start', Date.now().toString());
         }
@@ -3125,6 +3280,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // Safe fallback under restricted iframe storage
       }
 
+      setIsSessionLocked(true);
       setIsLocalPreviewSession(true);
       setUserAccount({
         uid,
@@ -3488,10 +3644,165 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     setGmailAccessToken(null);
   }, []);
 
+  const sendEmailOtp = useCallback(
+    async (rawEmail: string): Promise<{ ok: boolean; email: string; error?: string }> => {
+      setOtpError(null);
+      setOtpErrorCode(null);
+      setOtpStatusMessage('Sending 6-digit verification code to your email...');
+      const res = await sendEmailOtpWithSupabase(rawEmail);
+      if (!res.ok) {
+        setOtpStatusMessage(null);
+        setOtpErrorCode('supabase_email_otp_error');
+        setOtpError(res.error || 'Unable to send Email OTP.');
+        return res;
+      }
+      setOtpStatusMessage(
+        `6-digit OTP code sent to ${res.email}. Enter it below to unlock PK Chat.`
+      );
+      return res;
+    },
+    []
+  );
+
+  const verifyEmailOtp = useCallback(
+    async (params: {
+      email: string;
+      token: string;
+      fullName?: string;
+      phoneNumber?: string;
+      avatarUrl?: string;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      setOtpError(null);
+      setOtpErrorCode(null);
+      setOtpStatusMessage('Verifying 6-digit OTP with Supabase Auth...');
+      const res = await verifyEmailOtpWithSupabase(params.email, params.token);
+      if (!res.ok || !res.user) {
+        setOtpStatusMessage(null);
+        setOtpErrorCode('supabase_email_otp_verify_error');
+        setOtpError(res.error || 'Invalid or expired 6-digit OTP code.');
+        return { ok: false, error: res.error || 'Invalid or expired 6-digit OTP code.' };
+      }
+
+      const verifiedUser = res.user;
+      const latestLocal = loadLocalProfileSnapshot();
+      const cleanEmail = (verifiedUser.email || params.email || '').trim().toLowerCase();
+      const rawName =
+        params.fullName?.trim() ||
+        (latestLocal.fullName && !/^pk\s*chat\s*user$/i.test(latestLocal.fullName.trim())
+          ? latestLocal.fullName.trim()
+          : '') ||
+        (cleanEmail ? cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+        'PK Chat Member';
+      const cleanName = rawName.slice(0, 100);
+      const rawPhone = (params.phoneNumber || latestLocal.phoneNumber || verifiedUser.phone || '').trim();
+      const cleanPhone = rawPhone
+        ? normalizePhoneToE164(rawPhone, selectedCountryRef.current.dialCode)
+        : '';
+      const cleanAvatar = (params.avatarUrl || latestLocal.avatarUrl || '').trim();
+      const nowIso = new Date().toISOString();
+
+      try {
+        window.localStorage.setItem('pkchat_session_locked_v1', '1');
+        window.localStorage.removeItem('pkchat_logged_out_v1');
+      } catch {
+        // Non-fatal storage restriction
+      }
+
+      saveLocalProfileSnapshot({
+        uid: verifiedUser.id,
+        fullName: cleanName,
+        ...(cleanPhone ? { phoneNumber: cleanPhone } : {}),
+        ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+      });
+
+      setSupabaseUser({
+        id: verifiedUser.id,
+        email: cleanEmail || null,
+        phone: cleanPhone || null,
+      });
+      setIsSessionLocked(true);
+      setIsLocalPreviewSession(false);
+      setAuthReady(true);
+
+      setUserAccount((prev) => ({
+        uid: verifiedUser.id,
+        ...(prev || {}),
+        email: cleanEmail || prev?.email,
+        recoveryEmail: cleanEmail || prev?.recoveryEmail,
+        ...(cleanPhone ? { phoneNumber: cleanPhone, phoneDiscoveryEnabled: true } : {}),
+        country: prev?.country || selectedCountryRef.current.name || latestLocal.country,
+        countryDialCode:
+          prev?.countryDialCode || selectedCountryRef.current.dialCode || latestLocal.dialCode,
+        accountStatus: 'active',
+      }));
+      setUserAccountLoaded(true);
+      setUserProfile((prev) => ({
+        ...(prev || {
+          uid: verifiedUser.id,
+          fullName: cleanName,
+          about: latestLocal.about,
+          bio: latestLocal.bio,
+          statusMessage: latestLocal.statusMessage,
+          avatarUrl: cleanAvatar,
+          country: selectedCountryRef.current.name || latestLocal.country,
+          countryCode: selectedCountryRef.current.code || latestLocal.countryCode,
+          preferredLanguage: appLanguage || latestLocal.preferredLanguage || 'en',
+          preferredLanguageName: appLanguageName || latestLocal.preferredLanguageName || 'English',
+          profileVisibility: 'everyone',
+          profilePhotoVisibility: 'everyone',
+          aboutVisibility: 'everyone',
+          blockedUserIds: [],
+          onlineStatus: 'online' as const,
+        }),
+        uid: verifiedUser.id,
+        fullName: cleanName,
+        ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+      }));
+
+      // Automatically upsert name, email, photo, phone, and last_seen into Supabase `public.profiles`
+      await saveProfileToSupabase({
+        uid: verifiedUser.id,
+        displayName: cleanName,
+        email: cleanEmail || undefined,
+        phoneNumber: cleanPhone || undefined,
+        avatarUrl: cleanAvatar || undefined,
+        about: latestLocal.about,
+        bio: latestLocal.bio,
+        statusMessage: latestLocal.statusMessage,
+        country: selectedCountryRef.current.name || latestLocal.country,
+        dialCode: selectedCountryRef.current.dialCode || latestLocal.dialCode,
+        preferredLanguage: appLanguage || latestLocal.preferredLanguage || 'en',
+        preferredLanguageName: appLanguageName || latestLocal.preferredLanguageName || 'English',
+        lastSeenIso: nowIso,
+      });
+
+      setOtpStatusMessage('Email verified! Session locked like WhatsApp — opening PK Chat...');
+      setActiveScreenState('chat_list');
+      return { ok: true };
+    },
+    [appLanguage, appLanguageName]
+  );
+
   const logoutUser = useCallback(async () => {
     setGmailAccessToken(null);
     setIsLocalPreviewSession(false);
     setIsWebPreviewTestSession(false);
+    setIsSessionLocked(false);
+    try {
+      window.localStorage.removeItem('pkchat_session_locked_v1');
+      window.localStorage.setItem('pkchat_logged_out_v1', '1');
+    } catch {
+      // Non-fatal
+    }
+    if (supabaseUser?.id) {
+      await updateUserLastSeenInSupabase(supabaseUser.id).catch(() => {});
+    }
+    try {
+      await getSupabaseClient().auth.signOut();
+    } catch {
+      // Non-fatal
+    }
+    setSupabaseUser(null);
     if (firebaseUser) {
       try {
         await updateDoc(doc(db, 'user_profiles', firebaseUser.uid), {
@@ -3508,7 +3819,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     setUserAccount(null);
     setUserProfile(null);
     setActiveScreenState('welcome');
-  }, [firebaseUser]);
+  }, [firebaseUser, supabaseUser?.id]);
 
   const completeOnboardingProfile = useCallback(
     async (params: {
@@ -3560,6 +3871,80 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // Safe fallback under restricted iframe storage
       }
 
+      // If authenticated with Supabase Email OTP / OAuth, upsert directly to Supabase `public.profiles`
+      // and lock the WhatsApp-style session without needing Firebase Auth.
+      if (supabaseUser?.id) {
+        const sbUid = supabaseUser.id;
+        const cleanEmail = supabaseUser.email || userAccount?.email || undefined;
+        try {
+          window.localStorage.setItem('pkchat_session_locked_v1', '1');
+          window.localStorage.removeItem('pkchat_logged_out_v1');
+        } catch {
+          // Non-fatal
+        }
+        saveLocalProfileSnapshot({
+          uid: sbUid,
+          fullName: cleanName,
+          ...(validPhone ? { phoneNumber: validPhone } : {}),
+          ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+          country: params.country.name,
+          countryCode: params.country.code,
+          dialCode: params.country.dialCode,
+          preferredLanguage: params.preferredLanguageCode,
+          preferredLanguageName: params.preferredLanguageName,
+        });
+        await saveProfileToSupabase({
+          uid: sbUid,
+          displayName: cleanName,
+          email: cleanEmail,
+          phoneNumber: validPhone || undefined,
+          avatarUrl: cleanAvatar || undefined,
+          country: params.country.name,
+          dialCode: params.country.dialCode,
+          preferredLanguage: params.preferredLanguageCode,
+          preferredLanguageName: params.preferredLanguageName,
+          lastSeenIso: new Date().toISOString(),
+        });
+        setIsSessionLocked(true);
+        setUserAccount((prev) => ({
+          uid: sbUid,
+          ...(prev || {}),
+          ...(cleanEmail ? { email: cleanEmail, recoveryEmail: cleanEmail } : {}),
+          ...(validPhone ? { phoneNumber: validPhone } : {}),
+          country: params.country.name,
+          countryDialCode: params.country.dialCode,
+          phoneDiscoveryEnabled: allowDiscovery,
+          accountStatus: 'active',
+        }));
+        setUserAccountLoaded(true);
+        setUserProfile((prev) => ({
+          ...(prev || {
+            uid: sbUid,
+            fullName: cleanName,
+            about: 'Hey there! I am using PK Chat.',
+            avatarUrl: cleanAvatar,
+            country: params.country.name,
+            countryCode: params.country.code,
+            preferredLanguage: params.preferredLanguageCode,
+            preferredLanguageName: params.preferredLanguageName,
+            profileVisibility: 'everyone',
+            profilePhotoVisibility: 'everyone',
+            aboutVisibility: 'everyone',
+            blockedUserIds: [],
+            onlineStatus: 'online' as const,
+          }),
+          uid: sbUid,
+          fullName: cleanName,
+          ...(cleanAvatar ? { avatarUrl: cleanAvatar } : {}),
+          country: params.country.name,
+          countryCode: params.country.code,
+          preferredLanguage: params.preferredLanguageCode,
+          preferredLanguageName: params.preferredLanguageName,
+        }));
+        setActiveScreenState('chat_list');
+        return;
+      }
+
       // If Firebase Auth session is not yet signed in (e.g., phone-first fresh install),
       // try Anonymous Firebase Auth first so chats, calls, live classes, and scheduled posts
       // run with a real Firestore-backed UID; fall back to local preview only if offline/disabled.
@@ -3587,7 +3972,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           });
           return;
         }
-        throw new Error('Authentication required. Please sign in with Gmail or Phone to continue.');
+        throw new Error('Authentication required. Please sign in with Email OTP or Phone to continue.');
       }
       const uid = activeUser.uid;
 
@@ -3947,7 +4332,16 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }
       setActiveScreenState('home');
     },
-    [claimUniquePhoneTransaction, currentDeviceId, e2eePubKey, enterLocalPreviewSession, logSecurityEvent, pendingPhone]
+    [
+      claimUniquePhoneTransaction,
+      currentDeviceId,
+      e2eePubKey,
+      enterLocalPreviewSession,
+      logSecurityEvent,
+      pendingPhone,
+      supabaseUser,
+      userAccount?.email,
+    ]
   );
 
   const updatePreferredLanguage = useCallback(
@@ -4723,6 +5117,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
             : undefined,
         replyToId: params.replyToId,
         replyToText: params.replyToText?.slice(0, 300),
+        expiresAtMs,
       });
     },
     [directoryProfiles, globalSecurityState.status, userProfile]
@@ -5116,34 +5511,94 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   }, [firebaseUser?.phoneNumber, firebaseUser?.uid, subscription, userAccount?.phoneNumber]);
 
   const triggerSosAlert = useCallback(
-    async (params: { shareLiveLocation: boolean; latitude?: number; longitude?: number; note?: string }) => {
-      const uid = auth.currentUser?.uid;
+    async (params: {
+      alertId?: string;
+      shareLiveLocation: boolean;
+      latitude?: number;
+      longitude?: number;
+      note?: string;
+      initiateEmergencyCall?: boolean;
+      preferredCallNumber?: string;
+      skipSupabaseWrite?: boolean;
+    }) => {
+      const uid =
+        auth.currentUser?.uid ||
+        userProfile?.uid ||
+        (isLocalPreviewSession ? 'pkchat_preview_user' : '');
       if (!uid) return;
-      const alertId = `sos_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+      const alertId =
+        params.alertId?.trim() ||
+        `sos_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const hasValidCoords = isValidHardenedGpsFix(params.latitude, params.longitude);
+      const lat = hasValidCoords ? Number(params.latitude!.toFixed(5)) : undefined;
+      const lng = hasValidCoords ? Number(params.longitude!.toFixed(5)) : undefined;
+      const safeNote = (params.note || 'User-triggered emergency SOS alert').slice(0, 300);
+      const locationLabel = [
+        consentedLocation?.city,
+        consentedLocation?.district,
+        consentedLocation?.country,
+      ]
+        .filter(Boolean)
+        .join(', ');
+
+      // Resolve non-VIP emergency call number (strictly NEVER forces VIP founder numbers)
+      const dialNumber = params.initiateEmergencyCall
+        ? resolveSosEmergencyDialNumber(
+            emergencyContacts,
+            consentedLocation?.countryCode || userProfile?.countryCode || selectedCountry.code,
+            params.preferredCallNumber
+          )
+        : null;
+
+      // Always persist SOS location into Supabase `public.sos_alerts` (qhyicdzlwtfhpacglxfs) unless caller already saved it
+      if (!params.skipSupabaseWrite) {
+        void saveSosAlertToSupabase({
+          alertId,
+          userId: uid,
+          userName: userProfile?.fullName || 'PK User',
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: consentedLocation?.accuracyMeters,
+          locationLabel: locationLabel || undefined,
+          note: safeNote,
+          status: 'active',
+          shareLiveLocation: params.shareLiveLocation,
+          emergencyNumberDialed: dialNumber,
+          expiresAtMs: Date.now() + 5 * 60 * 60 * 1000,
+        });
+      }
+
+      if (params.initiateEmergencyCall && dialNumber) {
+        initiateSosPhoneDial(dialNumber);
+      }
+
+      if (!auth.currentUser?.uid) return;
+
       const payload: Record<string, unknown> = {
         alertId,
-        userId: uid,
+        userId: auth.currentUser.uid,
         userName: userProfile?.fullName || 'PK User',
         status: 'active',
         alertOrigin: 'user_generated',
         emergencyServicesNotified: false,
         shareLiveLocation: params.shareLiveLocation,
-        note: (params.note || 'User-triggered emergency SOS alert').slice(0, 300),
+        note: safeNote,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      if (isValidHardenedGpsFix(params.latitude, params.longitude)) {
-        payload.latitude = Number(params.latitude!.toFixed(5));
-        payload.longitude = Number(params.longitude!.toFixed(5));
+      if (lat !== undefined && lng !== undefined) {
+        payload.latitude = lat;
+        payload.longitude = lng;
       }
 
       try {
         await setDoc(doc(db, 'sos_alerts', alertId), payload);
         await setDoc(doc(db, 'notifications', `notif_${alertId}`), {
-          userId: uid,
+          userId: auth.currentUser.uid,
           category: 'sos',
           title: 'User SOS Alert Activated',
-          body: `Trusted contacts notified (${emergencyContacts.length} configured). Official emergency services were NOT automatically dispatched.`,
+          body: `Trusted contacts notified (${emergencyContacts.length} configured). SOS location recorded in Supabase sos_alerts.`,
           read: false,
           createdAt: serverTimestamp(),
         });
@@ -5151,7 +5606,19 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         handleFirestoreError(err, OperationType.CREATE, `sos_alerts/${alertId}`);
       }
     },
-    [emergencyContacts.length, userProfile?.fullName]
+    [
+      consentedLocation?.accuracyMeters,
+      consentedLocation?.city,
+      consentedLocation?.country,
+      consentedLocation?.countryCode,
+      consentedLocation?.district,
+      emergencyContacts,
+      isLocalPreviewSession,
+      selectedCountry.code,
+      userProfile?.countryCode,
+      userProfile?.fullName,
+      userProfile?.uid,
+    ]
   );
 
   const [sosTrackingExpiresAtMs, setSosTrackingExpiresAtMs] = useState<number | null>(null);
@@ -5246,6 +5713,11 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       lastSosGpsWriteRef.current = now;
       lastSosCoordRef.current = { lat, lng, atMs: now };
       try {
+        void updateSosAlertInSupabase(alertId, {
+          latitude: lat,
+          longitude: lng,
+          accuracyMeters: pos.coords.accuracy ? Math.round(pos.coords.accuracy) : undefined,
+        });
         await updateDoc(doc(db, 'sos_alerts', alertId), {
           latitude: lat,
           longitude: lng,
@@ -5298,6 +5770,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       sendSafeAlert = status === 'resolved'
     ): Promise<{ safeNotifiedCount: number }> => {
       const uid = auth.currentUser?.uid;
+      void updateSosAlertInSupabase(alertId, {
+        status,
+        note: status === 'resolved' ? 'OK I AM SAFE — Emergency cleared by user.' : undefined,
+      });
       try {
         await updateDoc(doc(db, 'sos_alerts', alertId), {
           status,
@@ -5574,6 +6050,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       latitude: gpsFix?.latitude,
       longitude: gpsFix?.longitude,
       note: `Quick Tap SOS GPS Alert from ${senderName}. ${coordLine}`,
+      initiateEmergencyCall: true,
     }).catch(() => {});
 
     const uid = auth.currentUser?.uid || (isLocalPreviewSession ? 'pkchat_preview_user' : '');
@@ -5665,6 +6142,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         latitude: gpsFix?.latitude,
         longitude: gpsFix?.longitude,
         note: `[PK_SOS_SIREN] URGENT 1s Long-Press Emergency Siren triggered by ${senderName}`,
+        initiateEmergencyCall: true,
       }).catch(() => {});
 
       const sirenChatPayload = formatSosSirenChatPayload({
@@ -6086,8 +6564,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       mediaUrl: string;
       wishTime: Date;
     }) => {
-      const user = auth.currentUser;
-      if (!user) {
+      const uid = auth.currentUser?.uid || userProfile?.uid;
+      if (!uid) {
         throw new Error('Sign in with Gmail or Phone first so PK Chat can schedule cloud posts.');
       }
       if (params.postType !== 'chat_wish' && params.postType !== 'status') {
@@ -6100,33 +6578,164 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Select a receiver and chat');
       }
       const postId = `sched_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      try {
-        await setDoc(doc(db, 'scheduled_posts', postId), {
-          senderId: user.uid,
-          postType: params.postType,
-          receiverId: params.receiverId.trim(),
-          chatId: params.chatId.trim(),
-          message: params.message.trim().slice(0, 2000),
-          emojiKey: params.emojiKey.trim().slice(0, 64),
-          mediaUrl: params.mediaUrl.trim().slice(0, 2048),
-          wishTime: Timestamp.fromDate(params.wishTime),
-          createdAt: serverTimestamp(),
-          status: 'pending',
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `scheduled_posts/${postId}`);
+      const cleanMessage = params.message.trim().slice(0, 2000);
+      const cleanEmoji = params.emojiKey.trim().slice(0, 64);
+      const cleanMedia = params.mediaUrl.trim().slice(0, 2048);
+
+      const optimisticPost: ScheduledPost = {
+        id: postId,
+        senderId: uid,
+        postType: params.postType,
+        receiverId: params.receiverId.trim(),
+        chatId: params.chatId.trim(),
+        message: cleanMessage,
+        emojiKey: cleanEmoji,
+        mediaUrl: cleanMedia,
+        wishTime: params.wishTime.toISOString(),
+        createdAt: new Date().toISOString(),
+        status: 'pending',
+      };
+      setScheduledPosts((prev) =>
+        prev.some((p) => p.id === postId) ? prev : [optimisticPost, ...prev]
+      );
+
+      void saveScheduledMessageToSupabase({
+        id: postId,
+        senderId: uid,
+        receiverId: params.receiverId.trim(),
+        chatId: params.chatId.trim(),
+        postType: params.postType,
+        message: cleanMessage,
+        emojiKey: cleanEmoji,
+        mediaUrl: cleanMedia,
+        scheduledFor: params.wishTime,
+      });
+
+      if (auth.currentUser?.uid) {
+        try {
+          await setDoc(doc(db, 'scheduled_posts', postId), {
+            senderId: auth.currentUser.uid,
+            postType: params.postType,
+            receiverId: params.receiverId.trim(),
+            chatId: params.chatId.trim(),
+            message: cleanMessage,
+            emojiKey: cleanEmoji,
+            mediaUrl: cleanMedia,
+            wishTime: Timestamp.fromDate(params.wishTime),
+            createdAt: serverTimestamp(),
+            status: 'pending',
+          });
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `scheduled_posts/${postId}`);
+        }
       }
     },
-    []
+    [userProfile?.uid]
   );
 
   const cancelScheduledPost = useCallback(async (postId: string) => {
-    try {
-      await updateDoc(doc(db, 'scheduled_posts', postId), { status: 'cancelled' });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `scheduled_posts/${postId}`);
+    setScheduledPosts((prev) =>
+      prev.map((p) => (p.id === postId ? { ...p, status: 'cancelled' } : p))
+    );
+    void updateScheduledMessageStatusInSupabase(postId, 'cancelled');
+    if (auth.currentUser?.uid) {
+      try {
+        await updateDoc(doc(db, 'scheduled_posts', postId), { status: 'cancelled' });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `scheduled_posts/${postId}`);
+      }
     }
   }, []);
+
+  // Hydrate pending Supabase `scheduled_messages` on session start so timed greetings survive reloads
+  useEffect(() => {
+    const uid = auth.currentUser?.uid || userProfile?.uid;
+    if (!uid) return;
+    let active = true;
+    void fetchPendingScheduledMessagesFromSupabase(uid).then((rows) => {
+      if (!active || rows.length === 0) return;
+      setScheduledPosts((prev) => {
+        const existingIds = new Set(prev.map((p) => p.id));
+        const additions: ScheduledPost[] = rows
+          .filter((r) => r.id && !existingIds.has(r.id))
+          .map((r) => ({
+            id: r.id,
+            senderId: r.senderId,
+            postType: r.postType,
+            receiverId: r.receiverId,
+            chatId: r.chatId,
+            message: r.message,
+            emojiKey: r.emojiKey,
+            mediaUrl: r.mediaUrl,
+            wishTime: r.scheduledForIso,
+            status: 'pending',
+          }));
+        return additions.length > 0 ? [...additions, ...prev] : prev;
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser?.uid, userProfile?.uid]);
+
+  // Scheduled Greetings & Timed Messages Delivery Timer (preserves PK Chat Official independently)
+  const dispatchedScheduledIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const uid = auth.currentUser?.uid || userProfile?.uid;
+    if (!uid || scheduledPosts.length === 0) return;
+
+    const dispatchDueScheduledMessages = async () => {
+      const now = Date.now();
+      const dueItems = scheduledPosts.filter((sp) => {
+        if (sp.status !== 'pending' || sp.senderId !== uid) return false;
+        if (dispatchedScheduledIdsRef.current.has(sp.id)) return false;
+        const dueMs = toEpochMs(sp.wishTime);
+        return dueMs > 0 && dueMs <= now;
+      });
+
+      for (const item of dueItems) {
+        dispatchedScheduledIdsRef.current.add(item.id);
+        try {
+          if (item.postType === 'chat_wish' && item.chatId) {
+            const targetChat = directChats.find((c) => c.chatId === item.chatId);
+            const participantIds = targetChat?.participantIds?.length
+              ? targetChat.participantIds
+              : Array.from(new Set([uid, item.receiverId].filter(Boolean)));
+            const textBody = [item.emojiKey, item.message].filter(Boolean).join(' ').trim();
+            if (textBody) {
+              await sendMessage({
+                chatId: item.chatId,
+                chatType: 'direct',
+                participantIds,
+                text: textBody,
+                e2eeEnabled: Boolean(targetChat?.e2eeEnabled),
+                mediaPreviewData: item.mediaUrl || undefined,
+              });
+            }
+          }
+          const sentIso = new Date().toISOString();
+          setScheduledPosts((prev) =>
+            prev.map((p) => (p.id === item.id ? { ...p, status: 'sent' } : p))
+          );
+          void updateScheduledMessageStatusInSupabase(item.id, 'sent', sentIso);
+          if (auth.currentUser?.uid) {
+            await updateDoc(doc(db, 'scheduled_posts', item.id), {
+              status: 'sent',
+              sentAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } catch {
+          dispatchedScheduledIdsRef.current.delete(item.id);
+        }
+      }
+    };
+
+    void dispatchDueScheduledMessages();
+    const timer = window.setInterval(() => {
+      void dispatchDueScheduledMessages();
+    }, 15_000);
+    return () => window.clearInterval(timer);
+  }, [directChats, scheduledPosts, sendMessage, userProfile?.uid]);
 
   // Periodic 30s ticker so 24-hour expired statuses disappear promptly in UI
   useEffect(() => {
@@ -6377,6 +6986,15 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       setOwnStatuses((prev) => prev.map((s) => (s.statusId === statusId ? updated : s)));
       setSharedStatuses((prev) => prev.map((s) => (s.statusId === statusId ? updated : s)));
       void updateStatusInSupabase(updated);
+      if (cleanEmoji === '❤️') {
+        void saveStatusLikeToSupabase({
+          statusId,
+          userId: uid,
+          userName: (userProfile?.fullName || 'PK Chat User').slice(0, 100),
+          userAvatar: profileMedia?.avatarDataUrl || userProfile?.avatarUrl || '',
+          emoji: cleanEmoji,
+        });
+      }
     },
     [ownStatuses, profileMedia?.avatarDataUrl, sharedStatuses, userAccount?.uid, userProfile]
   );
@@ -6594,14 +7212,16 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     return statuses.filter((s) => s.userId !== uid && !s.viewedByUids?.includes(uid)).length;
   }, [firebaseUser?.uid, statuses]);
 
-  // Burn Timer 5-second ticker and auto-shredder for expired own messages
+  // Burn Timer 1-second ticker and auto-shredder for expired messages & live_8h locations (expires_at / expiresAtMs)
   const autoShreddedIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    const hasActiveBurnMessages = messages.some((m) => !m.deleted && typeof m.expiresAtMs === 'number');
-    if (!hasActiveBurnMessages) return;
+    const hasActiveExpiringItems = messages.some(
+      (m) => !m.deleted && (typeof m.expiresAtMs === 'number' || m.originalText.includes('|live_8h|'))
+    );
+    if (!hasActiveExpiringItems) return;
     const timer = window.setInterval(() => {
       setMsgNowMs(Date.now());
-    }, 5000);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [messages]);
 
@@ -6740,6 +7360,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     sendPhoneOtp,
     sendVoiceCallOtp,
     verifyPhoneOtp,
+    supabaseUser,
+    isSessionLocked,
+    sendEmailOtp,
+    verifyEmailOtp,
     startTrialWithLanguage,
     signInWithGoogle,
     logoutUser,

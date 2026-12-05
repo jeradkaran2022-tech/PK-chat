@@ -41,8 +41,12 @@ let cachedClient: SupabaseClient | null = null;
 export function getSupabaseClient(): SupabaseClient {
   if (cachedClient) return cachedClient;
   const { url, anonKey } = getSupabaseConfig();
+  const safeStorage =
+    typeof window !== 'undefined' && window.localStorage ? window.localStorage : undefined;
   cachedClient = createClient(url, anonKey, {
     auth: {
+      storageKey: 'pkchat_supabase_auth_v1',
+      storage: safeStorage,
       flowType: 'pkce',
       persistSession: true,
       autoRefreshToken: true,

@@ -17,6 +17,7 @@ import {
   Eye,
   Globe,
   Lock,
+  Mail,
   Phone,
   ScanFace,
   Search,
@@ -59,6 +60,9 @@ export function OnboardingFlow() {
     signInWithGoogle,
     sendPhoneOtp,
     verifyPhoneOtp,
+    supabaseUser,
+    sendEmailOtp,
+    verifyEmailOtp,
     otpStatusMessage,
     otpError,
     otpErrorCode,
@@ -126,6 +130,74 @@ export function OnboardingFlow() {
   const [showSmsOtpFallback, setShowSmsOtpFallback] = useState(false);
   const [smsOtpSent, setSmsOtpSent] = useState(false);
   const [smsOtpCode, setSmsOtpCode] = useState('');
+
+  // Supabase 6-Digit Email OTP Verification & WhatsApp-Style Session Lock state
+  const [otpEmail, setOtpEmail] = useState('');
+  const [emailOtpCode, setEmailOtpCode] = useState('');
+  const [emailOtpSent, setEmailOtpSent] = useState(false);
+  const [emailOtpCooldown, setEmailOtpCooldown] = useState(0);
+  const [emailDisplayName, setEmailDisplayName] = useState('');
+  const [emailPhoneInput, setEmailPhoneInput] = useState('');
+
+  useEffect(() => {
+    if (emailOtpCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setEmailOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [emailOtpCooldown]);
+
+  const handleSendEmailOtpCode = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setLocalError(null);
+    setLocalSuccess(null);
+    const cleanEmail = otpEmail.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setLocalError('சரியான Email முகவரியை உள்ளிடவும் (Please enter a valid email address).');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await sendEmailOtp(cleanEmail);
+      if (!res.ok) {
+        setLocalError(res.error || 'Unable to send 6-digit OTP email.');
+        return;
+      }
+      setEmailOtpSent(true);
+      setEmailOtpCooldown(45);
+      setLocalSuccess(`6-digit OTP code sent to ${res.email}. Check your inbox & spam folder.`);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleVerifyEmailOtpCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setLocalSuccess(null);
+    const cleanCode = emailOtpCode.replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setLocalError('6 இலக்க OTP குறியீட்டை முழுமையாக உள்ளிடவும் (Enter the 6-digit OTP code).');
+      return;
+    }
+    setAuthBusy(true);
+    try {
+      const res = await verifyEmailOtp({
+        email: otpEmail.trim().toLowerCase(),
+        token: cleanCode,
+        fullName: emailDisplayName.trim() || fullName.trim() || undefined,
+        phoneNumber: emailPhoneInput.trim() || undefined,
+        avatarUrl: avatarUrl || undefined,
+      });
+      if (!res.ok) {
+        setLocalError(res.error || 'OTP சரிபார்ப்பு தோல்வியடைந்தது (Invalid or expired OTP).');
+        return;
+      }
+      setLocalSuccess('Email OTP verified! WhatsApp-style Session Locked — entering PK Chat...');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
 
   // Profile Creation & Independent Language Selection (editable Gmail display name auto-fill)
   const [fullName, setFullName] = useState(() => {
@@ -797,7 +869,7 @@ export function OnboardingFlow() {
           {/* 3-Step Verification Overview */}
           <div className="mt-5 w-full grid grid-cols-3 gap-2 text-[11px] font-semibold text-[#0369a1]">
             <div className="rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/70 px-2 py-2">
-              1. Gmail Login
+              1. Email OTP
             </div>
             <div className="rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/70 px-2 py-2">
               2. Live Photo
@@ -838,16 +910,16 @@ export function OnboardingFlow() {
 
         {/* Footer */}
         <p className="text-[11px] text-slate-500 text-center">
-          PK Chat · Powered by Firebase &amp; Global Cloud Translation
+          PK Chat · Powered by Supabase Auth &amp; Global Cloud Translation
         </p>
       </div>
     );
   }
 
-  // Screen 2: Unified Sequential Onboarding (1. Gmail -> 2. Photo Verification -> 3. Country-Matched Phone -> Instant Open)
+  // Screen 2: Unified Sequential Onboarding (1. Email OTP / Gmail -> 2. Photo Verification -> 3. Country-Matched Phone -> Instant Open)
   if (activeScreen === 'welcome') {
     const isLockedDown = globalSecurityState.status === 'LOCKDOWN';
-    const seqStep: 1 | 2 | 3 = !firebaseUser ? 1 : !photoVerified ? 2 : 3;
+    const seqStep: 1 | 2 | 3 = !(firebaseUser || supabaseUser) ? 1 : !photoVerified ? 2 : 3;
     return (
       <div className="min-h-screen bg-gradient-to-br from-[#d2ebff] via-[#e4f5ff] to-[#b9e2ff] flex flex-col">
         <GlobalSecurityOverlay />
@@ -972,7 +1044,7 @@ export function OnboardingFlow() {
               {/* 3-Step Sequential Indicator */}
               <div className="grid grid-cols-3 gap-2 text-[11px] font-bold">
                 {[
-                  { num: 1 as const, label: '1. Gmail Login' },
+                  { num: 1 as const, label: '1. Email OTP' },
                   { num: 2 as const, label: '2. Photo Verify' },
                   { num: 3 as const, label: '3. Country Phone' },
                 ].map((st) => {
@@ -995,16 +1067,16 @@ export function OnboardingFlow() {
                 })}
               </div>
 
-              {/* STEP 1: Gmail Account Login First */}
+              {/* STEP 1: Email 6-Digit OTP Verification & WhatsApp-Style Session Lock */}
               {seqStep === 1 && (
                 <div className="space-y-4">
                   <div className="space-y-1">
                     <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                      <ShieldCheck className="w-5 h-5 text-[#0284c7]" />
-                      <span>Step 1 of 3 · Sign in with Gmail Account</span>
+                      <Mail className="w-5 h-5 text-[#0284c7]" />
+                      <span>Step 1 · Email OTP Verification (Session Lock)</span>
                     </h2>
                     <p className="text-xs text-slate-600">
-                      Start with your Gmail account for instant PK Chat cloud verification, or choose your mode below. Includes 90-day Free Trial &amp; VIP Founder Life Limit Free Access.
+                      உங்கள் Email முகவரிக்கு 6 இலக்க OTP அனுப்பி சரிபாருங்கள் — ஒருமுறை உள்நுழைந்ததும் WhatsApp போல Session Lock ஆகி, மீண்டும் Login கேட்காமல் நேரடியாக Chats திறக்கும்.
                     </p>
                   </div>
 
@@ -1016,7 +1088,7 @@ export function OnboardingFlow() {
                       aria-pressed={userModeChoice === 'general'}
                       onClick={() => {
                         setUserModeChoice('general');
-                        setActiveUserMode('general', firebaseUser?.uid);
+                        setActiveUserMode('general', firebaseUser?.uid || supabaseUser?.id);
                         setLocalError(null);
                       }}
                       className={`mode-btn min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all ${
@@ -1036,7 +1108,7 @@ export function OnboardingFlow() {
                       aria-pressed={userModeChoice === 'business'}
                       onClick={() => {
                         setUserModeChoice('business');
-                        setActiveUserMode('business', firebaseUser?.uid);
+                        setActiveUserMode('business', firebaseUser?.uid || supabaseUser?.id);
                         setLocalError(null);
                       }}
                       className={`mode-btn min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all ${
@@ -1052,14 +1124,164 @@ export function OnboardingFlow() {
                     </button>
                   </div>
 
+                  {/* Primary Email 6-Digit OTP Form via Supabase Auth */}
+                  <div className="rounded-2xl bg-white/85 border border-[#7dd3fc]/85 p-4 space-y-3 shadow-xs">
+                    <form
+                      onSubmit={emailOtpSent ? handleVerifyEmailOtpCode : handleSendEmailOtpCode}
+                      className="space-y-3"
+                    >
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="pk-email-otp-input"
+                          className="block text-[11px] font-bold text-[#0369a1]"
+                        >
+                          Email Address · மின்னஞ்சல் முகவரி
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            id="pk-email-otp-input"
+                            type="email"
+                            autoComplete="email"
+                            required
+                            value={otpEmail}
+                            onChange={(e) => setOtpEmail(e.target.value)}
+                            disabled={authBusy || isLockedDown}
+                            placeholder="yourname@gmail.com"
+                            className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f4faff] border border-[#7dd3fc] text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                          />
+                          {!emailOtpSent && (
+                            <button
+                              type="submit"
+                              disabled={authBusy || isLockedDown || !otpEmail.trim()}
+                              className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0077B6] hover:brightness-105 disabled:opacity-55 text-white text-xs font-bold whitespace-nowrap shadow-xs"
+                            >
+                              {authBusy ? 'Sending...' : 'Send 6-Digit OTP'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {emailOtpSent && (
+                        <>
+                          <div className="grid sm:grid-cols-2 gap-2">
+                            <div className="space-y-1">
+                              <label
+                                htmlFor="pk-email-otp-name"
+                                className="block text-[11px] font-semibold text-slate-700"
+                              >
+                                Your Name (Profile)
+                              </label>
+                              <input
+                                id="pk-email-otp-name"
+                                type="text"
+                                value={emailDisplayName}
+                                onChange={(e) => setEmailDisplayName(e.target.value)}
+                                placeholder="e.g., Prashanth"
+                                maxLength={80}
+                                className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f4faff] border border-[#bae6fd] text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label
+                                htmlFor="pk-email-otp-phone"
+                                className="block text-[11px] font-semibold text-slate-700"
+                              >
+                                Phone Number (Optional)
+                              </label>
+                              <input
+                                id="pk-email-otp-phone"
+                                type="tel"
+                                value={emailPhoneInput}
+                                onChange={(e) => setEmailPhoneInput(e.target.value)}
+                                placeholder="+94 77 123 4567"
+                                maxLength={24}
+                                className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f4faff] border border-[#bae6fd] text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <label
+                                htmlFor="pk-email-otp-code"
+                                className="text-[11px] font-bold text-[#0369a1]"
+                              >
+                                6-Digit Email OTP Code
+                              </label>
+                              <button
+                                type="button"
+                                disabled={authBusy || emailOtpCooldown > 0}
+                                onClick={() => void handleSendEmailOtpCode()}
+                                className="text-[11px] font-semibold text-[#0284c7] hover:underline disabled:opacity-50"
+                              >
+                                {emailOtpCooldown > 0
+                                  ? `Resend in ${emailOtpCooldown}s`
+                                  : 'Resend OTP'}
+                              </button>
+                            </div>
+                            <input
+                              id="pk-email-otp-code"
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="one-time-code"
+                              pattern="[0-9]*"
+                              maxLength={6}
+                              value={emailOtpCode}
+                              onChange={(e) =>
+                                setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                              }
+                              placeholder="Enter 6-digit code (e.g. 123456)"
+                              className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#f4faff] border-2 border-[#0284c7] text-center text-lg font-extrabold tracking-[0.4em] text-slate-900 placeholder:tracking-normal placeholder:text-xs placeholder:font-medium focus:outline-none focus:ring-2 focus:ring-[#38bdf8]"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="submit"
+                              disabled={authBusy || isLockedDown || emailOtpCode.length !== 6}
+                              className="flex-1 min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0077B6] hover:brightness-105 disabled:opacity-55 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md transition-all"
+                            >
+                              <Lock className="w-4 h-4" />
+                              <span>
+                                {authBusy
+                                  ? 'Verifying OTP...'
+                                  : 'Verify OTP & Lock Session'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEmailOtpSent(false);
+                                setEmailOtpCode('');
+                                setLocalError(null);
+                              }}
+                              className="min-h-[48px] px-3 rounded-xl border border-[#7dd3fc] text-xs font-semibold text-slate-700 hover:bg-sky-50"
+                            >
+                              Change Email
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </form>
+                  </div>
+
+                  {localSuccess && !localError && (
+                    <div
+                      role="status"
+                      className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-xs font-semibold text-emerald-800"
+                    >
+                      {localSuccess}
+                    </div>
+                  )}
+
                   <button
                     type="button"
                     onClick={handleGoogleSignIn}
                     disabled={authBusy || isLockedDown}
-                    className="w-full min-h-[50px] px-5 py-3.5 rounded-2xl bg-gradient-to-r from-[#0284c7] to-[#0077B6] hover:brightness-105 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md transition-all"
+                    className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl bg-[#eef8ff] hover:bg-[#e0f2fe] border border-[#7dd3fc] disabled:opacity-60 text-[#0369a1] font-bold text-xs flex items-center justify-center gap-2 transition-all"
                   >
-                    <ShieldCheck className="w-5 h-5" />
-                    <span>{authBusy ? 'Signing in with Gmail...' : 'Continue with Gmail Account'}</span>
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{authBusy ? 'Signing in with Gmail...' : 'Or Continue with Gmail OAuth'}</span>
                   </button>
 
                   <div id="inline-msg-panel" className="space-y-2.5" aria-live="polite">

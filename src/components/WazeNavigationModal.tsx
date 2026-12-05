@@ -12,6 +12,11 @@ import {
 } from 'lucide-react';
 import { tryReadAndroidBridgeGps } from '../lib/offlineSmsSos';
 import { getCachedGpsFix, saveCachedGpsFix } from '../lib/connectivityAndDnd';
+import {
+  stopLiveLocationInSupabase,
+  upsertLiveLocationToSupabase,
+} from '../lib/supabaseRealtime';
+import { formatCountdownMs } from '../hooks/useCompassAndSos';
 
 export interface WazeRouteStep {
   stepNumber: number;
@@ -42,11 +47,15 @@ interface WazeNavigationModalProps {
   initialLng?: number;
   initialDestinationName?: string;
   initialMode?: 'current' | 'live_8h' | 'route';
+  chatId?: string;
+  userId?: string;
+  userName?: string;
   onShareLocationToChat?: (payload: {
     lat: number;
     lng: number;
     mode: 'current' | 'live_8h';
     label: string;
+    expiresAtMs?: number;
   }) => Promise<void> | void;
 }
 
@@ -57,6 +66,9 @@ export function WazeNavigationModal({
   initialLng,
   initialDestinationName,
   initialMode = 'route',
+  chatId,
+  userId,
+  userName,
   onShareLocationToChat,
 }: WazeNavigationModalProps) {
   const [originCoords, setOriginCoords] = useState<{
@@ -80,6 +92,9 @@ export function WazeNavigationModal({
   );
   const [routeData, setRouteData] = useState<WazeRouteResponse | null>(null);
   const [liveTrackingActive, setLiveTrackingActive] = useState(initialMode === 'live_8h');
+  const [liveLocationId, setLiveLocationId] = useState<string | null>(null);
+  const [liveExpiresAtMs, setLiveExpiresAtMs] = useState<number | null>(null);
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
   const [loadingGps, setLoadingGps] = useState(false);
   const [loadingRoute, setLoadingRoute] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -165,13 +180,32 @@ export function WazeNavigationModal({
     void captureOriginGps();
   }, [open, initialLat, initialLng, initialDestinationName]);
 
+  // Auto-expire live location sharing when `expires_at` timer reaches 0
+  useEffect(() => {
+    if (!liveTrackingActive || !liveExpiresAtMs) return;
+    const tick = window.setInterval(() => {
+      const now = Date.now();
+      setLiveNowMs(now);
+      if (now >= liveExpiresAtMs) {
+        setLiveTrackingActive(false);
+        setLiveExpiresAtMs(null);
+        if (liveLocationId) {
+          void stopLiveLocationInSupabase(liveLocationId);
+          setLiveLocationId(null);
+        }
+        setStatusNotice('Live location timer expired and automatically stopped sharing.');
+      }
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [liveExpiresAtMs, liveLocationId, liveTrackingActive]);
+
   useEffect(() => {
     if (!open || !liveTrackingActive || typeof navigator === 'undefined' || !navigator.geolocation) {
       return;
     }
     const watchId = navigator.geolocation.watchPosition(
       (pos) => {
-        setOriginCoords({
+        const nextCoords = {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           accuracy: pos.coords.accuracy ? Math.round(pos.coords.accuracy) : undefined,
@@ -179,13 +213,30 @@ export function WazeNavigationModal({
             typeof pos.coords.speed === 'number' && pos.coords.speed >= 0
               ? Math.round(pos.coords.speed * 3.6)
               : 0,
-        });
+        };
+        setOriginCoords(nextCoords);
+        if (liveExpiresAtMs && liveExpiresAtMs > Date.now() && userId) {
+          void upsertLiveLocationToSupabase({
+            id: liveLocationId || undefined,
+            userId,
+            userName: userName || 'PK Chat User',
+            chatId,
+            latitude: nextCoords.lat,
+            longitude: nextCoords.lng,
+            accuracyMeters: nextCoords.accuracy,
+            heading:
+              typeof pos.coords.heading === 'number' && Number.isFinite(pos.coords.heading)
+                ? pos.coords.heading
+                : undefined,
+            expiresAtMs: liveExpiresAtMs,
+          });
+        }
       },
       () => {},
       { enableHighAccuracy: true, maximumAge: 5000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [open, liveTrackingActive]);
+  }, [chatId, liveExpiresAtMs, liveLocationId, liveTrackingActive, open, userId, userName]);
 
   useEffect(() => {
     if (!routeData) return;
@@ -247,21 +298,46 @@ export function WazeNavigationModal({
   const handleSharePin = async (mode: 'current' | 'live_8h') => {
     setErrorMsg(null);
     const coords = await captureOriginGps();
+    let expiresAtMs: number | undefined;
     if (mode === 'live_8h') {
+      expiresAtMs = Date.now() + 8 * 60 * 60 * 1000;
       setLiveTrackingActive(true);
+      setLiveExpiresAtMs(expiresAtMs);
+      setLiveNowMs(Date.now());
+      const syncRes = await upsertLiveLocationToSupabase({
+        userId: userId || 'pkchat_user',
+        userName: userName || 'PK Chat User',
+        chatId,
+        latitude: coords.lat,
+        longitude: coords.lng,
+        accuracyMeters: originCoords?.accuracy,
+        label: `Live Location (8h Route Tracking) · ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`,
+        expiresAtMs,
+      });
+      setLiveLocationId(syncRes.id);
     }
     const label =
       mode === 'live_8h'
         ? `Live Location (8h Route Tracking) · ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`
         : `Current GPS Location Pin · ${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}`;
     if (onShareLocationToChat) {
-      await onShareLocationToChat({ lat: coords.lat, lng: coords.lng, mode, label });
+      await onShareLocationToChat({ lat: coords.lat, lng: coords.lng, mode, label, expiresAtMs });
     }
     setStatusNotice(
       mode === 'live_8h'
-        ? 'Shared 8-Hour Live Location with Sender Route Tracking.'
+        ? 'Shared 8-Hour Live Location (auto-expires & hides after timer ends).'
         : 'Shared Current Location pin to active chat.'
     );
+  };
+
+  const handleStopLiveSharing = async () => {
+    setLiveTrackingActive(false);
+    setLiveExpiresAtMs(null);
+    if (liveLocationId) {
+      await stopLiveLocationInSupabase(liveLocationId);
+      setLiveLocationId(null);
+    }
+    setStatusNotice('Live location sharing stopped.');
   };
 
   const svgPolyline = useMemo(() => {
@@ -360,6 +436,20 @@ export function WazeNavigationModal({
               <span>Send Live Loc (8h)</span>
             </button>
           </div>
+          {liveTrackingActive && liveExpiresAtMs && liveExpiresAtMs > liveNowMs && (
+            <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+              <span className="font-mono font-semibold text-[#0369a1] dark:text-[#38bdf8] tabular-nums">
+                Live Timer: {formatCountdownMs(liveExpiresAtMs - liveNowMs)} remaining
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleStopLiveSharing()}
+                className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-semibold"
+              >
+                Stop Live
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Destination Entry + Start Waze Nav */}

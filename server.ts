@@ -2710,6 +2710,10 @@ async function startServer() {
     'USGS Earthquake Hazards Program',
     'NOAA National Weather Service',
     'NASA EONET Earth Observatory',
+    'World Health Organization (WHO)',
+    'WHO Disease Outbreak News',
+    'CDC Public Health Alerts',
+    'Ministry of Health',
     'GDACS Official Disaster Feed',
     'Disaster Management Centre (Sri Lanka)',
     'Department of Meteorology (Sri Lanka)',
@@ -2722,7 +2726,19 @@ async function startServer() {
   ]);
   interface MasterCoreVaultAlert {
     alertId: string;
-    hazardType: 'earthquake' | 'tsunami' | 'flood' | 'severe_weather' | 'cyclone' | 'landslide' | 'wildfire';
+    hazardType:
+      | 'earthquake'
+      | 'tsunami'
+      | 'flood'
+      | 'severe_weather'
+      | 'cyclone'
+      | 'landslide'
+      | 'wildfire'
+      | 'virus_outbreak'
+      | 'medical_emergency'
+      | 'health_alert'
+      | 'nasa_alert'
+      | 'government_emergency';
     title: string;
     officialSource: string;
     sourceUrl: string;
@@ -3111,6 +3127,81 @@ async function startServer() {
       feedErrors.push(`NASA EONET feed unavailable: ${err instanceof Error ? err.message : 'network error'}`);
     }
 
+    // Feed 4: World Health Organization (WHO) Disease Outbreak News — Virus & Medical Emergencies
+    try {
+      const whoRes = await fetch(
+        'https://www.who.int/api/news/diseaseoutbreaknews?$orderby=PublicationDate%20desc&$top=8',
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'PK-CHAT-EmergencyMonitor/1.0 (official-health-alerts)',
+          },
+          signal: AbortSignal.timeout(6000),
+        }
+      );
+      if (whoRes.ok) {
+        const whoData = (await whoRes.json()) as {
+          value?: Array<{
+            Id?: string;
+            DonId?: string;
+            Title?: string;
+            OverrideTitle?: string;
+            Summary?: string;
+            PublicationDate?: string;
+            UrlName?: string;
+          }>;
+        };
+        for (const item of (whoData.value || []).slice(0, 8)) {
+          const rawTitle = String(item.OverrideTitle || item.Title || '').trim();
+          if (!rawTitle) continue;
+          const lower = rawTitle.toLowerCase();
+          const isVirus =
+            /\b(virus|covid|corona|ebola|marburg|mpox|flu|influenza|dengue|zika|nipah|measles|polio|mers|sars|avian|h5n1|chikungunya|lassa)\b/i.test(
+              lower
+            );
+          const cleanSummary = String(item.Summary || '')
+            .replace(/<[^>]*>/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 320);
+          // Extract country/region if title follows WHO "Disease – Country" format
+          const dashParts = rawTitle.split(/\s*[–—-]\s*/);
+          const inferredCountry =
+            dashParts.length > 1 ? dashParts[dashParts.length - 1].trim().slice(0, 80) : 'Global';
+          const donSlug = item.UrlName ? String(item.UrlName).replace(/^\/+/, '') : '';
+          routedRecords.push(
+            routeAlertToMasterAdminCore(
+              {
+                alertId: `who_${String(item.DonId || item.Id || Math.random().toString(36).slice(2)).slice(0, 60)}`,
+                hazardType: isVirus ? 'virus_outbreak' : 'medical_emergency',
+                title: rawTitle.slice(0, 160),
+                officialSource: 'WHO Disease Outbreak News',
+                sourceUrl: donSlug
+                  ? `https://www.who.int/emergencies/disease-outbreak-news/item/${donSlug}`
+                  : 'https://www.who.int/emergencies/disease-outbreak-news',
+                location: inferredCountry || 'Global Health Watch',
+                country: inferredCountry || 'Global',
+                regionCode: 'GLOBAL',
+                shelterAdvice:
+                  cleanSummary ||
+                  'Follow World Health Organization (WHO) and local Ministry of Health prevention and clinical safety guidelines.',
+                severity: 'warning',
+                issuedAt: item.PublicationDate || new Date().toISOString(),
+                status: 'active',
+              },
+              options
+            )
+          );
+        }
+      } else {
+        feedErrors.push(`WHO Disease Outbreak News returned HTTP ${whoRes.status}`);
+      }
+    } catch (err) {
+      feedErrors.push(
+        `WHO Disease Outbreak News feed unavailable: ${err instanceof Error ? err.message : 'network error'}`
+      );
+    }
+
     return { routedRecords, feedErrors };
   }
 
@@ -3340,6 +3431,7 @@ async function startServer() {
         'USGS Earthquake Hazards Program',
         'NOAA National Weather Service',
         'NASA EONET Earth Observatory',
+        'WHO Disease Outbreak News',
       ],
       masterCoreRouting: {
         adminCoreId: MASTER_ADMIN_CORE_ID,

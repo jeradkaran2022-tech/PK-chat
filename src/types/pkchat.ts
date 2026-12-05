@@ -295,7 +295,19 @@ export interface SosAlert {
 
 export interface DisasterAlert {
   alertId: string;
-  hazardType: 'flood' | 'tsunami' | 'earthquake' | 'severe_weather' | 'cyclone' | 'landslide' | 'wildfire';
+  hazardType:
+    | 'flood'
+    | 'tsunami'
+    | 'earthquake'
+    | 'severe_weather'
+    | 'cyclone'
+    | 'landslide'
+    | 'wildfire'
+    | 'virus_outbreak'
+    | 'medical_emergency'
+    | 'health_alert'
+    | 'nasa_alert'
+    | 'government_emergency';
   title: string;
   officialSource: string;
   sourceUrl?: string;

@@ -107,6 +107,49 @@ const PRIVACY_LABELS: Record<StatusPrivacyMode, string> = {
   only_share_with: 'Favorites (VIP) / Selected',
 };
 
+/**
+ * Blue-Red PKZ Heart Icon — Strictly used ONLY for the Status Viewer Like button & its upward floating hearts.
+ */
+function PkzStatusHeartSvg({
+  filled = true,
+  className = 'w-6 h-6',
+  idSuffix = 'btn',
+}: {
+  filled?: boolean;
+  className?: string;
+  idSuffix?: string;
+}) {
+  const gradId = `pkzStatusHeartGrad_${idSuffix}`;
+  return (
+    <svg viewBox="0 0 28 28" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#0284c7" />
+          <stop offset="48%" stopColor="#2563eb" />
+          <stop offset="56%" stopColor="#dc2626" />
+          <stop offset="100%" stopColor="#ef4444" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M14 24.4l-1.55-1.42C6.8 17.85 3.1 14.5 3.1 10.35 3.1 7 5.72 4.4 9.05 4.4c1.9 0 3.72.88 4.95 2.28C15.23 5.28 17.05 4.4 18.95 4.4 22.28 4.4 24.9 7 24.9 10.35c0 4.15-3.7 7.5-9.35 12.64L14 24.4z"
+        fill={filled ? `url(#${gradId})` : 'rgba(255,255,255,0.12)'}
+        stroke={filled ? 'rgba(255,255,255,0.92)' : `url(#${gradId})`}
+        strokeWidth={filled ? '1.2' : '2.1'}
+        strokeLinejoin="round"
+      />
+      {filled && (
+        <path
+          d="M8.6 8.3c.7-.9 1.9-1.2 2.9-.8"
+          fill="none"
+          stroke="rgba(255,255,255,0.72)"
+          strokeWidth="1.4"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+}
+
 export function StatusUpdatesView() {
   const {
     userProfile,
@@ -156,6 +199,19 @@ export function StatusUpdatesView() {
   const [statusScheduleAt, setStatusScheduleAt] = useState<string>(() =>
     toLocalDateTimeInputValue(getTonightMidnightDate())
   );
+  // Strictly ONLY for Status Viewer Like button: upward floating PKZ Blue-Red hearts & instant liked toggle
+  const [localLikedStatusIds, setLocalLikedStatusIds] = useState<Record<string, boolean>>({});
+  const [floatingStatusHearts, setFloatingStatusHearts] = useState<
+    Array<{
+      id: string;
+      rightPx: number;
+      sizePx: number;
+      delayMs: number;
+      driftMid: number;
+      driftEnd: number;
+      driftTop: number;
+    }>
+  >([]);
 
   // Camera capture (Photo Snapshot & Video Recording)
   const [cameraMode, setCameraMode] = useState<'idle' | 'photo' | 'video'>('idle');
@@ -730,15 +786,40 @@ export function StatusUpdatesView() {
     return () => window.clearInterval(timer);
   }, [activeStory, handleNextStory, viewerPaused, viewersDrawerOpen, progressPct]);
 
+  const spawnStatusPkzFloatingHearts = useCallback(() => {
+    const batchId = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newHearts = Array.from({ length: 5 }).map((_, idx) => ({
+      id: `${batchId}_${idx}`,
+      rightPx: 18 + idx * 11 + (idx % 2 === 0 ? 4 : -6),
+      sizePx: idx === 0 ? 34 : 24 + (idx % 3) * 5,
+      delayMs: idx * 95,
+      driftMid: (idx % 2 === 0 ? -1 : 1) * (10 + idx * 4),
+      driftEnd: (idx % 2 === 0 ? 1 : -1) * (12 + idx * 5),
+      driftTop: (idx % 2 === 0 ? -1 : 1) * (8 + idx * 3),
+    }));
+    setFloatingStatusHearts((prev) => [...prev.slice(-16), ...newHearts]);
+    window.setTimeout(() => {
+      setFloatingStatusHearts((prev) => prev.filter((h) => !h.id.startsWith(batchId)));
+    }, 2200);
+  }, []);
+
   const handleReact = async (emoji: string) => {
     if (!activeStory) return;
+    if (emoji === '❤️') {
+      setLocalLikedStatusIds((prev) => ({ ...prev, [activeStory.statusId]: true }));
+      spawnStatusPkzFloatingHearts();
+    }
     try {
       await reactToStatus(activeStory.statusId, emoji);
-      setReactionToast(`Reacted ${emoji}`);
+      setReactionToast(emoji === '❤️' ? 'Liked Status · PKZ' : `Reacted ${emoji}`);
       window.setTimeout(() => setReactionToast(null), 2000);
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Unable to send reaction.');
     }
+  };
+
+  const handleStatusLikeTap = () => {
+    void handleReact('❤️');
   };
 
   const handleSendStatusReply = async (e: React.FormEvent) => {
@@ -1912,8 +1993,40 @@ export function StatusUpdatesView() {
             )}
 
             {reactionToast && (
-              <div className="absolute bottom-24 px-4 py-1.5 rounded-full bg-[#0284c7] text-white text-xs font-bold shadow-lg">
+              <div className="absolute bottom-24 px-4 py-1.5 rounded-full bg-[#0284c7] text-white text-xs font-bold shadow-lg z-20">
                 {reactionToast}
+              </div>
+            )}
+
+            {/* Upward Floating Blue-Red PKZ Hearts — STRICTLY ONLY for Status Like */}
+            {floatingStatusHearts.length > 0 && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 overflow-hidden z-30"
+              >
+                {floatingStatusHearts.map((heart) => (
+                  <span
+                    key={heart.id}
+                    className="animate-pkz-status-heart-float absolute bottom-5 inline-flex items-center justify-center drop-shadow-[0_6px_14px_rgba(37,99,235,0.55)]"
+                    style={
+                      {
+                        right: `${heart.rightPx}px`,
+                        width: `${heart.sizePx}px`,
+                        height: `${heart.sizePx}px`,
+                        animationDelay: `${heart.delayMs}ms`,
+                        '--pkz-drift-mid': `${heart.driftMid}px`,
+                        '--pkz-drift-end': `${heart.driftEnd}px`,
+                        '--pkz-drift-top': `${heart.driftTop}px`,
+                      } as React.CSSProperties
+                    }
+                  >
+                    <PkzStatusHeartSvg
+                      filled
+                      idSuffix={heart.id}
+                      className="w-full h-full block"
+                    />
+                  </span>
+                ))}
               </div>
             )}
           </div>
@@ -2014,19 +2127,35 @@ export function StatusUpdatesView() {
                 <div className="flex items-center justify-center gap-2">
                   <Smile className="w-4 h-4 text-white/70" />
                   {STATUS_QUICK_REACTIONS.map((emoji) => {
-                    const isMine = activeStory.reactions?.some(
-                      (r) => r.userId === uid && r.emoji === emoji
-                    );
+                    const isHeart = emoji === '❤️';
+                    const isMine =
+                      (isHeart && Boolean(localLikedStatusIds[activeStory.statusId])) ||
+                      activeStory.reactions?.some((r) => r.userId === uid && r.emoji === emoji);
                     return (
                       <button
                         key={emoji}
                         type="button"
                         onClick={() => handleReact(emoji)}
-                        className={`w-9 h-9 rounded-full text-lg flex items-center justify-center transition-transform hover:scale-110 ${
-                          isMine ? 'bg-[#0284c7] ring-2 ring-white' : 'bg-white/15 hover:bg-white/25'
+                        aria-label={isHeart ? 'Like Status with PKZ Heart' : `React ${emoji}`}
+                        className={`w-10 h-10 rounded-full text-lg flex items-center justify-center transition-transform hover:scale-110 active:scale-95 ${
+                          isHeart
+                            ? isMine
+                              ? 'bg-gradient-to-br from-[#0284c7] via-[#2563eb] to-[#ef4444] ring-2 ring-white shadow-[0_0_16px_rgba(239,68,68,0.55)]'
+                              : 'bg-gradient-to-br from-[#0284c7]/45 via-[#2563eb]/45 to-[#ef4444]/45 border border-white/35 hover:brightness-110'
+                            : isMine
+                              ? 'bg-[#0284c7] ring-2 ring-white'
+                              : 'bg-white/15 hover:bg-white/25'
                         }`}
                       >
-                        {emoji}
+                        {isHeart ? (
+                          <PkzStatusHeartSvg
+                            filled={Boolean(isMine)}
+                            idSuffix={`quick_${activeStory.statusId}`}
+                            className="w-5 h-5"
+                          />
+                        ) : (
+                          emoji
+                        )}
                       </button>
                     );
                   })}
@@ -2038,16 +2167,48 @@ export function StatusUpdatesView() {
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder={`Reply privately to ${activeStory.authorName}...`}
-                    className="flex-1 px-4 py-2.5 rounded-full bg-white/15 border border-white/25 text-white placeholder-white/60 text-xs focus:outline-none focus:bg-white/20"
+                    className="flex-1 min-w-0 px-4 py-2.5 rounded-full bg-white/15 border border-white/25 text-white placeholder-white/60 text-xs focus:outline-none focus:bg-white/20"
                   />
-                  <button
-                    type="submit"
-                    disabled={replyBusy || !replyText.trim()}
-                    className="p-2.5 rounded-full bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white"
-                    aria-label="Send Status Reply"
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
+                  {replyText.trim() && (
+                    <button
+                      type="submit"
+                      disabled={replyBusy}
+                      className="min-w-[44px] min-h-[44px] rounded-full bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white flex items-center justify-center shrink-0"
+                      aria-label="Send Status Reply"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  )}
+                  {/* Dedicated WhatsApp-Style Status Like Button — Blue-Red PKZ Style ONLY */}
+                  {(() => {
+                    const isLiked =
+                      Boolean(localLikedStatusIds[activeStory.statusId]) ||
+                      Boolean(
+                        activeStory.reactions?.some((r) => r.userId === uid && r.emoji === '❤️')
+                      );
+                    return (
+                      <button
+                        type="button"
+                        onClick={handleStatusLikeTap}
+                        aria-label={isLiked ? 'Status Liked' : 'Like Status'}
+                        title="Like Status (PKZ)"
+                        className={`relative min-w-[46px] min-h-[46px] rounded-full flex items-center justify-center shrink-0 transition-transform active:scale-90 hover:scale-105 ${
+                          isLiked
+                            ? 'bg-gradient-to-br from-[#0284c7] via-[#2563eb] to-[#ef4444] ring-2 ring-white/90 shadow-[0_0_20px_rgba(37,99,235,0.65)]'
+                            : 'bg-gradient-to-br from-[#0284c7]/35 via-[#1d4ed8]/35 to-[#dc2626]/35 border border-white/35 hover:from-[#0284c7]/55 hover:to-[#ef4444]/55'
+                        }`}
+                      >
+                        <PkzStatusHeartSvg
+                          filled={isLiked}
+                          idSuffix={`bar_${activeStory.statusId}`}
+                          className="w-6 h-6"
+                        />
+                        <span className="pointer-events-none absolute -bottom-1 px-1 rounded-full bg-gradient-to-r from-[#0284c7] to-[#ef4444] text-[7px] font-black tracking-wider text-white border border-white/70 leading-tight">
+                          PKZ
+                        </span>
+                      </button>
+                    );
+                  })()}
                 </form>
               </div>
             )}

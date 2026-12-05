@@ -4,7 +4,15 @@
  * Powered purely by Web Audio API + CSS GPU transforms (zero external audio dependencies).
  */
 
-export type FullScreenEffectType = 'rain' | 'night' | 'hearts' | 'confetti' | 'sparks' | 'weather';
+export type FullScreenEffectType =
+  | 'rain'
+  | 'sunrise'
+  | 'night'
+  | 'arrive'
+  | 'hearts'
+  | 'confetti'
+  | 'sparks'
+  | 'weather';
 
 export interface SoundmojiItem {
   id: 'clap' | 'laugh' | 'drum' | 'party' | 'heart';
@@ -195,6 +203,17 @@ export const THREE_D_LIVE_EMOJIS: Array<{
   label: string;
   effect?: FullScreenEffectType;
 }> = [
+  { emoji: '🌧️', label: 'Rain Glass', effect: 'rain' },
+  { emoji: '🌦️', label: 'Sun Rain', effect: 'rain' },
+  { emoji: '⛈️', label: 'Thunder Rain', effect: 'rain' },
+  { emoji: '🌅', label: 'Good Morning', effect: 'sunrise' },
+  { emoji: '☀️', label: 'Sunrise Glow', effect: 'sunrise' },
+  { emoji: '🌙', label: 'Good Night', effect: 'night' },
+  { emoji: '🌌', label: 'Starry Night', effect: 'night' },
+  { emoji: '😴', label: 'Sweet Dreams', effect: 'night' },
+  { emoji: '🌟', label: 'Starlight', effect: 'night' },
+  { emoji: '✨', label: 'Night Sparkle', effect: 'night' },
+  { emoji: '🚗', label: 'வந்தேன் Car', effect: 'arrive' },
   { emoji: '❤️', label: '3D Heart', effect: 'hearts' },
   { emoji: '😘', label: 'Kiss Blow', effect: 'hearts' },
   { emoji: '🎂', label: 'Birthday Cake', effect: 'confetti' },
@@ -202,13 +221,6 @@ export const THREE_D_LIVE_EMOJIS: Array<{
   { emoji: '🥳', label: 'Celebration', effect: 'confetti' },
   { emoji: '🔥', label: 'Fire Sparks', effect: 'sparks' },
   { emoji: '🚀', label: 'Rocket Launch', effect: 'sparks' },
-  { emoji: '🌧️', label: 'Rain Shower', effect: 'rain' },
-  { emoji: '🌦️', label: 'Sun Rain', effect: 'rain' },
-  { emoji: '⛈️', label: 'Thunder Rain', effect: 'rain' },
-  { emoji: '🌙', label: 'Good Night', effect: 'night' },
-  { emoji: '😴', label: 'Sweet Dreams', effect: 'night' },
-  { emoji: '🌟', label: 'Starlight', effect: 'night' },
-  { emoji: '✨', label: 'Night Sparkle', effect: 'night' },
   { emoji: '❄️', label: 'Snowfall', effect: 'weather' },
   { emoji: '😂', label: 'Joy Laugh' },
   { emoji: '🖕', label: 'Middle Finger' },
@@ -228,18 +240,32 @@ export const FULL_SCREEN_EFFECT_CONFIG: Record<
   }
 > = {
   rain: {
-    title: 'Ambient Rain Shower',
+    title: 'Realistic Rain & Water Glass',
     particles: ['💧', '🌧️'],
     animationClass: 'animate-pk-confetti-fall',
-    accentGradient: 'from-sky-900/24 via-sky-500/12 to-sky-900/20',
-    durationMs: 4200,
+    accentGradient: 'from-slate-900/30 via-sky-900/18 to-sky-950/28',
+    durationMs: 5400,
+  },
+  sunrise: {
+    title: 'Good Morning Sunrise Light',
+    particles: ['🌅', '☀️', '✨'],
+    animationClass: 'animate-pk-heart-rise',
+    accentGradient: 'from-sky-400/12 via-amber-300/24 to-orange-400/32',
+    durationMs: 5400,
   },
   night: {
-    title: 'Good Night Starlight',
+    title: 'Good Night Starry Sky',
     particles: ['🌙', '✨', '🌟', '⭐'],
     animationClass: 'animate-pk-heart-rise',
-    accentGradient: 'from-[#06122c]/52 via-[#0c2654]/30 to-[#0284c7]/14',
-    durationMs: 4400,
+    accentGradient: 'from-[#020817]/74 via-[#081b3a]/62 to-[#0b234d]/48',
+    durationMs: 5400,
+  },
+  arrive: {
+    title: 'Car Arriving — வந்தேன்!',
+    particles: ['🚗', '💨', '📍', '✨'],
+    animationClass: 'animate-pk-heart-rise',
+    accentGradient: 'from-sky-500/14 via-blue-400/10 to-sky-600/16',
+    durationMs: 4200,
   },
   hearts: {
     title: 'Hearts Burst',
@@ -454,35 +480,91 @@ export function isLarge3DEmojiMessage(text: string): boolean {
 }
 
 /**
- * Detects synchronized ambient chat effects strictly for matching emojis (returns null for regular emojis like 😂, 🖕, 👍):
- * - 🌧️ / 🌦️ / ⛈️ -> 'rain' (falling raindrops + water trickles)
- * - 🌙 / 😴 / 🌟 / ✨ -> 'night' (moon + starlight ambient sky)
- * - ❤️ / 😘 / 💖 / 😍 -> 'hearts'
- * - 🎂 / 🎉 / 🥳 / 🎊 -> 'confetti'
- * - 🔥 / 🚀 / ⚡ -> 'sparks'
- * - ❄️ / 🌨️ -> 'weather' (snowfall)
+ * Detects realistic receiver display effects when opening/receiving Rain/Water, Good Morning/Sunrise,
+ * or Good Night messages (supports emojis + English, Tamil, Tanglish, Sinhala, Hindi phrases).
  */
-export function detectFullScreenEmojiEffect(text: string): FullScreenEffectType | null {
-  const t = text || '';
+export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 'night' | null {
+  const t = (text || '').trim();
+  if (!t) return null;
+  const lower = t.toLowerCase();
+
+  // Rain / Water glass effect
   if (
     t.includes('🌧️') ||
     t.includes('🌧') ||
     t.includes('🌦️') ||
     t.includes('🌦') ||
     t.includes('⛈️') ||
-    t.includes('⛈')
+    t.includes('⛈') ||
+    t.includes('☔') ||
+    /\b(rain|raining|rainy|heavy rain|rain shower|raindrop|mazhai|malai)\b/i.test(lower) ||
+    t.includes('மழை') ||
+    t.includes('வடிகிறது') ||
+    t.includes('වැස්ස') ||
+    t.includes('बारिश')
   ) {
     return 'rain';
   }
+
+  // Good Morning / Sunrise spreading sunlight effect
+  if (
+    t.includes('🌅') ||
+    t.includes('🌄') ||
+    t.includes('🌞') ||
+    /\b(good morning|morning sunshine|happy morning|sunrise|kaalai vanakkam|iniya kaalai|suba udasanak|suprabhat)\b/i.test(
+      lower
+    ) ||
+    t.includes('காலை வணக்கம்') ||
+    t.includes('இனிய காலை') ||
+    t.includes('සුභ උදෑසනක්') ||
+    t.includes('सुप्रभात')
+  ) {
+    return 'sunrise';
+  }
+
+  // Good Night darkening starry sky effect
   if (
     t.includes('🌙') ||
     t.includes('😴') ||
-    t.includes('🌟') ||
-    t.includes('✨') ||
     t.includes('🌌') ||
-    t.includes('🌠')
+    t.includes('🌠') ||
+    /\b(good night|goodnight|sweet dreams|nighty night|iravu vanakkam|iniya iravu|suba rathriyak|shubh ratri)\b/i.test(
+      lower
+    ) ||
+    t.includes('இரவு வணக்கம்') ||
+    t.includes('இனிய இரவு') ||
+    t.includes('සුභ රාත්‍රියක්') ||
+    t.includes('शुभ रात्रि')
   ) {
     return 'night';
+  }
+
+  return null;
+}
+
+/**
+ * Detects synchronized ambient chat effects for matching emojis & weather/day-time messages
+ * (returns null for regular normal emojis like 😂, 🖕, 👍).
+ */
+export function detectFullScreenEmojiEffect(text: string): FullScreenEffectType | null {
+  const receiverAmbient = detectReceiverAmbientEffect(text);
+  if (receiverAmbient) return receiverAmbient;
+
+  const t = text || '';
+  if (t.includes('🌟') || t.includes('✨')) {
+    return 'night';
+  }
+  if (t.includes('☀️') || t.includes('☀')) {
+    return 'sunrise';
+  }
+  if (
+    t.includes('🚗💨') ||
+    t.includes('🚙📍') ||
+    t.includes('🏍️💨') ||
+    t.includes('வந்தேன்') ||
+    /\b(arriving by car|on my way by car|just arrived)\b/i.test(t)
+  ) {
+    return 'arrive';
   }
   if (t.includes('❤️') || t.includes('❤') || t.includes('😘') || t.includes('💖') || t.includes('😍')) {
     return 'hearts';

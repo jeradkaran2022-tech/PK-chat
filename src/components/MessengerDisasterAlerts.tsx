@@ -1,23 +1,32 @@
-import React, { useMemo, useState } from 'react';
-import { Clock, Globe, Languages, MapPin, ShieldAlert, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Clock, Globe, MapPin, ShieldAlert } from 'lucide-react';
 import { usePkChat } from '../context/PkChatContext';
+import { translateText } from '../lib/api';
 import {
   DISASTER_ALERT_LANGUAGES,
   DisasterAlertLanguageCode,
+  EMERGENCY_CHANNEL_PRIMARY_LANGUAGES,
   MessengerDisasterAlertItem,
   PKFamilyCareLocation,
   PKFamilyCareMessage,
+  PK_EMERGENCY_ALERT_OFFICIAL_NAME,
   TAMIL_AREAS,
   filterRelevantMessengerAlerts,
   formatMessengerAlertTimeLabel,
+  getEmergencyAlertCategoryLabel,
   getPKFamilyCareMessage,
   mapDisasterAlertToMessengerItem,
+  mergeGlobalEmergencyAlerts,
+  subscribeSupabaseDisasterAlerts,
 } from '../lib/messengerDisasterAlerts';
 
 export {
   DISASTER_ALERT_LANGUAGES,
+  EMERGENCY_CHANNEL_PRIMARY_LANGUAGES,
+  PK_EMERGENCY_ALERT_OFFICIAL_NAME,
   TAMIL_AREAS,
   filterRelevantMessengerAlerts,
+  getEmergencyAlertCategoryLabel,
   getPKFamilyCareMessage,
   mapDisasterAlertToMessengerItem,
   type DisasterAlertLanguageCode,
@@ -31,25 +40,83 @@ export interface MessengerDisasterAlertsProps {
   alertsOverride?: MessengerDisasterAlertItem[];
   maxVisible?: number;
   variant?: 'chat_message' | 'card';
+  showAllGlobal?: boolean;
+  showEmptyState?: boolean;
+  selectedLanguage?: DisasterAlertLanguageCode;
+  onLanguageChange?: (lang: DisasterAlertLanguageCode) => void;
   onOpenSos?: () => void;
 }
+
+const LANG_NAME_MAP: Record<DisasterAlertLanguageCode, string> = {
+  ta: 'Tamil',
+  en: 'English',
+  si: 'Sinhala',
+  hi: 'Hindi',
+  ar: 'Arabic',
+};
+
+const EMPTY_STATE_COPY: Record<'ta' | 'en' | 'si', { title: string; subtitle: string }> = {
+  ta: {
+    title: 'தற்போது செயலில் உள்ள அவசர எச்சரிக்கைகள் எதுவும் இல்லை',
+    subtitle:
+      'அரசாங்கம், நிலநடுக்கம், சுனாமி, வானிலை, NASA மற்றும் வைரஸ் / மருத்துவ எச்சரிக்கைகள் சரிபார்க்கப்பட்டவுடன் இங்கே குறுஞ்செய்திகளாக உடனடியாக வரும்.',
+  },
+  en: {
+    title: 'No active emergency alerts right now',
+    subtitle:
+      'Verified Government, Earthquake, Tsunami, Weather, NASA, and Virus / Medical alerts will appear here live as chat messages.',
+  },
+  si: {
+    title: 'දැනට සක්‍රීය හදිසි අනතුරු ඇඟවීම් නොමැත',
+    subtitle:
+      'තහවුරු කළ රජයේ, භූමිකම්පා, සුනාමි, කාලගුණ, NASA සහ වෛරස් / වෛද්‍ය අනතුරු ඇඟවීම් මෙහි සජීවී පණිවිඩ ලෙස පෙන්වයි.',
+  },
+};
+
+const TRANSLATING_LABEL: Record<'ta' | 'en' | 'si', string> = {
+  ta: 'தமிழில் மொழிபெயர்க்கப்படுகிறது...',
+  en: 'Translating to English...',
+  si: 'සිංහලට පරිවර්තනය වෙමින් පවතී...',
+};
 
 export function MessengerDisasterAlerts({
   userLocation,
   alertsOverride,
-  maxVisible = 3,
+  maxVisible = 20,
   variant = 'chat_message',
+  showAllGlobal = false,
+  showEmptyState = false,
+  selectedLanguage,
+  onLanguageChange,
   onOpenSos,
 }: MessengerDisasterAlertsProps) {
-  const {
-    disasterAlerts,
-    consentedLocation,
-    userProfile,
-    setActiveScreen,
-  } = usePkChat();
+  const { disasterAlerts, consentedLocation, userProfile, setActiveScreen } = usePkChat();
 
-  // Always start in clear English for global travelers/users, with instant one-tap language switch inside the message
-  const [alertLang, setAlertLang] = useState<DisasterAlertLanguageCode>('en');
+  const [internalLang, setInternalLang] = useState<DisasterAlertLanguageCode>('en');
+  const [supabaseAlerts, setSupabaseAlerts] = useState<MessengerDisasterAlertItem[]>([]);
+  const [translationCache, setTranslationCache] = useState<
+    Record<string, { title: string; description: string }>
+  >({});
+  const [translatingKeys, setTranslatingKeys] = useState<Record<string, boolean>>({});
+
+  const alertLang = selectedLanguage ?? internalLang;
+
+  const handleLanguageSelect = (nextLang: DisasterAlertLanguageCode) => {
+    if (onLanguageChange) {
+      onLanguageChange(nextLang);
+    } else {
+      setInternalLang(nextLang);
+    }
+  };
+
+  // Subscribe to Supabase Realtime `public.disaster_alerts` (is_verified=true, is_active=true, unexpired)
+  useEffect(() => {
+    if (alertsOverride) return undefined;
+    const unsub = subscribeSupabaseDisasterAlerts((items) => {
+      setSupabaseAlerts(items);
+    });
+    return () => unsub();
+  }, [alertsOverride]);
 
   const resolvedLocation: PKFamilyCareLocation = useMemo(
     () => ({
@@ -90,15 +157,120 @@ export function MessengerDisasterAlerts({
   );
 
   const relevantAlerts = useMemo(() => {
-    const baseItems =
-      alertsOverride ??
-      disasterAlerts
-        .filter((a) => a.verifiedOfficial === true && a.status !== 'resolved')
-        .map(mapDisasterAlertToMessengerItem);
-    return filterRelevantMessengerAlerts(baseItems, userCountry).slice(0, maxVisible);
-  }, [alertsOverride, disasterAlerts, maxVisible, userCountry]);
+    if (alertsOverride) {
+      const list = showAllGlobal
+        ? [...alertsOverride]
+        : filterRelevantMessengerAlerts(alertsOverride, userCountry);
+      return list.slice(0, maxVisible);
+    }
 
-  if (relevantAlerts.length === 0) return null;
+    const merged = mergeGlobalEmergencyAlerts(
+      supabaseAlerts,
+      disasterAlerts,
+      showAllGlobal ? 'chat_chronological' : 'newest_first'
+    );
+
+    if (showAllGlobal) {
+      return merged.slice(-maxVisible);
+    }
+
+    return filterRelevantMessengerAlerts(merged, userCountry).slice(0, maxVisible);
+  }, [alertsOverride, disasterAlerts, maxVisible, showAllGlobal, supabaseAlerts, userCountry]);
+
+  // Translate visible alerts into selected language (ta / en / si / hi / ar) when pre-translated columns aren't already provided
+  useEffect(() => {
+    if (relevantAlerts.length === 0) return;
+    let cancelled = false;
+
+    const langKey = alertLang;
+    const langName = LANG_NAME_MAP[langKey] || 'English';
+
+    const pending = relevantAlerts.filter((alert) => {
+      if (langKey === 'en') {
+        const hasNonAscii = /[^\x20-\x7E]/.test(`${alert.title} ${alert.description}`);
+        if (!hasNonAscii) return false;
+      }
+      if (
+        (langKey === 'en' || langKey === 'ta' || langKey === 'si') &&
+        alert.translations?.[langKey]?.title &&
+        alert.translations?.[langKey]?.description
+      ) {
+        return false;
+      }
+      const cacheKey = `${alert.id}::${langKey}`;
+      return !translationCache[cacheKey];
+    });
+
+    if (pending.length === 0) return;
+
+    const runTranslations = async () => {
+      for (const alert of pending.slice(0, 15)) {
+        if (cancelled) return;
+        const cacheKey = `${alert.id}::${langKey}`;
+        setTranslatingKeys((prev) => ({ ...prev, [cacheKey]: true }));
+        try {
+          const [tTitle, tDesc] = await Promise.all([
+            translateText({
+              text: alert.title,
+              targetLanguage: langKey,
+              targetLanguageName: langName,
+            }).catch(() => null),
+            alert.description
+              ? translateText({
+                  text: alert.description,
+                  targetLanguage: langKey,
+                  targetLanguageName: langName,
+                }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+          if (cancelled) return;
+          setTranslationCache((prev) => ({
+            ...prev,
+            [cacheKey]: {
+              title: tTitle?.translatedText?.trim() || alert.title,
+              description: tDesc?.translatedText?.trim() || alert.description,
+            },
+          }));
+        } finally {
+          if (!cancelled) {
+            setTranslatingKeys((prev) => {
+              const next = { ...prev };
+              delete next[cacheKey];
+              return next;
+            });
+          }
+        }
+      }
+    };
+
+    void runTranslations();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [alertLang, relevantAlerts, translationCache]);
+
+  if (relevantAlerts.length === 0) {
+    if (!showEmptyState) return null;
+    const primaryLang: 'ta' | 'en' | 'si' =
+      alertLang === 'ta' || alertLang === 'si' ? alertLang : 'en';
+    const emptyCopy = EMPTY_STATE_COPY[primaryLang];
+    return (
+      <div className="flex items-end gap-2 justify-start">
+        <div className="max-w-[88%] sm:max-w-[76%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-white/92 dark:bg-[#202c33]/92 border border-[#7dd3fc]/60 dark:border-slate-700 text-slate-800 dark:text-slate-100 shadow-xs space-y-1">
+          <p className="text-[12px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+            🚨 {PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓
+          </p>
+          <p className="text-[13px] font-semibold text-slate-900 dark:text-white">
+            {emptyCopy.title}
+          </p>
+          <p className="text-[12px] text-slate-600 dark:text-slate-300 leading-relaxed">
+            {emptyCopy.subtitle}
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   const handleSosAction = () => {
     if (onOpenSos) {
@@ -113,97 +285,117 @@ export function MessengerDisasterAlerts({
       ? 'max-w-[90%] sm:max-w-[78%]'
       : 'max-w-2xl';
 
+  const primaryLangKey: 'ta' | 'en' | 'si' =
+    alertLang === 'ta' || alertLang === 'si' ? alertLang : 'en';
+
   return (
-    <div className="space-y-2.5" aria-label="PK Chat Official Emergency Alert Messages">
+    <div className="space-y-2.5" aria-label="PK Emergency Alert Official Chat Messages">
       {relevantAlerts.map((alert) => {
+        const categoryMeta = getEmergencyAlertCategoryLabel(alert, alertLang);
+        const cacheKey = `${alert.id}::${alertLang}`;
+        const preTranslated =
+          alertLang === 'en' || alertLang === 'ta' || alertLang === 'si'
+            ? alert.translations?.[alertLang]
+            : undefined;
+        const cached = translationCache[cacheKey];
+        const displayTitle = preTranslated?.title || cached?.title || alert.title;
+        const displayDescription =
+          preTranslated?.description || cached?.description || alert.description;
+        const isTranslating = Boolean(translatingKeys[cacheKey]);
+
         const isLocalCountry =
           Boolean(userCountry) &&
           Boolean(alert.country) &&
           alert.country.trim().toLowerCase() === userCountry.trim().toLowerCase();
 
+        const affectedPlace = [alert.country, alert.region]
+          .filter((part, idx, arr) => {
+            const clean = (part || '').trim();
+            if (!clean) return false;
+            return idx === 0 || clean.toLowerCase() !== (arr[0] || '').trim().toLowerCase();
+          })
+          .join(' · ') || 'Global';
+
         return (
           <div key={alert.id} className="flex items-end gap-2 justify-start">
             <div
-              aria-hidden="true"
-              className="w-7 h-7 rounded-full bg-gradient-to-br from-[#0284c7] to-[#0072ff] text-white flex items-center justify-center shrink-0 shadow-xs border border-[#bae6fd]"
+              className={`${bubbleWidthClass} rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-white/95 dark:bg-[#202c33]/95 backdrop-blur-md border border-[#bae6fd]/80 dark:border-slate-700/80 text-slate-900 dark:text-slate-100 shadow-xs space-y-1.5`}
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-            </div>
-
-            <div
-              className={`${bubbleWidthClass} rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-[#eef8ff]/92 dark:bg-[#1e2c3a]/92 backdrop-blur-xl border border-[#7dd3fc]/80 dark:border-sky-700/60 border-l-4 border-l-rose-500 text-slate-900 dark:text-slate-100 shadow-sm space-y-2`}
-            >
-              {/* Sender Header + Compact Language Switcher */}
+              {/* Message Sender + Category Marker + Affected Country/Region */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                  <span className="text-[12px] font-bold text-[#0369a1] dark:text-[#38bdf8]">
-                    PK Chat Official 🛡️✓
+                  <span className="text-[12px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                    {categoryMeta.emoji} {PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓
                   </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-200 border border-rose-200/80 dark:border-rose-800/60 text-[10px] font-bold uppercase tracking-wide">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-sky-200 inline-flex items-center gap-1">
                     {isLocalCountry ? (
-                      <>
-                        <MapPin className="w-2.5 h-2.5" />
-                        <span>{alert.country} Alert</span>
-                      </>
+                      <MapPin className="w-3 h-3 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
                     ) : (
-                      <>
-                        <Globe className="w-2.5 h-2.5" />
-                        <span>{alert.country || 'International'} Alert</span>
-                      </>
+                      <Globe className="w-3 h-3 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
                     )}
+                    <span>{affectedPlace}</span>
                   </span>
                 </div>
 
-                <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#d9efff]/90 dark:bg-slate-800/80 border border-[#7dd3fc]/70 dark:border-slate-700 text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-                  <Languages className="w-3 h-3 shrink-0" />
-                  <select
-                    aria-label="Switch alert language"
-                    value={alertLang}
-                    onChange={(e) => setAlertLang(e.target.value as DisasterAlertLanguageCode)}
-                    className="bg-transparent text-[#0369a1] dark:text-[#38bdf8] text-[11px] font-semibold focus:outline-none cursor-pointer"
-                  >
-                    {DISASTER_ALERT_LANGUAGES.map((lang) => (
-                      <option key={lang.code} value={lang.code} className="text-slate-900 bg-white">
+                {/* Inline தமிழ் | English | සිංහල Instant Language Switcher */}
+                <div
+                  role="group"
+                  aria-label="Switch emergency alert language"
+                  className="inline-flex items-center gap-0.5 rounded-lg bg-[#e8f5ff] dark:bg-slate-800/90 p-0.5 border border-[#bae6fd]/80 dark:border-slate-700"
+                >
+                  {EMERGENCY_CHANNEL_PRIMARY_LANGUAGES.map((lang) => {
+                    const active = alertLang === lang.code;
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={() => handleLanguageSelect(lang.code)}
+                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors ${
+                          active
+                            ? 'bg-[#0284c7] text-white shadow-xs'
+                            : 'text-[#0369a1] dark:text-sky-200 hover:bg-white/70 dark:hover:bg-slate-700'
+                        }`}
+                      >
                         {lang.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              {/* English-First Official Country Emergency Alert Message Body */}
+              {/* Plain Sequential Chat Message Text */}
               <div className="space-y-1 text-[13.5px] leading-relaxed">
-                <p className="font-bold text-slate-900 dark:text-white leading-snug">
-                  {alert.title}
+                <p className="text-[11.5px] font-bold text-rose-700 dark:text-rose-300">
+                  {categoryMeta.emoji} {categoryMeta.label}
                 </p>
-                <p className="text-[13px] text-slate-700 dark:text-slate-200">
-                  {alert.description}
+                <p className="font-semibold text-slate-900 dark:text-white leading-snug">
+                  {displayTitle}
                 </p>
-              </div>
-
-              {/* Warm Safety Note & Founder Sign-Off (English first, switchable inline) */}
-              <div className="pt-2 border-t border-[#7dd3fc]/50 dark:border-slate-700/70 space-y-1 text-[13px]">
-                <p className="font-semibold text-slate-900 dark:text-white">
+                {displayDescription && (
+                  <p className="text-[13px] text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                    {displayDescription}
+                  </p>
+                )}
+                {isTranslating && (
+                  <p className="text-[11px] italic text-[#0284c7] dark:text-[#38bdf8]">
+                    {TRANSLATING_LABEL[primaryLangKey]}
+                  </p>
+                )}
+                <p className="text-[12px] text-slate-600 dark:text-slate-300 pt-0.5">
                   {familyCareMsg.headline}
                 </p>
-                <p className="text-[12px] text-slate-600 dark:text-slate-300">
-                  {familyCareMsg.subtext}
-                </p>
-                <p translate="no" className="text-[12px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-                  {familyCareMsg.signOff}
-                </p>
               </div>
 
-              {/* Message Footer: Verified Source, Quick SOS Action & Chat Timestamp */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                <span className="truncate">
-                  ✓ {alert.source || 'Official Authority'} · {alert.region || alert.country || 'Alert Zone'}
+              {/* Compact Chat Bubble Footer: Verified Source, Quick SOS & Double-Tick Timestamp */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="truncate max-w-[65%]">
+                  ✓ {alert.source || 'Official Authority'}
                 </span>
                 <div className="flex items-center gap-2 shrink-0 ml-auto">
                   <button
                     type="button"
                     onClick={handleSosAction}
-                    className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-xs"
+                    className="px-2 py-0.5 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1"
                   >
                     <ShieldAlert className="w-3 h-3" />
                     <span>SOS</span>

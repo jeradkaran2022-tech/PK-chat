@@ -22,6 +22,128 @@ export interface WhatsAppEmojiCategory {
   emojis: readonly string[];
 }
 
+export interface PkExclusiveMomentEmoji {
+  id: string;
+  glyph: string;
+  label: string;
+  sublabel: string;
+  normalText: string;
+  animatedText: string;
+  effect?: 'rain' | 'sunrise' | 'night' | 'arrive' | 'hearts' | 'confetti' | 'sparks' | 'weather';
+}
+
+/**
+ * Unique PK Chat situational emojis & daily moments (not found in standard WhatsApp),
+ * working seamlessly in both Normal Emoji mode and Animation Emoji mode.
+ */
+export const PK_EXCLUSIVE_MOMENTS: readonly PkExclusiveMomentEmoji[] = [
+  {
+    id: 'car_arriving',
+    glyph: '🚗💨',
+    label: 'வந்தேன் · Car',
+    sublabel: 'Arriving by car',
+    normalText: '🚗💨 இதோ காரில் வந்தேன்!',
+    animatedText: '🚗💨 வந்தேன்! காரில் வந்துகொண்டிருக்கிறேன் ✨',
+    effect: 'arrive',
+  },
+  {
+    id: 'car_waiting_outside',
+    glyph: '🚙📍',
+    label: 'Outside · வாசலில்',
+    sublabel: 'Waiting at gate',
+    normalText: '🚙📍 வாசலில் காரில் காத்திருக்கிறேன்!',
+    animatedText: '🚙📍 வாசலில் காரில் காத்திருக்கிறேன்! Come out ✨',
+    effect: 'arrive',
+  },
+  {
+    id: 'bike_on_way',
+    glyph: '🏍️💨',
+    label: '5 Min · பைக்',
+    sublabel: 'On my way fast',
+    normalText: '🏍️💨 5 நிமிடத்தில் வந்துவிட்டேன்!',
+    animatedText: '🏍️💨 5 நிமிடத்தில் வந்தேன்!',
+    effect: 'arrive',
+  },
+  {
+    id: 'reached_safely',
+    glyph: '🏠✅',
+    label: 'Reached Safely',
+    sublabel: 'பத்திரமா வந்துட்டேன்',
+    normalText: '🏠✅ பத்திரமாக வீடு வந்து சேர்ந்துவிட்டேன்!',
+    animatedText: '🏠✅ பத்திரமாக வந்து சேர்ந்துவிட்டேன்! 🎉',
+    effect: 'confetti',
+  },
+  {
+    id: 'rain_outside',
+    glyph: '🌧️💧',
+    label: 'மழை · Rain',
+    sublabel: 'Raindrops effect',
+    normalText: '🌧️💧 வெளியே ஜிலுஜிலுன்னு மழை பெய்யுது!',
+    animatedText: '🌧️💧 மழை பெய்யுது! Realistic Rain Shower',
+    effect: 'rain',
+  },
+  {
+    id: 'sunrise_morning',
+    glyph: '🌅☀️',
+    label: 'இனிய காலை',
+    sublabel: 'Sunrise light',
+    normalText: '🌅☀️ இனிய காலை வணக்கம்! Good Morning!',
+    animatedText: '🌅☀️ இனிய காலை வணக்கம்! Good Morning Sunrise ✨',
+    effect: 'sunrise',
+  },
+  {
+    id: 'starry_night',
+    glyph: '🌌🌙',
+    label: 'இனிய இரவு',
+    sublabel: 'Starry night sky',
+    normalText: '🌌🌙 இனிய இரவு வணக்கம்! Good Night!',
+    animatedText: '🌌🌙 இனிய இரவு வணக்கம்! Good Night & Sweet Dreams ✨',
+    effect: 'night',
+  },
+  {
+    id: 'tea_break',
+    glyph: '☕🍪',
+    label: 'டீ டைம் · Tea',
+    sublabel: 'Tea / Coffee break',
+    normalText: '☕🍪 சுடச் சுட டீ சாப்பிடுவோமா?',
+    animatedText: '☕🍪 சுடச் சுட டீ / காபி டைம்! ✨',
+  },
+  {
+    id: 'had_food',
+    glyph: '🍲😋',
+    label: 'சாப்பிட்டீங்களா?',
+    sublabel: 'Had your meal?',
+    normalText: '🍲😋 சாப்பிட்டீங்களா? நலமா இருக்கீங்களா?',
+    animatedText: '🍲😋 சாப்பிட்டீங்களா? அன்புடன் விசாரிக்கிறேன்! 💙',
+  },
+  {
+    id: 'call_soon',
+    glyph: '📞⏳',
+    label: 'Call Soon',
+    sublabel: 'கொஞ்ச நேரத்தில் கால்',
+    normalText: '📞⏳ கொஞ்ச நேரத்தில் கால் பண்றேன்!',
+    animatedText: '📞⏳ சற்று நேரத்தில் கால் செய்கிறேன்!',
+  },
+  {
+    id: 'warm_vanakkam',
+    glyph: '🙏🌸',
+    label: 'வணக்கம்',
+    sublabel: 'Warm Vanakkam',
+    normalText: '🙏🌸 அன்பான வணக்கம்!',
+    animatedText: '🙏🌸 அன்பான வணக்கம்! எப்போதும் மகிழ்ச்சியுடன் இருங்கள் ❤️',
+    effect: 'hearts',
+  },
+  {
+    id: 'take_care_pk',
+    glyph: '🫂💙',
+    label: 'Take Care',
+    sublabel: 'பாதுகாப்பா இருங்க',
+    normalText: '🫂💙 கவனமாகவும் பாதுகாப்பாகவும் இருங்கள்!',
+    animatedText: '🫂💙 அன்புடன் பாதுகாப்பாக இருங்கள்! Take Care ❤️',
+    effect: 'hearts',
+  },
+];
+
 export const WHATSAPP_EMOJI_CATEGORIES: readonly WhatsAppEmojiCategory[] = [
   {
     id: 'smileys',
@@ -29,17 +151,17 @@ export const WHATSAPP_EMOJI_CATEGORIES: readonly WhatsAppEmojiCategory[] = [
     icon: '😀',
     emojis: [
       '😀', '😃', '😄', '😁', '😆', '😅', '🤣', '😂', '🙂', '🙃', '😉', '😊', '😇',
-      '🥰', '😍', '🤩', '😘', '😗', '☺️', '😚', '😙', '😋', '😛', '😜', '🤪', '😝',
-      '🤑', '🤗', '🤭', '🤫', '🤔', '🤐', '🤨', '😐', '😑', '😶', '😏', '😒', '🙄',
+      '🥰', '😍', '🤩', '😘', '😗', '☺️', '😚', '😙', '🥲', '😋', '😛', '😜', '🤪', '😝',
+      '🤑', '🤗', '🤭', '🫣', '🫢', '🤫', '🤔', '🫡', '🤐', '🤨', '😐', '😑', '😶', '🫠', '😏', '😒', '🙄',
       '😬', '🤥', '😌', '😔', '😪', '🤤', '😴', '😷', '🤒', '🤕', '🤢', '🤮', '🤧',
-      '🥵', '🥶', '🥴', '😵', '🤯', '🤠', '🥳', '😎', '🤓', '🧐', '😕', '😟', '🙁',
-      '☹️', '😮', '😯', '😲', '😳', '🥺', '😦', '😧', '😨', '😰', '😥', '😢', '😭',
+      '🥵', '🥶', '🥴', '😵', '🤯', '🤠', '🥳', '🥸', '😎', '🤓', '🧐', '😕', '🫤', '😟', '🙁',
+      '☹️', '😮', '😯', '😲', '😳', '🥺', '🥹', '😦', '😧', '😨', '😰', '😥', '😢', '😭',
       '😱', '😖', '😣', '😞', '😓', '😩', '😫', '🥱', '😤', '😡', '😠', '🤬', '😈',
       '👿', '💀', '☠️', '💩', '🤡', '👹', '👺', '👻', '👽', '👾', '🤖', '😺', '😸',
       '😹', '😻', '😼', '😽', '🙀', '😿', '😾', '🙈', '🙉', '🙊', '💋', '💌', '💘',
       // Hands & Gestures (skin-tone eligible where supported by Unicode UTS #51)
-      '👋', '🤚', '🖐️', '✋', '🖖', '👌', '🤏', '✌️', '🤞', '🤟', '🤘', '🤙', '👈',
-      '👉', '👆', '🖕', '👇', '☝️', '👍', '👎', '✊', '👊', '🤛', '🤜', '👏', '🙌',
+      '👋', '🤚', '🖐️', '✋', '🖖', '👌', '🤌', '🤏', '✌️', '🤞', '🫰', '🤟', '🤘', '🤙', '👈',
+      '👉', '👆', '🖕', '👇', '☝️', '👍', '👎', '✊', '👊', '🤛', '🤜', '👏', '🙌', '🫶',
       '👐', '🤲', '🤝', '🙏', '✍️', '💅', '🤳', '💪', '🦵', '🦶', '👂', '👃', '🧠',
       '👀', '👁️', '👅', '👄',
       // People & Roles
@@ -227,7 +349,12 @@ const EMOJI_SEARCH_KEYWORDS: Record<string, string> = {
   '🌌': 'milky way night sky stars',
   '❄️': 'snow snowflake winter cold',
   '🌨️': 'snow cloud snowfall winter',
-  '☀️': 'sun sunny morning bright',
+  '☀️': 'sun sunny morning good morning bright sunrise',
+  '🌅': 'sunrise good morning dawn morning light',
+  '🌄': 'sunrise mountains morning good morning',
+  '🚗': 'car arriving drive vanthen vanakkam travel',
+  '🚙': 'suv car waiting outside drive',
+  '🏍️': 'bike motorcycle arriving fast',
   '🌈': 'rainbow weather color',
   '🔥': 'fire hot lit flame',
   '🎉': 'party popper confetti celebrate',

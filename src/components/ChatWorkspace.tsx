@@ -45,6 +45,7 @@ import {
   Send,
   Share2,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   ShoppingBag,
   Smile,
@@ -96,7 +97,27 @@ import { getFastAccurateGps } from '../lib/connectivityAndDnd';
 import { FestivalCanvasOverlay } from './FestivalCanvasOverlay';
 import { TajMahalTributeModal } from './TajMahalTributeModal';
 import { WazeNavigationModal } from './WazeNavigationModal';
+import {
+  SupabaseLiveLocationRecord,
+  fetchActiveLiveLocationsFromSupabase,
+  stopLiveLocationInSupabase,
+  upsertLiveLocationToSupabase,
+} from '../lib/supabaseRealtime';
+import { formatCountdownMs, isExpiresAtExpired } from '../hooks/useCompassAndSos';
 import { MessengerDisasterAlerts } from './MessengerDisasterAlerts';
+import {
+  DisasterAlertLanguageCode,
+  EMERGENCY_ALERT_READ_CHANGED_EVENT,
+  EMERGENCY_CHANNEL_PRIMARY_LANGUAGES,
+  MessengerDisasterAlertItem,
+  PK_EMERGENCY_ALERT_OFFICIAL_NAME,
+  formatMessengerAlertTimeLabel,
+  getEmergencyAlertCategoryLabel,
+  getReadEmergencyAlertIds,
+  markEmergencyAlertIdsRead,
+  mergeGlobalEmergencyAlerts,
+  subscribeSupabaseDisasterAlerts,
+} from '../lib/messengerDisasterAlerts';
 import { QrCodeModal, QrModalInitialTab } from './QrCodeModal';
 import {
   compressChatPhoto,
@@ -107,6 +128,8 @@ import {
   triggerMediaDownload,
 } from '../lib/chatMediaUtils';
 import {
+  PK_EXCLUSIVE_MOMENTS,
+  PkExclusiveMomentEmoji,
   WHATSAPP_EMOJI_CATEGORIES,
   WhatsAppEmojiCategoryId,
   loadRecentEmojis,
@@ -149,6 +172,7 @@ import {
   THREE_D_LIVE_EMOJIS,
   applySkinToneToEmoji,
   detectFullScreenEmojiEffect,
+  detectReceiverAmbientEffect,
   getTonightMidnightDate,
   isLarge3DEmojiMessage,
   isSkinToneEligibleEmoji,
@@ -367,19 +391,22 @@ interface ParsedPkLocation {
   lng: number;
   mode: 'current' | 'live_8h';
   label: string;
+  expiresAtMs?: number;
 }
 
 function parsePkLocationPayload(text: string): ParsedPkLocation | null {
-  const match = text.match(/\[PK_LOC\|(-?\d+(?:\.\d+)?)\|(-?\d+(?:\.\d+)?)\|(current|live_8h)\|([^\]]+)\]/);
+  const match = text.match(/\[PK_LOC\|(-?\d+(?:\.\d+)?)\|(-?\d+(?:\.\d+)?)\|(current|live_8h)\|([^|\]]+)(?:\|(\d+))?\]/);
   if (!match) return null;
   const lat = Number(match[1]);
   const lng = Number(match[2]);
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  const parsedExpiry = match[5] ? Number(match[5]) : undefined;
   return {
     lat,
     lng,
     mode: match[3] === 'live_8h' ? 'live_8h' : 'current',
     label: match[4],
+    expiresAtMs: typeof parsedExpiry === 'number' && Number.isFinite(parsedExpiry) ? parsedExpiry : undefined,
   };
 }
 
@@ -1013,7 +1040,11 @@ export function ChatWorkspace() {
     languagePref?.defaultViewMode === 'original'
   );
   const [showStickers, setShowStickers] = useState(false);
-  const [emojiPickerTab, setEmojiPickerTab] = useState<'3d' | 'soundmojis' | 'emojis' | 'stickers' | 'fonts'>('emojis');
+  const [emojiPickerTab, setEmojiPickerTab] = useState<
+    'pk_moments' | '3d' | 'soundmojis' | 'emojis' | 'stickers' | 'fonts'
+  >('emojis');
+  const [pkMomentSendMode, setPkMomentSendMode] = useState<'normal' | 'animated'>('animated');
+  const playedReceiverAmbientIdsRef = useRef<Set<string>>(new Set());
   const [activeEmojiCategory, setActiveEmojiCategory] = useState<WhatsAppEmojiCategoryId>('smileys');
   const [emojiSearchQuery, setEmojiSearchQuery] = useState('');
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
@@ -1304,6 +1335,15 @@ export function ChatWorkspace() {
   const [revealedConsentMediaIds, setRevealedConsentMediaIds] = useState<string[]>([]);
   const [consentPromptMsg, setConsentPromptMsg] = useState<ChatMessage | null>(null);
   const [officialInboxOpen, setOfficialInboxOpen] = useState(false);
+  const [emergencyAlertInboxOpen, setEmergencyAlertInboxOpen] = useState(false);
+  const [emergencyAlertLang, setEmergencyAlertLang] = useState<DisasterAlertLanguageCode>(() => {
+    const raw = (userProfile?.preferredLanguage || 'en').toLowerCase();
+    if (raw.startsWith('ta')) return 'ta';
+    if (raw.startsWith('si')) return 'si';
+    return 'en';
+  });
+  const [supabaseDisasterAlerts, setSupabaseDisasterAlerts] = useState<MessengerDisasterAlertItem[]>([]);
+  const [emergencyReadVersion, setEmergencyReadVersion] = useState<number>(0);
   const pendingConsentPresetRef = useRef(false);
   const [blockConfirmTarget, setBlockConfirmTarget] = useState<{
     uid: string;
@@ -1372,6 +1412,10 @@ export function ChatWorkspace() {
     initialDestinationName?: string;
     initialMode?: 'current' | 'live_8h' | 'route';
   }>({ open: false });
+
+  // Active Supabase `live_locations` for current chat (auto-hides immediately when `expires_at` passes)
+  const [activeChatLiveLocations, setActiveChatLiveLocations] = useState<SupabaseLiveLocationRecord[]>([]);
+  const [liveLocNowMs, setLiveLocNowMs] = useState<number>(() => Date.now());
 
   const [userDob, setUserDob] = useState<string>(() => {
     try {
@@ -1453,6 +1497,48 @@ export function ChatWorkspace() {
       }
     });
   }, [disasterAlerts, markNotificationRead, notifications, officialGreetings, officialInboxOpen, userProfile?.uid]);
+
+  // Separate Realtime subscription & unread state for "PK Emergency Alert Official"
+  useEffect(() => {
+    const unsub = subscribeSupabaseDisasterAlerts((items) => {
+      setSupabaseDisasterAlerts(items);
+    });
+    const bumpRead = () => setEmergencyReadVersion((v) => v + 1);
+    window.addEventListener(EMERGENCY_ALERT_READ_CHANGED_EVENT, bumpRead);
+    return () => {
+      unsub();
+      window.removeEventListener(EMERGENCY_ALERT_READ_CHANGED_EVENT, bumpRead);
+    };
+  }, []);
+
+  const globalEmergencyAlerts = useMemo(
+    () => mergeGlobalEmergencyAlerts(supabaseDisasterAlerts, disasterAlerts, 'newest_first'),
+    [disasterAlerts, supabaseDisasterAlerts]
+  );
+
+  const unreadEmergencyAlertCount = useMemo(() => {
+    void emergencyReadVersion;
+    const readSet = new Set(getReadEmergencyAlertIds(userProfile?.uid));
+    return globalEmergencyAlerts.filter((a) => !readSet.has(a.id)).length;
+  }, [emergencyReadVersion, globalEmergencyAlerts, userProfile?.uid]);
+
+  const openEmergencyAlertInboxAndMarkRead = useCallback(() => {
+    setEmergencyAlertInboxOpen(true);
+    const ids = globalEmergencyAlerts.map((a) => a.id);
+    if (ids.length > 0) {
+      markEmergencyAlertIdsRead(userProfile?.uid, ids);
+      setEmergencyReadVersion((v) => v + 1);
+    }
+  }, [globalEmergencyAlerts, userProfile?.uid]);
+
+  useEffect(() => {
+    if (!emergencyAlertInboxOpen || globalEmergencyAlerts.length === 0) return;
+    markEmergencyAlertIdsRead(
+      userProfile?.uid,
+      globalEmergencyAlerts.map((a) => a.id)
+    );
+    setEmergencyReadVersion((v) => v + 1);
+  }, [emergencyAlertInboxOpen, globalEmergencyAlerts, userProfile?.uid]);
 
   // Viber-Style Floating Emojis & WhatsApp Business Custom Auto-Reply
   const [floatingEmojis, setFloatingEmojis] = useState<
@@ -1606,6 +1692,41 @@ export function ChatWorkspace() {
     activeScreen === 'group_chat'
       ? activeGroupChat?.groupId || null
       : activeDirectChat?.chatId || null;
+
+  useEffect(() => {
+    if (!currentChatId) {
+      setActiveChatLiveLocations([]);
+      return;
+    }
+    let cancelled = false;
+    const loadActive = async () => {
+      const list = await fetchActiveLiveLocationsFromSupabase(currentChatId);
+      if (!cancelled) {
+        setActiveChatLiveLocations(list.filter((item) => !isExpiresAtExpired(item.expiresAtMs)));
+      }
+    };
+    void loadActive();
+    const poll = window.setInterval(() => {
+      void loadActive();
+    }, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(poll);
+    };
+  }, [currentChatId]);
+
+  useEffect(() => {
+    if (activeChatLiveLocations.length === 0) return;
+    const tick = window.setInterval(() => {
+      const now = Date.now();
+      setLiveLocNowMs(now);
+      setActiveChatLiveLocations((prev) => {
+        const next = prev.filter((item) => !isExpiresAtExpired(item.expiresAtMs, now));
+        return next.length === prev.length ? prev : next;
+      });
+    }, 1000);
+    return () => window.clearInterval(tick);
+  }, [activeChatLiveLocations.length]);
 
   const activeMessages = useMemo(() => {
     if (!currentChatId) return [];
@@ -1790,6 +1911,37 @@ export function ChatWorkspace() {
     });
   }, [activeMessages, activeScreen, markMessageRead, userProfile?.uid]);
 
+  // Auto-play realistic receiver ambient display effects (Rain on glass, Good Morning Sunrise,
+  // Good Night starry sky) smoothly once when opening/receiving matching incoming messages.
+  useEffect(() => {
+    if (
+      (activeScreen !== 'individual_chat' && activeScreen !== 'group_chat') ||
+      !currentChatId ||
+      !userProfile?.uid ||
+      activeMessages.length === 0
+    ) {
+      return;
+    }
+    const myUid = userProfile.uid;
+    const recentIncoming = [...activeMessages]
+      .slice(-6)
+      .reverse()
+      .find((msg) => {
+        if (!msg || msg.senderId === myUid) return false;
+        if (messageMetaMap[msg.messageId]?.deletedForEveryone) return false;
+        if (playedReceiverAmbientIdsRef.current.has(msg.messageId)) return false;
+        const candidateText = `${msg.originalText || ''}`.trim();
+        if (!candidateText) return false;
+        return Boolean(detectReceiverAmbientEffect(candidateText));
+      });
+
+    if (!recentIncoming) return;
+    const effect = detectReceiverAmbientEffect(recentIncoming.originalText || '');
+    if (!effect) return;
+    playedReceiverAmbientIdsRef.current.add(recentIncoming.messageId);
+    launchFullScreenEffectOverlay(effect, (recentIncoming.originalText || '').trim().slice(0, 4));
+  }, [activeMessages, activeScreen, currentChatId, launchFullScreenEffectOverlay, messageMetaMap, userProfile?.uid]);
+
   useEffect(() => {
     if (activeScreen === 'individual_chat' || activeScreen === 'group_chat') {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -1960,7 +2112,11 @@ export function ChatWorkspace() {
     }
   };
 
-  const handleSendSticker = async (sticker: string, soundmojiId?: string) => {
+  const handleSendSticker = async (
+    sticker: string,
+    soundmojiId?: string,
+    explicitEffect?: FullScreenEffectType
+  ) => {
     if (!currentChatId) return;
     setChatActionError(null);
     const participantIds =
@@ -1975,7 +2131,7 @@ export function ChatWorkspace() {
       setRecentEmojis(recordRecentEmoji(sticker.trim()));
     }
 
-    const detectedEffect = detectFullScreenEmojiEffect(sticker);
+    const detectedEffect = explicitEffect || detectFullScreenEmojiEffect(sticker);
     if (soundmojiId) {
       playSoundmojiAudio(soundmojiId);
     }
@@ -2000,6 +2156,51 @@ export function ChatWorkspace() {
       });
     } catch (err) {
       setChatActionError(err instanceof Error ? err.message : 'Unable to send sticker.');
+    }
+  };
+
+  const handleSelectPkExclusiveMoment = async (moment: PkExclusiveMomentEmoji) => {
+    if (pkMomentSendMode === 'normal') {
+      setMessageInput((prev) =>
+        prev.trim().length > 0 ? `${prev.trimEnd()} ${moment.normalText}` : moment.normalText
+      );
+      setShowStickers(false);
+      return;
+    }
+
+    if (!currentChatId) return;
+    setChatActionError(null);
+    const participantIds =
+      activeScreen === 'group_chat'
+        ? activeGroupChat?.memberIds || [userProfile?.uid || '']
+        : activeDirectChat?.participantIds || [userProfile?.uid || ''];
+    setShowStickers(false);
+    setSkinTonePickerTarget(null);
+    setEmojiSearchQuery('');
+
+    const effectToTrigger = moment.effect || detectFullScreenEmojiEffect(moment.animatedText);
+    spawnViberEmoji(moment.glyph);
+    if (effectToTrigger && userProfile?.uid) {
+      launchFullScreenEffectOverlay(effectToTrigger, moment.glyph);
+      void triggerChatEffectInRtdb(currentChatId, {
+        effectType: effectToTrigger,
+        emoji: moment.glyph,
+        senderUid: userProfile.uid,
+      });
+    }
+
+    try {
+      await sendMessage({
+        chatId: currentChatId,
+        chatType: activeScreen === 'group_chat' ? 'group' : 'direct',
+        participantIds,
+        text: moment.animatedText,
+        messageType: 'text',
+        e2eeEnabled:
+          activeScreen === 'individual_chat' ? Boolean(activeDirectChat?.e2eeEnabled) : false,
+      });
+    } catch (err) {
+      setChatActionError(err instanceof Error ? err.message : 'Unable to send PK Moment.');
     }
   };
 
@@ -2158,7 +2359,7 @@ export function ChatWorkspace() {
 
   const sendLocationToChat = async (
     mode: 'current' | 'live_8h',
-    override?: { lat: number; lng: number; label?: string }
+    override?: { lat: number; lng: number; label?: string; expiresAtMs?: number }
   ) => {
     const targetChatId = currentChatId || directChats[0]?.chatId || groupChats[0]?.groupId || null;
     if (!targetChatId) {
@@ -2176,12 +2377,30 @@ export function ChatWorkspace() {
           ? `Live Location · Route Tracking (8h)`
           : `Current Location · GPS Pin`)
       ).replace(/\|/g, '-');
-      const payload = `[PK_LOC|${coords.lat.toFixed(5)}|${coords.lng.toFixed(5)}|${mode}|${cleanLabel}]`;
+      const liveExpiresAtMs =
+        mode === 'live_8h'
+          ? override?.expiresAtMs || Date.now() + 8 * 60 * 60 * 1000
+          : undefined;
+      const payload = liveExpiresAtMs
+        ? `[PK_LOC|${coords.lat.toFixed(5)}|${coords.lng.toFixed(5)}|${mode}|${cleanLabel}|${liveExpiresAtMs}]`
+        : `[PK_LOC|${coords.lat.toFixed(5)}|${coords.lng.toFixed(5)}|${mode}|${cleanLabel}]`;
       const targetDirect = directChats.find((c) => c.chatId === targetChatId);
       const targetGroup = groupChats.find((g) => g.groupId === targetChatId);
       const participantIds = targetGroup
         ? targetGroup.memberIds
         : targetDirect?.participantIds || [userProfile?.uid || ''];
+
+      if (mode === 'live_8h' && liveExpiresAtMs) {
+        void upsertLiveLocationToSupabase({
+          userId: userProfile?.uid || 'pkchat_user',
+          userName: userProfile?.fullName || 'PK Chat User',
+          chatId: targetChatId,
+          latitude: coords.lat,
+          longitude: coords.lng,
+          label: cleanLabel,
+          expiresAtMs: liveExpiresAtMs,
+        });
+      }
 
       await sendMessage({
         chatId: targetChatId,
@@ -2190,6 +2409,7 @@ export function ChatWorkspace() {
         text: payload,
         messageType: 'text',
         e2eeEnabled: Boolean(targetDirect?.e2eeEnabled),
+        ...(mode === 'live_8h' ? { burnAfterSeconds: 8 * 60 * 60 } : {}),
       });
 
       if (mode === 'live_8h' && !override) {
@@ -4710,6 +4930,67 @@ export function ChatWorkspace() {
               </div>
             </button>
           )}
+          {/* Dedicated Separate Read-Only Chat Box: PK Emergency Alert Official (Gov, Quake, Tsunami, Weather, NASA & Virus/Medical) */}
+          {chatFilter !== 'groups' &&
+            (chatFilter !== 'unread' || unreadEmergencyAlertCount > 0) && (() => {
+              const latestEmergency = globalEmergencyAlerts[0] || null;
+              const latestBadge = latestEmergency
+                ? getEmergencyAlertCategoryLabel(latestEmergency, emergencyAlertLang)
+                : null;
+              const latestPlace = latestEmergency
+                ? [latestEmergency.country, latestEmergency.region]
+                    .filter((p, idx, arr) => {
+                      const clean = (p || '').trim();
+                      if (!clean) return false;
+                      return idx === 0 || clean.toLowerCase() !== (arr[0] || '').trim().toLowerCase();
+                    })
+                    .join(' · ')
+                : '';
+              return (
+                <button
+                  type="button"
+                  onClick={openEmergencyAlertInboxAndMarkRead}
+                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                    <div className="relative shrink-0">
+                      <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0284c7] via-[#0369a1] to-rose-600 text-white flex items-center justify-center shadow-xs">
+                        <ShieldAlert className="w-6 h-6" />
+                      </div>
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-rose-500 border-2 border-white dark:border-[#111B21]"
+                      />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
+                        {PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓
+                      </p>
+                      <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
+                        {latestEmergency && latestBadge
+                          ? `${latestBadge.emoji} ${latestPlace ? `${latestPlace} — ` : ''}${latestEmergency.title}`
+                          : '🚨 Gov · 🌋 Quake · 🌊 Tsunami · 🛰️ NASA · 🦠 Virus & 🏥 Medical Alerts'}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+                    <span className="text-[12px] font-medium text-[#0284C7] dark:text-[#38BDF8] tabular-nums">
+                      {latestEmergency
+                        ? formatMessengerAlertTimeLabel(latestEmergency.issuedAt)
+                        : 'Live'}
+                    </span>
+                    {unreadEmergencyAlertCount > 0 && (
+                      <span
+                        aria-label={`${unreadEmergencyAlertCount} unread emergency alerts`}
+                        className="bg-gradient-to-br from-rose-500 to-rose-600 text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-xs"
+                      >
+                        {unreadEmergencyAlertCount}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })()}
           {chatFilter !== 'groups' &&
             directChats
               .map((chat) => {
@@ -5003,8 +5284,11 @@ export function ChatWorkspace() {
           initialLng={wazeModalState.initialLng}
           initialDestinationName={wazeModalState.initialDestinationName}
           initialMode={wazeModalState.initialMode}
-          onShareLocationToChat={({ lat, lng, mode, label }) =>
-            sendLocationToChat(mode, { lat, lng, label })
+          chatId={currentChatId || undefined}
+          userId={userProfile?.uid}
+          userName={userProfile?.fullName}
+          onShareLocationToChat={({ lat, lng, mode, label, expiresAtMs }) =>
+            sendLocationToChat(mode, { lat, lng, label, expiresAtMs })
           }
         />
 
@@ -5142,6 +5426,126 @@ export function ChatWorkspace() {
 
               <div className="px-4 py-3 bg-[#dff1ff]/90 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] text-[11px] text-center text-slate-600 dark:text-[#8696a0]">
                 🔒 Official Read-Only System Thread · Replies &amp; user blocking disabled · All alerts auto-marked read
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Dedicated Global Emergency Alert Chat Box: PK Emergency Alert Official */}
+        {emergencyAlertInboxOpen && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="PK Emergency Alert Official Chat Box"
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
+          >
+            <div className="max-w-lg w-full max-h-[88vh] flex flex-col rounded-3xl bg-[#e3f3ff]/95 dark:bg-[#111b21] backdrop-blur-2xl border border-[#7dd3fc] dark:border-[#2a3942] shadow-2xl overflow-hidden">
+              {/* Classic Blue Official Chat Header + Instant தமிழ் / English / සිංහල Switcher */}
+              <div className="px-4 py-3.5 bg-[#0284c7] dark:bg-[#202c33] text-white space-y-2.5">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#38bdf8] via-[#0284c7] to-rose-600 text-white flex items-center justify-center shrink-0 border border-white/25">
+                      <ShieldAlert className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-bold flex items-center gap-1.5 truncate">
+                        <span>{PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓</span>
+                      </h3>
+                      <p className="text-[11px] text-sky-100/90 truncate">
+                        🚨 Gov · 🌋 Quake · 🌊 Tsunami · 🛰️ NASA · 🦠 Virus &amp; 🏥 Medical
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEmergencyAlertInboxOpen(false)}
+                    className="p-1.5 rounded-xl hover:bg-white/15 shrink-0"
+                    aria-label="Close PK Emergency Alert Official"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                {/* Top Global Language Switcher: தமிழ் | English | සිංහල */}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-sky-100/90 font-medium">
+                    Global Live Alerts ({globalEmergencyAlerts.length})
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Emergency Alert Chat Language Switcher"
+                    className="inline-flex items-center gap-1 rounded-xl bg-white/15 p-0.5 border border-white/20"
+                  >
+                    {EMERGENCY_CHANNEL_PRIMARY_LANGUAGES.map((lang) => {
+                      const active = emergencyAlertLang === lang.code;
+                      return (
+                        <button
+                          key={lang.code}
+                          type="button"
+                          onClick={() => setEmergencyAlertLang(lang.code)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                            active
+                              ? 'bg-white text-[#0284c7] shadow-xs'
+                              : 'text-white/90 hover:bg-white/15'
+                          }`}
+                        >
+                          {lang.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Chat Wallpaper + Sequential Incoming Chat Bubbles */}
+              <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#dff1ff] dark:bg-[#0b141a]">
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none select-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
+                >
+                  <img
+                    src={userSettings?.customWallpaperData || activeWallpaper.imageUrl}
+                    alt=""
+                    loading="eager"
+                    decoding="async"
+                    className="w-full h-full object-contain object-center opacity-45 dark:opacity-25"
+                    referrerPolicy="no-referrer"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-b from-[#e8f6ff]/55 via-[#dff1ff]/40 to-[#e8f6ff]/60 dark:from-slate-950/70 dark:via-slate-950/60 dark:to-slate-950/75" />
+                </div>
+
+                <div className="relative z-10 p-3.5 sm:p-4 overflow-y-auto space-y-2.5 flex-1">
+                  <MessengerDisasterAlerts
+                    variant="chat_message"
+                    showAllGlobal
+                    showEmptyState
+                    maxVisible={50}
+                    selectedLanguage={emergencyAlertLang}
+                    onLanguageChange={setEmergencyAlertLang}
+                    onOpenSos={() => {
+                      setEmergencyAlertInboxOpen(false);
+                      setActiveScreen('sos_emergency');
+                    }}
+                  />
+                </div>
+              </div>
+
+              {/* Read-Only Emergency Broadcast Channel Footer */}
+              <div className="px-4 py-2.5 bg-[#dff1ff]/95 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-[#8696a0]">
+                <span className="truncate">
+                  🔒 Verified Active Alerts Only · Global Realtime Channel
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmergencyAlertInboxOpen(false);
+                    setActiveScreen('sos_emergency');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold shrink-0 inline-flex items-center gap-1"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>SOS</span>
+                </button>
               </div>
             </div>
           </div>
@@ -5839,13 +6243,19 @@ export function ChatWorkspace() {
                 </div>
               )}
 
-              {/* Synchronized Ambient Chat Effects Overlay (Raindrops & Trickles, Good Night Moon & Starlight, Hearts, Confetti, Sparks — Synced to BOTH users via RTDB, never blocks chat controls) */}
+              {/* Synchronized Ambient Chat Effects Overlay (Raindrops & Glass Trickles, Good Morning Sunrise, Good Night Moon & Starlight, Car Arriving, Hearts, Confetti, Sparks — Synced to BOTH users & auto-closes cleanly without blocking chat controls) */}
               {activeEffectOverlay && (
                 <div
                   key={activeEffectOverlay.id}
                   aria-hidden="true"
                   data-ambient-effect={activeEffectOverlay.type}
-                  className={`pointer-events-none fixed inset-0 z-[68] overflow-hidden animate-pk-ambient-veil bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`}
+                  className={`pointer-events-none fixed inset-0 z-[68] overflow-hidden ${
+                    activeEffectOverlay.type === 'rain' ||
+                    activeEffectOverlay.type === 'sunrise' ||
+                    activeEffectOverlay.type === 'night'
+                      ? 'animate-pk-ambient-veil-long'
+                      : 'animate-pk-ambient-veil'
+                  } bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`}
                 >
                   {activeEffectOverlay.type === 'rain' ? (
                     <>
@@ -5886,6 +6296,44 @@ export function ChatWorkspace() {
                               animationDelay: `${delaySec}s`,
                             }}
                           />
+                        );
+                      })}
+                    </>
+                  ) : activeEffectOverlay.type === 'sunrise' ? (
+                    <>
+                      {/* Spreading Golden-Sky Morning Sunlight Rays */}
+                      <div
+                        className="animate-pk-sunrise-rays absolute left-1/2 bottom-0 w-[135vw] max-w-[920px] aspect-square rounded-full"
+                        style={{
+                          background:
+                            'radial-gradient(circle at 50% 62%, rgba(254,240,138,0.68) 0%, rgba(251,191,36,0.36) 28%, rgba(251,146,60,0.16) 54%, rgba(56,189,248,0) 76%)',
+                        }}
+                      />
+                      {/* Rising Warm Sunrise Orb */}
+                      <div className="animate-pk-sunrise-orb absolute left-1/2 bottom-16 flex items-center justify-center">
+                        <div className="w-40 h-40 sm:w-52 sm:h-52 rounded-full bg-gradient-to-t from-orange-400/75 via-amber-300/85 to-yellow-100/95 blur-xl absolute" />
+                        <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-gradient-to-b from-yellow-100 via-amber-300 to-orange-400 shadow-[0_0_52px_rgba(251,191,36,0.92)] flex items-center justify-center">
+                          <span className="pk-emoji-glyph text-5xl sm:text-6xl select-none drop-shadow-[0_0_16px_rgba(255,255,255,0.9)]">
+                            ☀️
+                          </span>
+                        </div>
+                      </div>
+                      {/* Floating Morning Light Motes */}
+                      {Array.from({ length: 16 }).map((_, idx) => {
+                        const leftPct = 8 + ((idx * 17 + (idx % 3) * 6) % 84);
+                        const delayMs = (idx % 6) * 190;
+                        const sym = idx % 3 === 0 ? '✨' : idx % 3 === 1 ? '🌤️' : '🌅';
+                        return (
+                          <span
+                            key={`${activeEffectOverlay.id}_sun_${idx}`}
+                            className="animate-pk-heart-rise pk-emoji-glyph absolute bottom-10 text-2xl sm:text-3xl select-none drop-shadow-[0_0_10px_rgba(251,191,36,0.75)]"
+                            style={{
+                              left: `${leftPct}%`,
+                              animationDelay: `${delayMs}ms`,
+                            }}
+                          >
+                            {sym}
+                          </span>
                         );
                       })}
                     </>
@@ -5933,6 +6381,28 @@ export function ChatWorkspace() {
                           }}
                         />
                       ))}
+                    </>
+                  ) : activeEffectOverlay.type === 'arrive' ? (
+                    <>
+                      {/* PK Chat Exclusive Car Arriving ("வந்தேன்") Drive-Across Banner */}
+                      <div className="absolute inset-x-0 bottom-28 sm:bottom-32 h-24 flex items-center">
+                        <div className="absolute inset-x-0 bottom-2 h-[2px] bg-gradient-to-r from-transparent via-sky-300/80 to-transparent" />
+                        <div className="animate-pk-car-arrive flex items-center gap-2">
+                          <div className="w-16 h-6 rounded-full bg-gradient-to-l from-amber-200/80 via-sky-200/45 to-transparent blur-md -mr-5" />
+                          <span className="pk-emoji-glyph text-5xl sm:text-6xl drop-shadow-[0_6px_16px_rgba(2,132,199,0.55)] select-none">
+                            {activeEffectOverlay.emoji.includes('🏍')
+                              ? '🏍️💨'
+                              : activeEffectOverlay.emoji.includes('🚙')
+                                ? '🚙📍'
+                                : '🚗💨'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="absolute inset-x-0 bottom-20 flex justify-center">
+                        <span className="px-4 py-1.5 rounded-full bg-[#0284c7]/90 text-white text-xs font-bold shadow-lg border border-white/50 backdrop-blur-md">
+                          🚗 வந்தேன்! · On the way
+                        </span>
+                      </div>
                     </>
                   ) : (
                     Array.from({ length: 18 }).map((_, idx) => {
@@ -6042,6 +6512,57 @@ export function ChatWorkspace() {
             )}
             {/* Country Emergency Alerts Delivered as Regular PK Chat Official Messages Inside the Chat Box */}
             <MessengerDisasterAlerts variant="chat_message" maxVisible={2} />
+            {/* Auto-Expiring Active Live Locations Banner (from Supabase `live_locations`) */}
+            {activeChatLiveLocations
+              .filter((loc) => !isExpiresAtExpired(loc.expiresAtMs, liveLocNowMs))
+              .map((loc) => (
+                <div
+                  key={loc.id}
+                  className="p-3 rounded-2xl bg-[#0b141a] text-white border border-[#38bdf8]/60 flex flex-wrap items-center justify-between gap-2 text-xs shadow-sm"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Radio className="w-4 h-4 text-[#38bdf8] shrink-0 animate-pulse" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#38bdf8] truncate">
+                        Live Location · {loc.userName}
+                      </p>
+                      <p className="text-[11px] font-mono text-[#8696a0] tabular-nums">
+                        {loc.latitude.toFixed(5)}, {loc.longitude.toFixed(5)} · Expires in{' '}
+                        {formatCountdownMs(loc.expiresAtMs - liveLocNowMs)}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setWazeModalState({
+                          open: true,
+                          initialLat: loc.latitude,
+                          initialLng: loc.longitude,
+                          initialDestinationName: loc.label || `Live Location (${loc.userName})`,
+                          initialMode: 'live_8h',
+                        })
+                      }
+                      className="px-2.5 py-1.5 rounded-lg bg-[#0084ff] hover:bg-blue-600 text-white text-[11px] font-bold"
+                    >
+                      Track
+                    </button>
+                    {loc.userId === userProfile?.uid && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await stopLiveLocationInSupabase(loc.id);
+                          setActiveChatLiveLocations((prev) => prev.filter((item) => item.id !== loc.id));
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold"
+                      >
+                        Stop
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
             {activeMessages.length === 0 ? (
               <div className="p-6 rounded-2xl bg-[#e3f3ff]/55 dark:bg-slate-900/75 backdrop-blur-md border border-white/65 dark:border-slate-800 text-center text-sm font-medium text-slate-900 dark:text-slate-200 shadow-xs">
                 Send a message, photo, or document below to start chatting. All messages translate automatically.
@@ -6573,6 +7094,21 @@ export function ChatWorkspace() {
                         }
                         const locPayload = parsePkLocationPayload(baseOriginal);
                         if (locPayload) {
+                          const effectiveLiveExpiryMs =
+                            locPayload.mode === 'live_8h'
+                              ? locPayload.expiresAtMs ||
+                                msg.expiresAtMs ||
+                                (typeof msg.createdAt === 'string' && Number.isFinite(Date.parse(msg.createdAt))
+                                  ? Date.parse(msg.createdAt) + 8 * 60 * 60 * 1000
+                                  : undefined)
+                              : undefined;
+                          if (
+                            locPayload.mode === 'live_8h' &&
+                            effectiveLiveExpiryMs &&
+                            isExpiresAtExpired(effectiveLiveExpiryMs)
+                          ) {
+                            return null;
+                          }
                           return (
                             <div className="p-3 rounded-xl bg-[#0b141a] text-white border border-[#38bdf8]/60 space-y-2">
                               <div className="flex items-center justify-between gap-2">
@@ -6588,6 +7124,11 @@ export function ChatWorkspace() {
                                       : 'Current GPS Location Pin'}
                                   </span>
                                 </span>
+                                {locPayload.mode === 'live_8h' && effectiveLiveExpiryMs && (
+                                  <span className="text-[10px] font-mono text-sky-300 tabular-nums">
+                                    {formatCountdownMs(effectiveLiveExpiryMs - Date.now())}
+                                  </span>
+                                )}
                               </div>
                               <p className="text-xs text-slate-200">{locPayload.label}</p>
                               <p className="text-[11px] font-mono text-[#8696a0] tabular-nums">
@@ -6674,9 +7215,39 @@ export function ChatWorkspace() {
                           );
                         }
                         return (
-                          <p className="text-[15px] leading-[1.4] whitespace-pre-wrap break-words">
-                            {displayedText}
-                          </p>
+                          <div className="space-y-1">
+                            <p className="text-[15px] leading-[1.4] whitespace-pre-wrap break-words">
+                              {displayedText}
+                            </p>
+                            {matchingAmbient &&
+                              (matchingAmbient === 'rain' ||
+                                matchingAmbient === 'sunrise' ||
+                                matchingAmbient === 'night' ||
+                                matchingAmbient === 'arrive') && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    launchFullScreenEffectOverlay(
+                                      matchingAmbient,
+                                      displayedText.trim().slice(0, 6)
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0284c7]/15 hover:bg-[#0284c7]/25 dark:bg-sky-400/20 text-[10px] font-bold text-[#0369a1] dark:text-[#7dd3fc] transition-colors"
+                                  title="Replay ambient display effect"
+                                >
+                                  <span>
+                                    {matchingAmbient === 'rain'
+                                      ? '🌧️'
+                                      : matchingAmbient === 'sunrise'
+                                        ? '🌅'
+                                        : matchingAmbient === 'night'
+                                          ? '🌙'
+                                          : '🚗'}
+                                  </span>
+                                  <span>Replay Effect</span>
+                                </button>
+                              )}
+                          </div>
                         );
                       })()}
 
@@ -7457,6 +8028,7 @@ export function ChatWorkspace() {
                 <div className="flex items-center gap-1.5 overflow-x-auto">
                   {(
                     [
+                      { id: 'pk_moments', label: '🚗 PK Moments' },
                       { id: '3d', label: '✨ 3D Live Emojis' },
                       { id: 'soundmojis', label: '🔊 Soundmojis' },
                       { id: 'emojis', label: '😊 Emojis' },
@@ -7540,10 +8112,82 @@ export function ChatWorkspace() {
                 </div>
               )}
 
+              {emojiPickerTab === 'pk_moments' && (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
+                      PK Chat Exclusive Daily Moments — works in Normal &amp; Animation modes:
+                    </p>
+                    <div
+                      role="group"
+                      aria-label="PK Moments send mode"
+                      className="inline-flex items-center rounded-xl bg-white/85 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 p-0.5 text-[11px] font-bold"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setPkMomentSendMode('normal')}
+                        className={`px-2.5 py-1 rounded-lg transition-colors ${
+                          pkMomentSendMode === 'normal'
+                            ? 'bg-[#0284c7] text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-[#0284c7]'
+                        }`}
+                      >
+                        Normal Emoji
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPkMomentSendMode('animated')}
+                        className={`px-2.5 py-1 rounded-lg transition-colors ${
+                          pkMomentSendMode === 'animated'
+                            ? 'bg-[#0284c7] text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-[#0284c7]'
+                        }`}
+                      >
+                        ✨ Animation
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-1">
+                    {PK_EXCLUSIVE_MOMENTS.map((moment) => (
+                      <button
+                        key={moment.id}
+                        type="button"
+                        onClick={() => void handleSelectPkExclusiveMoment(moment)}
+                        className="p-2.5 rounded-2xl bg-[#eef8ff]/95 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0284c7] flex flex-col items-start gap-0.5 text-left transition-transform hover:scale-[1.02] active:scale-95 shadow-xs"
+                        aria-label={`${moment.label} (${pkMomentSendMode === 'normal' ? 'insert normal text' : 'send animated moment'})`}
+                        title={
+                          pkMomentSendMode === 'normal'
+                            ? `Insert: ${moment.normalText}`
+                            : `Send with animation: ${moment.animatedText}`
+                        }
+                      >
+                        <div className="w-full flex items-center justify-between gap-1">
+                          <span className="pk-emoji-glyph text-2xl leading-none">
+                            {moment.glyph}
+                          </span>
+                          {moment.effect && (
+                            <span className="px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-[9px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
+                              {pkMomentSendMode === 'animated' ? 'LIVE FX' : 'FX'}
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-full mt-0.5">
+                          {moment.label}
+                        </span>
+                        <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-full">
+                          {moment.sublabel}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {emojiPickerTab === '3d' && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-                    Tap to send clean box-free emojis (🌧️ 🌦️ ⛈️ rain · 🌙 😴 🌟 ✨ night · ❤️ 🎉 🔥 sync effects on both phones · Hold gestures like 🖕 for skin tones!)
+                    Tap to send clean box-free emojis (🌧️ rain · 🌅 sunrise · 🌙 night · 🚗 வந்தேன் · ❤️ 🎉 🔥 sync effects on both phones · Hold gestures like 🖕 for skin tones!)
                   </p>
                   <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
                     {THREE_D_LIVE_EMOJIS.map((item) => {
@@ -7590,7 +8234,7 @@ export function ChatWorkspace() {
                               return;
                             }
                             spawnViberEmoji(displayEmoji);
-                            void handleSendSticker(displayEmoji);
+                            void handleSendSticker(displayEmoji, undefined, item.effect);
                           }}
                           className="relative min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5 select-none"
                           aria-label={`Send ${item.label} emoji ${displayEmoji}`}
@@ -8365,8 +9009,11 @@ export function ChatWorkspace() {
         initialLng={wazeModalState.initialLng}
         initialDestinationName={wazeModalState.initialDestinationName}
         initialMode={wazeModalState.initialMode}
-        onShareLocationToChat={({ lat, lng, mode, label }) =>
-          sendLocationToChat(mode, { lat, lng, label })
+        chatId={currentChatId || undefined}
+        userId={userProfile?.uid}
+        userName={userProfile?.fullName}
+        onShareLocationToChat={({ lat, lng, mode, label, expiresAtMs }) =>
+          sendLocationToChat(mode, { lat, lng, label, expiresAtMs })
         }
       />
 

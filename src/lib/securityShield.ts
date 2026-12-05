@@ -783,15 +783,22 @@ const VERIFIED_GOV_HOST_SUFFIXES = [
   'gdacs.org',
   'meteo.gov.lk',
   'dmc.gov.lk',
+  'health.gov.lk',
+  'epid.gov.lk',
   'mausam.imd.gov.in',
   'ndma.gov.in',
+  'mohfw.gov.in',
   'metoffice.gov.uk',
+  'nhs.uk',
   'bom.gov.au',
   'jma.go.jp',
   'bmkg.go.id',
   'met.gov.my',
   'weather.gc.ca',
   'fema.gov',
+  'who.int',
+  'cdc.gov',
+  'ecdc.europa.eu',
 ];
 
 export function isVerifiedOfficialDisasterAgency(
@@ -831,6 +838,10 @@ export function isVerifiedOfficialDisasterAgency(
     'usgs earthquake hazards program',
     'noaa national weather service',
     'nasa eonet earth observatory',
+    'world health organization',
+    'who disease outbreak news',
+    'cdc public health alerts',
+    'ministry of health',
     'national disaster management authority',
     'department of meteorology',
     'disaster management centre',
@@ -843,7 +854,7 @@ export function isVerifiedOfficialDisasterAgency(
   ];
   const isGovName =
     trustedAgencyNames.some((n) => lowerName === n || lowerName.startsWith(`${n} `)) ||
-    /\b(meteorology|meteorological|disaster management|geological survey|national weather service|civil defence|civil defense|emergency management)\b/i.test(
+    /\b(meteorology|meteorological|disaster management|geological survey|national weather service|civil defence|civil defense|emergency management|world health organization|ministry of health|public health|epidemiology|disease control)\b/i.test(
       lowerName
     );
 
