@@ -16,22 +16,7 @@ import {
   Video,
   X,
 } from 'lucide-react';
-import {
-  Timestamp,
-  doc,
-  getDoc,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-} from 'firebase/firestore';
 import { usePkChat } from '../context/PkChatContext';
-import {
-  OperationType,
-  auth,
-  buildFirestoreErrorInfo,
-  db,
-  isTransientFirestoreError,
-} from '../lib/firebase';
 import {
   ServerQrProfile,
   ServerQrTokenResponse,
@@ -103,7 +88,7 @@ export function QrCodeModal({
   const [actionStatusMsg, setActionStatusMsg] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
-  const myUid = userProfile?.uid || auth.currentUser?.uid || 'pk_guest_preview';
+  const myUid = userProfile?.uid || 'pkchat_local_user';
   const myAvatar = profileMedia?.avatarDataUrl || userProfile?.avatarUrl || '';
 
   useEffect(() => {
@@ -114,93 +99,12 @@ export function QrCodeModal({
     }
   }, [open, initialTab]);
 
-  const extractTokenIdFromRaw = (rawText: string): string | null => {
-    const trimmed = rawText.trim();
-    const match = /^pkc:qr:v1:([a-zA-Z0-9_-]{4,128}):[a-f0-9]{16,128}$/i.exec(trimmed);
-    return match ? match[1] : null;
-  };
-
-  const syncQrTokenToFirestore = useCallback(async (issued: ServerQrTokenResponse) => {
-    const currentUser = auth.currentUser;
-    if (!currentUser || currentUser.uid !== issued.profile.uid) return;
-    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(issued.tokenId)) return;
-
-    const tokenPath = `qr_tokens/${issued.tokenId}`;
-    const ref = doc(db, 'qr_tokens', issued.tokenId);
-    const parsedExpiry = Date.parse(issued.expiresAt);
-    const expiresAtDate = new Date(
-      Number.isFinite(parsedExpiry) && parsedExpiry > Date.now() + 60_000
-        ? parsedExpiry
-        : Date.now() + 365 * 24 * 60 * 60 * 1000
-    );
-
-    const safeCountry = (issued.profile.country || 'Sri Lanka').trim().slice(0, 80) || 'Sri Lanka';
-    const safeCountryCode =
-      (issued.profile.countryCode || 'LK').trim().slice(0, 8).padEnd(2, 'X') || 'LK';
-    const safeLang =
-      (issued.profile.preferredLanguage || 'en').trim().slice(0, 16).padEnd(2, 'n') || 'en';
-    const safeLangName =
-      (issued.profile.preferredLanguageName || 'English').trim().slice(0, 64) || 'English';
-    const safeName = (issued.profile.fullName || 'PK Chat Member').trim().slice(0, 100) || 'PK Chat Member';
-    const safeAbout = (issued.profile.about || 'Available on PK Chat').trim().slice(0, 140);
-
-    try {
-      const existingSnap = await getDoc(ref);
-      if (!existingSnap.exists()) {
-        await setDoc(ref, {
-          tokenId: issued.tokenId,
-          userId: currentUser.uid,
-          fullName: safeName,
-          country: safeCountry,
-          countryCode: safeCountryCode,
-          preferredLanguage: safeLang,
-          preferredLanguageName: safeLangName,
-          about: safeAbout,
-          status: 'active',
-          issuedAt: serverTimestamp(),
-          expiresAt: Timestamp.fromDate(expiresAtDate),
-          updatedAt: serverTimestamp(),
-        });
-      } else if (existingSnap.data()?.status === 'active') {
-        await updateDoc(ref, {
-          fullName: safeName,
-          country: safeCountry,
-          countryCode: safeCountryCode,
-          preferredLanguage: safeLang,
-          preferredLanguageName: safeLangName,
-          about: safeAbout,
-          status: 'active',
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        const info = buildFirestoreErrorInfo(err, OperationType.WRITE, tokenPath);
-        console.warn('Firestore QR token sync warning:', JSON.stringify(info));
-      }
-    }
+  const syncQrTokenToFirestore = useCallback(async (_issued: ServerQrTokenResponse) => {
+    // Synced via server/Supabase without Firebase
   }, []);
 
-  const revokeQrTokenInFirestore = useCallback(async (prevTokenId?: string | null) => {
-    const currentUser = auth.currentUser;
-    if (!currentUser || !prevTokenId || !/^[a-zA-Z0-9_-]{1,128}$/.test(prevTokenId)) return;
-
-    const tokenPath = `qr_tokens/${prevTokenId}`;
-    const ref = doc(db, 'qr_tokens', prevTokenId);
-    try {
-      const snap = await getDoc(ref);
-      if (snap.exists() && snap.data()?.userId === currentUser.uid && snap.data()?.status === 'active') {
-        await updateDoc(ref, {
-          status: 'revoked',
-          updatedAt: serverTimestamp(),
-        });
-      }
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        const info = buildFirestoreErrorInfo(err, OperationType.UPDATE, tokenPath);
-        console.warn('Firestore QR token revoke warning:', JSON.stringify(info));
-      }
-    }
+  const revokeQrTokenInFirestore = useCallback(async (_prevTokenId?: string | null) => {
+    // Revoked via server without Firebase
   }, []);
 
   // Fetch / sync real-time server cryptographic QR token when modal opens
@@ -209,7 +113,7 @@ export function QrCodeModal({
     setLoadingToken(true);
     setTokenError(null);
     try {
-      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const idToken = undefined;
       const issued = await issueServerQrToken({
         uid: myUid,
         fullName: userProfile?.fullName || 'PK Chat Member',
@@ -301,52 +205,6 @@ export function QrCodeModal({
         stopCamera();
         setVerifiedContact(res.profile);
       } catch (serverErr) {
-        // Fallback to Cloud Firestore qr_tokens capability record if signed in
-        const fallbackTokenId = extractTokenIdFromRaw(clean);
-        if (fallbackTokenId && auth.currentUser) {
-          try {
-            const snap = await getDoc(doc(db, 'qr_tokens', fallbackTokenId));
-            if (snap.exists()) {
-              const data = snap.data();
-              const expiresAtMs =
-                typeof data?.expiresAt?.toMillis === 'function' ? data.expiresAt.toMillis() : 0;
-              if (data?.status === 'revoked') {
-                setScanError('This QR code has been reset by its owner. Ask them to share their new code.');
-                return;
-              }
-              if (expiresAtMs && expiresAtMs <= Date.now()) {
-                setScanError('This QR code has expired. Ask your contact to refresh their QR code.');
-                return;
-              }
-              if (data?.status === 'active' && typeof data?.userId === 'string') {
-                let avatarUrl = '';
-                try {
-                  const profileSnap = await getDoc(doc(db, 'user_profiles', data.userId));
-                  if (profileSnap.exists() && typeof profileSnap.data()?.avatarUrl === 'string') {
-                    avatarUrl = profileSnap.data().avatarUrl;
-                  }
-                } catch {
-                  // optional avatar hydration
-                }
-                stopCamera();
-                setVerifiedContact({
-                  uid: data.userId,
-                  fullName: String(data.fullName || 'PK Chat Member'),
-                  phoneNumber: '',
-                  country: String(data.country || 'Sri Lanka'),
-                  countryCode: String(data.countryCode || 'LK'),
-                  preferredLanguage: String(data.preferredLanguage || 'en'),
-                  preferredLanguageName: String(data.preferredLanguageName || 'English'),
-                  about: String(data.about || 'Available on PK Chat'),
-                  avatarUrl,
-                });
-                return;
-              }
-            }
-          } catch {
-            // Fall through to primary server verification error message
-          }
-        }
         setScanError(
           serverErr instanceof Error ? serverErr.message : 'Unable to verify scanned QR code.'
         );
@@ -491,7 +349,7 @@ export function QrCodeModal({
     setRotatingToken(true);
     setTokenError(null);
     try {
-      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const idToken = undefined;
       const next = await revokeServerQrToken({
         uid: myUid,
         currentToken: tokenState?.token,

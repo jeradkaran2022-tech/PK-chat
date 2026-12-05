@@ -629,15 +629,11 @@ async function startServer() {
   });
 
   const readFirebasePublicConfig = (): { projectId?: string; apiKey?: string; oAuthClientId?: string } => {
-    try {
-      const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
-      return JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    } catch {
-      return {};
-    }
+    // Firebase has been completely removed from PK Chat (runs on Supabase + localStorage).
+    return {};
   };
 
-  async function verifyAuthenticatedFirebaseUser(req: express.Request): Promise<{
+  async function verifyAuthenticatedFirebaseUser(_req: express.Request): Promise<{
     ok: boolean;
     status: number;
     uid?: string;
@@ -646,47 +642,11 @@ async function startServer() {
     isAdmin?: boolean;
     error?: string;
   }> {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!token) {
-      return { ok: false, status: 401, error: 'Missing Firebase Authorization Bearer token.' };
-    }
-    const cfg = readFirebasePublicConfig();
-    if (!cfg.apiKey) {
-      return { ok: false, status: 500, error: 'Firebase Web API key is unavailable on server.' };
-    }
-    try {
-      const lookupRes = await fetch(
-        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(cfg.apiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ idToken: token }),
-        }
-      );
-      if (!lookupRes.ok) {
-        return { ok: false, status: 401, error: 'Invalid or expired Firebase ID token.' };
-      }
-      const data = (await lookupRes.json()) as {
-        users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; phoneNumber?: string }>;
-      };
-      const account = data.users?.[0];
-      if (!account?.localId) {
-        return { ok: false, status: 401, error: 'Authenticated Firebase user account not found.' };
-      }
-      const normalizedEmail = (account.email || '').trim().toLowerCase();
-      const isAdmin = Boolean(account.emailVerified && OWNER_EMAIL_ALLOWLIST.has(normalizedEmail));
-      return {
-        ok: true,
-        status: 200,
-        uid: account.localId,
-        email: normalizedEmail,
-        emailVerified: Boolean(account.emailVerified),
-        isAdmin,
-      };
-    } catch {
-      return { ok: false, status: 502, error: 'Unable to verify Firebase credentials.' };
-    }
+    return {
+      ok: false,
+      status: 401,
+      error: 'Firebase authentication has been disabled in PK Chat.',
+    };
   }
 
   async function verifyAdminFirebaseToken(req: express.Request): Promise<{
@@ -2302,20 +2262,19 @@ async function startServer() {
       return;
     }
 
-    // Verify authentic image file magic bytes
+    // Verify authentic image file magic bytes (accept JPEG, PNG, WebP, GIF, BMP, or HEIF/AVIF even if extension/MIME subtype differs)
     const isJpeg = buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
     const isPng =
       buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
     const isWebp =
       buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
       buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    const isGif = buffer.subarray(0, 4).toString('ascii') === 'GIF8';
+    const isBmp = buffer[0] === 0x42 && buffer[1] === 0x4d;
+    const isHeifOrAvif = buffer.subarray(4, 8).toString('ascii') === 'ftyp';
 
-    if (
-      ((declaredSubtype === 'jpeg' || declaredSubtype === 'jpg') && !isJpeg) ||
-      (declaredSubtype === 'png' && !isPng) ||
-      (declaredSubtype === 'webp' && !isWebp)
-    ) {
-      res.status(400).json({ error: 'Image binary signature does not match declared MIME type.' });
+    if (!isJpeg && !isPng && !isWebp && !isGif && !isBmp && !isHeifOrAvif) {
+      res.status(400).json({ error: 'Unsupported or corrupted image file. Please choose a valid photo.' });
       return;
     }
 
@@ -3694,67 +3653,21 @@ async function startServer() {
   const otpStatusCache = new Map<string, { payload: Record<string, unknown>; expiresAt: number }>();
 
   app.get('/api/otp/status', async (req, res) => {
-    const fbCfg = readFirebasePublicConfig();
-    let firebasePhoneEnabled = false;
-    let firebaseBillingRequired = false;
-    let firebaseRegionBlocked = false;
-    let firebaseRateLimited = false;
-    let firebaseProbeCode = 'UNKNOWN';
+    const firebasePhoneEnabled = false;
+    const firebaseBillingRequired = false;
+    const firebaseRegionBlocked = false;
+    const firebaseRateLimited = false;
+    const firebaseProbeCode = 'DISABLED_SUPABASE_MODE';
 
-    // Always probe a synthetic non-personal prefix number for the requested country code
-    // so real user phone numbers never get rate-limited by readiness checks.
     const rawCountry =
       typeof req.query.dialCode === 'string' && /^\+\d{1,4}$/.test(req.query.dialCode.trim())
         ? req.query.dialCode.trim()
         : '+94';
-    const syntheticSuffix = String(81 + (Math.floor(Date.now() / 60_000) % 9)).padStart(2, '0');
-    const syntheticProbePhone = `${rawCountry}7000000${syntheticSuffix}`;
 
     const cached = otpStatusCache.get(rawCountry);
     if (cached && Date.now() < cached.expiresAt) {
       res.json(cached.payload);
       return;
-    }
-
-    if (fbCfg.apiKey) {
-      try {
-        const probeRes = await fetch(
-          `https://identitytoolkit.googleapis.com/v1/accounts:sendVerificationCode?key=${encodeURIComponent(fbCfg.apiKey)}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              phoneNumber: syntheticProbePhone,
-              recaptchaToken: 'probe_readiness_check',
-            }),
-          }
-        );
-        const probeData = (await probeRes.json()) as { error?: { message?: string } };
-        const msg = probeData?.error?.message || '';
-        firebaseProbeCode = msg || `HTTP_${probeRes.status}`;
-
-        if (msg.includes('region enabled') || msg.includes('SMS unable to be sent')) {
-          firebasePhoneEnabled = true;
-          firebaseRegionBlocked = true;
-        } else if (msg === 'OPERATION_NOT_ALLOWED' || msg.startsWith('OPERATION_NOT_ALLOWED')) {
-          firebasePhoneEnabled = false;
-        } else if (msg === 'BILLING_NOT_ENABLED') {
-          firebasePhoneEnabled = true;
-          firebaseBillingRequired = true;
-        } else if (msg.includes('TOO_MANY_ATTEMPTS')) {
-          firebasePhoneEnabled = true;
-          firebaseRateLimited = true;
-        } else if (
-          msg.includes('RECAPTCHA') ||
-          msg.includes('CAPTCHA') ||
-          msg.includes('INVALID_PHONE_NUMBER') ||
-          probeRes.ok
-        ) {
-          firebasePhoneEnabled = true;
-        }
-      } catch (err) {
-        firebaseProbeCode = err instanceof Error ? err.message : 'PROBE_FAILED';
-      }
     }
 
     const twilioSid = process.env.TWILIO_ACCOUNT_SID;
@@ -3773,7 +3686,7 @@ async function startServer() {
     );
 
     const payload = {
-      projectId: fbCfg.projectId || 'pkchat-41ef3',
+      projectId: 'supabase-local',
       probedDialCode: rawCountry,
       firebasePhoneEnabled,
       firebaseBillingRequired,

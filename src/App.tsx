@@ -116,7 +116,7 @@ function PkChatRouter() {
               Opening PK CHAT...
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300">
-              Syncing your profile with Firebase (<span className="font-mono">pkchat-41ef3</span>).
+              Syncing your profile with Supabase &amp; local storage.
             </p>
           </div>
           <button

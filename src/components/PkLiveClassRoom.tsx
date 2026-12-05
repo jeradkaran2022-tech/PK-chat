@@ -21,10 +21,15 @@ import {
   X,
 } from 'lucide-react';
 import {
+  OperationType,
+  auth,
   collection,
+  db,
   deleteDoc,
   doc,
   getDoc,
+  handleFirestoreError,
+  isTransientFirestoreError,
   onSnapshot,
   orderBy,
   query,
@@ -33,13 +38,6 @@ import {
   updateDoc,
   where,
   writeBatch,
-} from 'firebase/firestore';
-import {
-  OperationType,
-  auth,
-  db,
-  handleFirestoreError,
-  isTransientFirestoreError,
 } from '../lib/firebase';
 import { usePkChat } from '../context/PkChatContext';
 import { buildSilentBeautyCssFilter, computeSilentNaturalLightProfile } from '../lib/silentBeautify';

@@ -54,7 +54,6 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { Timestamp } from 'firebase/firestore';
 import {
   BUILT_IN_WALLPAPERS,
   COUNTRIES,
@@ -315,16 +314,35 @@ function applyStylishFont(text: string, style: FontStyleOption): string {
 }
 
 
+function parseAnyTimestampDate(ts: unknown): Date | null {
+  if (!ts) return null;
+  if (ts instanceof Date) return Number.isNaN(ts.getTime()) ? null : ts;
+  if (typeof ts === 'number' && Number.isFinite(ts)) return new Date(ts);
+  if (typeof ts === 'string') {
+    const ms = Date.parse(ts);
+    return Number.isNaN(ms) ? null : new Date(ms);
+  }
+  if (typeof ts === 'object' && ts !== null && typeof (ts as { toDate?: () => Date }).toDate === 'function') {
+    try {
+      return (ts as { toDate: () => Date }).toDate();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 function formatMsgTime(ts: unknown): string {
-  if (ts instanceof Timestamp) {
-    return ts.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const date = parseAnyTimestampDate(ts);
+  if (date) {
+    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   }
   return 'Now';
 }
 
 function formatLastSeenLabel(ts: unknown): string {
-  if (ts instanceof Timestamp) {
-    const date = ts.toDate();
+  const date = parseAnyTimestampDate(ts);
+  if (date) {
     const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const isToday = date.toDateString() === new Date().toDateString();
     return isToday
@@ -1066,11 +1084,12 @@ export function ChatWorkspace() {
   const [chatSecurityToast, setChatSecurityToast] = useState<string | null>(null);
   const [playingMsgId, setPlayingMsgId] = useState<string | null>(null);
 
-  // Home In-App Phone Link widget
+  // Home / Chat List In-App Phone Link widget (localStorage + Supabase)
   const [homePhoneInput, setHomePhoneInput] = useState('');
   const [homePhoneDial, setHomePhoneDial] = useState(selectedCountry.dialCode || '+94');
   const [homePhoneBusy, setHomePhoneBusy] = useState(false);
   const [homePhoneStatus, setHomePhoneStatus] = useState<string | null>(null);
+  const [editingChatListPhone, setEditingChatListPhone] = useState(false);
 
   // Voice note recording state (hands-free lock + pause/resume + pre-send audio preview)
   const [recording, setRecording] = useState(false);
@@ -2338,8 +2357,7 @@ export function ChatWorkspace() {
       startedAtMs: Date.now(),
     };
     (window as unknown as { __pkPendingOutgoingCall?: typeof payload }).__pkPendingOutgoingCall = payload;
-    setActiveScreen(params.callType === 'video' ? 'video_call' : 'audio_call');
-    window.dispatchEvent(new CustomEvent('pkchat-start-outgoing-call', { detail: payload }));
+    window.dispatchEvent(new CustomEvent('pkchat-open-fullscreen-call', { detail: payload }));
   };
 
   const sendRecordedVoiceBlob = async (blob: Blob, previewUrlToRevoke?: string) => {
@@ -2360,21 +2378,7 @@ export function ChatWorkspace() {
       const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
 
       let audioPreviewUrl: string | undefined;
-      // 1. Primary: upload clear voice message audio to Supabase Storage `voice-messages` bucket
-      if (userProfile?.uid && currentChatId) {
-        const supabaseVoice = await uploadVoiceMessageToSupabase({
-          uid: userProfile.uid,
-          chatId: currentChatId,
-          blob,
-          mimeType: blob.type || 'audio/webm',
-        });
-        if (supabaseVoice?.publicUrl) {
-          audioPreviewUrl = supabaseVoice.publicUrl;
-        }
-      }
-
-      // 2. Secondary fallback: RTDB/local storage upload when Supabase bucket is unreachable or offline
-      if (!audioPreviewUrl && userProfile?.uid) {
+      if (userProfile?.uid) {
         try {
           const uploaded = await uploadChatMediaFile({
             uid: userProfile.uid,
@@ -3880,6 +3884,116 @@ export function ChatWorkspace() {
     return (
       <div className="relative min-h-full p-3 sm:p-5 lg:p-8 space-y-3">
         <div className="relative z-10 space-y-3">
+          {/* Compact My Phone Number Display & Save Strip (Supabase + localStorage) */}
+          <div className="rounded-[20px] bg-white/62 dark:bg-white/[0.06] backdrop-blur-[14px] border border-white/85 dark:border-[#00c6ff]/30 px-3.5 py-2.5 shadow-xs">
+            {userAccount?.phoneNumber && !editingChatListPhone ? (
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-7 h-7 rounded-full bg-[#e0f2fe] dark:bg-[#0284c7]/25 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center shrink-0">
+                    <Phone className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-[#0369a1] dark:text-[#7dd3fc] leading-tight">
+                      My Phone Number
+                    </p>
+                    <p
+                      data-testid="pk-saved-phone"
+                      className="text-[14px] font-bold font-mono text-[#0f172a] dark:text-white truncate"
+                    >
+                      {userAccount.phoneNumber}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHomePhoneInput(userAccount.phoneNumber || '');
+                    setHomePhoneStatus(null);
+                    setEditingChatListPhone(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-[#e0f2fe] hover:bg-[#bae6fd] dark:bg-[#0284c7]/25 dark:hover:bg-[#0284c7]/35 text-[#0369a1] dark:text-[#7dd3fc] text-xs font-semibold transition-colors shrink-0"
+                >
+                  Edit
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  setHomePhoneBusy(true);
+                  setHomePhoneStatus(null);
+                  try {
+                    await linkPhoneForDiscovery(homePhoneInput, true, homePhoneDial);
+                    setHomePhoneInput('');
+                    setEditingChatListPhone(false);
+                    setHomePhoneStatus(null);
+                  } catch (err) {
+                    setHomePhoneStatus(
+                      err instanceof Error ? err.message : 'Unable to save phone number.'
+                    );
+                  } finally {
+                    setHomePhoneBusy(false);
+                  }
+                }}
+                className="space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold text-[#0369a1] dark:text-[#7dd3fc] flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8]" />
+                    <span>Save Your Phone Number</span>
+                  </span>
+                  {userAccount?.phoneNumber && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingChatListPhone(false);
+                        setHomePhoneStatus(null);
+                      }}
+                      className="text-[11px] font-semibold text-[#475569] hover:text-[#0f172a] dark:text-slate-300"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Country dial code"
+                    value={homePhoneDial}
+                    onChange={(e) => setHomePhoneDial(e.target.value)}
+                    className="px-2 py-2 rounded-xl bg-[#f0f9ff] dark:bg-slate-900 border border-[#bae6fd] dark:border-slate-700 text-xs font-mono text-[#0f172a] dark:text-white shrink-0"
+                  >
+                    {COUNTRIES.map((c) => (
+                      <option key={c.code} value={c.dialCode}>
+                        {c.flag} {c.dialCode}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    id="pk-phone-input"
+                    type="tel"
+                    inputMode="tel"
+                    value={homePhoneInput}
+                    onChange={(e) => setHomePhoneInput(e.target.value)}
+                    placeholder="Enter phone number (e.g. 071 786 0693)"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#f0f9ff] dark:bg-slate-900 border border-[#bae6fd] dark:border-slate-700 text-xs font-mono text-[#0f172a] dark:text-white placeholder:text-[#64748b] focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={homePhoneBusy || !homePhoneInput.trim()}
+                    className="px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white text-xs font-semibold transition-colors shrink-0"
+                  >
+                    {homePhoneBusy ? 'Saving...' : 'Save'}
+                  </button>
+                </div>
+                {homePhoneStatus && (
+                  <p className="text-[11px] font-medium text-[#b91c1c] dark:text-rose-300">
+                    {homePhoneStatus}
+                  </p>
+                )}
+              </form>
+            )}
+          </div>
+
           {/* Primary Glass Search Bar + Desktop Quick Create Actions */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <div className="relative flex-1 max-w-xl">

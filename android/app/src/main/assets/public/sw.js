@@ -90,7 +90,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "ee861da65f8980f72d17dd59e47c91f7"
   }, {
     "url": "index.html",
-    "revision": "f682de402911da7853a4d8704563c45e"
+    "revision": "bfc0805c71727668fb9edd57070cf1a3"
   }, {
     "url": "icon-512.png",
     "revision": "5b99c42b4d19618430e2671cfdd2bdc7"
@@ -105,7 +105,7 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": "194c513dc68876eff96642c37281ac07"
   }, {
     "url": "404.html",
-    "revision": "f682de402911da7853a4d8704563c45e"
+    "revision": "bfc0805c71727668fb9edd57070cf1a3"
   }, {
     "url": "store-icons/play-store-512.png",
     "revision": "5b99c42b4d19618430e2671cfdd2bdc7"
@@ -117,9 +117,6 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "revision": null
   }, {
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
-    "revision": null
-  }, {
-    "url": "assets/web-Lu47urKc.js",
     "revision": null
   }, {
     "url": "assets/wallpaper_romantic_1794593993856-BJE2Plzq.jpg",
@@ -143,10 +140,10 @@ define(['./workbox-aeb6ecaf'], (function (workbox) { 'use strict';
     "url": "assets/taj_mahal_tribute_1794778353258-BcoZmvEi.jpg",
     "revision": null
   }, {
-    "url": "assets/index-BNQ-4-kA.js",
+    "url": "assets/index-DZcwfYkj.css",
     "revision": null
   }, {
-    "url": "assets/index-1KAFu411.css",
+    "url": "assets/index-Bn31yAR8.js",
     "revision": null
   }, {
     "url": "assets/aistudio/WhatsApp_Image_2026-11-27_at_5.16.20_PM_84498605.jpeg",

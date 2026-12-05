@@ -3,32 +3,39 @@ import {
   ConfirmationResult,
   GoogleAuthProvider,
   RecaptchaVerifier,
+  Timestamp,
   User,
   browserLocalPersistence,
-  getRedirectResult,
-  onAuthStateChanged,
-  setPersistence,
-  signInAnonymously,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-} from 'firebase/auth';
-import {
-  Timestamp,
   collection,
   deleteDoc,
   doc,
   getDoc,
+  getRedirectResult,
   limit,
+  onAuthStateChanged,
   onSnapshot,
   orderBy,
   query,
   runTransaction,
   serverTimestamp,
   setDoc,
+  setPersistence,
+  signInAnonymously,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
   updateDoc,
   where,
-} from 'firebase/firestore';
+} from '../lib/firebase';
+import {
+  fetchChatMessagesFromSupabase,
+  fetchPhoneProfileFromSupabase,
+  lookupPhoneProfileInSupabase,
+  publishMessageToSupabase,
+  savePhoneProfileToSupabase,
+  subscribeChatMessagesFromSupabase,
+  subscribeUserCallSignalsFromSupabase,
+} from '../lib/supabaseRealtime';
 import {
   ALL_SCREENS_META,
   BUILT_IN_WALLPAPERS,
@@ -101,9 +108,10 @@ import {
 import { initNativePushNotifications } from '../lib/nativePushNotifications';
 import {
   isNativeCapacitorApp,
-  signInWithNativeGoogleAuth,
+  signInWithSupabaseGoogleOAuth,
   signOutNativeFirebaseAuth,
 } from '../lib/nativeGoogleAuth';
+import { getSupabaseClient } from '../lib/supabaseClient';
 import {
   OtpReadinessStatus,
   fetchOfficialDisasters,
@@ -199,14 +207,18 @@ import {
 } from '../lib/realtimeDb';
 import { mergeCallRecordLists } from '../lib/callSignaling';
 import {
-  broadcastSupabaseCallSignal,
-  buildActiveCallSignalTopic,
-  buildUserCallSignalTopic,
-  fetchChatMessagesFromSupabase,
-  publishMessageToSupabase,
-  subscribeChatMessagesFromSupabase,
-  subscribeUserCallSignalsFromSupabase,
-} from '../lib/supabaseRealtime';
+  loadLocalCallRecords,
+  loadLocalContacts,
+  loadLocalDirectChats,
+  loadLocalMessages,
+  loadLocalProfileSnapshot,
+  saveLocalCallRecords,
+  saveLocalContacts,
+  saveLocalDirectChats,
+  saveLocalMessages,
+  saveLocalPhoneNumber,
+  saveLocalProfileSnapshot,
+} from '../lib/pkLocalProfile';
 import { reverseGeocodeConsentedCoords } from '../lib/emergencyService';
 import {
   autoDeleteCountryEmergencyData,
@@ -634,10 +646,11 @@ function isVerifiedAccountUser(user: User | null): boolean {
 }
 
 export function PkChatProvider({ children }: { children: React.ReactNode }) {
-  const [authReady, setAuthReady] = useState(false);
+  const initialLocalProfile = useMemo(() => loadLocalProfileSnapshot(), []);
+  const [authReady, setAuthReady] = useState(true);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [firestoreConnected, setFirestoreConnected] = useState(true);
-  const [activeScreen, setActiveScreenState] = useState<ScreenId>('welcome');
+  const [activeScreen, setActiveScreenState] = useState<ScreenId>('chat_list');
   const [selectedCountry, setSelectedCountry] = useState<CountryOption>(() => {
     const detectedIso = detectInitialCountryCodeFromLocale();
     return (
@@ -699,7 +712,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   const [otpChannelMode, setOtpChannelMode] = useState<'firebase' | 'gateway' | 'preview_test'>('firebase');
   const [otpReadiness, setOtpReadiness] = useState<OtpReadinessStatus | null>(null);
   const [isWebPreviewTestSession, setIsWebPreviewTestSession] = useState(false);
-  const [isLocalPreviewSession, setIsLocalPreviewSession] = useState(false);
+  const [isLocalPreviewSession, setIsLocalPreviewSession] = useState(true);
   const [otpStatusMessage, setOtpStatusMessage] = useState<string | null>(null);
   const [otpError, setOtpError] = useState<string | null>(null);
   const [otpErrorCode, setOtpErrorCode] = useState<string | null>(null);
@@ -711,27 +724,84 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   const e2eePubKeyRef = useRef(e2eePubKey);
   e2eePubKeyRef.current = e2eePubKey;
 
-  // Firestore synced states
+  // Local-first & synced states (hydrated immediately from localStorage so PK Chat opens instantly)
   const [networkError, setNetworkError] = useState<string | null>(null);
-  const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
-  const [userAccountLoaded, setUserAccountLoaded] = useState(false);
-  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [userAccount, setUserAccount] = useState<UserAccount | null>(() => ({
+    uid: initialLocalProfile.uid,
+    ...(initialLocalProfile.phoneNumber ? { phoneNumber: initialLocalProfile.phoneNumber } : {}),
+    country: initialLocalProfile.country,
+    countryDialCode: initialLocalProfile.dialCode,
+    phoneDiscoveryEnabled: Boolean(initialLocalProfile.phoneNumber),
+    accountStatus: 'active',
+  }));
+  const [userAccountLoaded, setUserAccountLoaded] = useState(true);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(() => ({
+    uid: initialLocalProfile.uid,
+    fullName: initialLocalProfile.fullName,
+    about: initialLocalProfile.about,
+    bio: initialLocalProfile.bio,
+    statusMessage: initialLocalProfile.statusMessage,
+    avatarUrl: initialLocalProfile.avatarUrl,
+    country: initialLocalProfile.country,
+    countryCode: initialLocalProfile.countryCode,
+    preferredLanguage: initialLocalProfile.preferredLanguage,
+    preferredLanguageName: initialLocalProfile.preferredLanguageName,
+    profileVisibility: 'everyone',
+    profilePhotoVisibility: 'everyone',
+    aboutVisibility: 'everyone',
+    blockedUserIds: [],
+    onlineStatus: 'online',
+  }));
   const [profileMedia, setProfileMedia] = useState<ProfileMediaRecord | null>(null);
   const [profileMediaCache, setProfileMediaCache] = useState<Record<string, ProfileMediaRecord | null>>({});
   const [profileSyncLoading, setProfileSyncLoading] = useState(false);
   const [profileSyncError, setProfileSyncError] = useState<string | null>(null);
   const [directoryProfiles, setDirectoryProfiles] = useState<UserProfile[]>([]);
-  const [languagePref, setLanguagePref] = useState<LanguagePreference | null>(null);
-  const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
+  const [languagePref, setLanguagePref] = useState<LanguagePreference | null>(() => ({
+    userId: initialLocalProfile.uid,
+    primaryLanguage: initialLocalProfile.preferredLanguage,
+    primaryLanguageName: initialLocalProfile.preferredLanguageName,
+    autoDetect: true,
+    preserveOriginal: true,
+    defaultViewMode: 'translated',
+    voiceTranslationEnabled: true,
+    ttsVoice: 'Kore',
+  }));
+  const [userSettings, setUserSettings] = useState<UserSettings | null>(() => ({
+    userId: initialLocalProfile.uid,
+    theme: 'light',
+    bubbleColor: 'sky_glass',
+    wallpaperId: 'wp_world_peace',
+    pinLockEnabled: false,
+    biometricEnabled: false,
+    readReceipts: true,
+    lastSeenVisible: true,
+    notificationsEnabled: true,
+    voiceSecurityAlertsEnabled: true,
+    autoFestivalGreetEnabled: true,
+    appLanguage: initialLocalProfile.preferredLanguage,
+    appLanguageName: initialLocalProfile.preferredLanguageName,
+  }));
   const [userDevices, setUserDevices] = useState<UserDevice[]>([]);
-  const [contacts, setContacts] = useState<ContactRecord[]>([]);
-  const [directChats, setDirectChats] = useState<DirectChat[]>([]);
+  const [contacts, setContacts] = useState<ContactRecord[]>(() =>
+    loadLocalContacts(initialLocalProfile.uid)
+  );
+  const [directChats, setDirectChats] = useState<DirectChat[]>(() =>
+    loadLocalDirectChats(initialLocalProfile.uid)
+  );
   const [groupChats, setGroupChats] = useState<GroupChat[]>([]);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadLocalMessages());
   const [translations, setTranslations] = useState<TranslatedMessage[]>([]);
-  const [callRecords, setCallRecords] = useState<CallRecord[]>([]);
+  const [callRecords, setCallRecords] = useState<CallRecord[]>(() => loadLocalCallRecords());
   const [customWallpapers, setCustomWallpapers] = useState<WallpaperItem[]>([]);
-  const [subscription, setSubscription] = useState<SubscriptionRecord | null>(null);
+  const [subscription, setSubscription] = useState<SubscriptionRecord | null>(() => ({
+    userId: initialLocalProfile.uid,
+    plan: 'free',
+    status: 'active',
+    monthlyPriceUsd: 0,
+    autoRenew: false,
+    paymentMode: 'test',
+  }));
   const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
   const [emergencyContacts, setEmergencyContacts] = useState<EmergencyContact[]>([]);
   const [locationConsent, setLocationConsent] = useState<LocationConsentRecord | null>(null);
@@ -1510,150 +1580,258 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     [claimUniquePhoneTransaction, currentDeviceId, setPendingFullName, setPendingLang, setPendingPhone]
   );
 
-  // Auth listener with Email/Gmail-first auto-account onboarding (immediate dashboard entry on sign-in)
+  // Pure Supabase + localStorage session hydration (zero Firebase Auth or Firestore calls)
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (user) {
-        setOtpError(null);
-        setOtpErrorCode(null);
-        try {
-          await provisionEmailVerifiedAccount(user);
-        } catch (err) {
-          console.warn('Firestore profile bootstrap fallback after auth:', err);
-          // Even if Firestore is temporarily slow/offline right after sign-in, enter the dashboard cleanly
-          const countryCfg = selectedCountryRef.current;
-          const fallbackName = (
-            user.displayName ||
-            (user.email ? user.email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
-            'PK Chat Member'
-          ).slice(0, 100);
-          setUserAccount((prev) =>
-            prev || {
-              uid: user.uid,
-              email: user.email || undefined,
-              phoneNumber: user.phoneNumber || undefined,
-              country: countryCfg.name,
-              countryDialCode: countryCfg.dialCode,
-              recoveryEmail: user.email || undefined,
-              phoneDiscoveryEnabled: false,
-              accountStatus: 'active',
-            }
-          );
-          setUserAccountLoaded(true);
-          setUserProfile((prev) =>
-            prev || {
-              uid: user.uid,
-              fullName: fallbackName,
-              about: 'Hey there! I am using PK CHAT.',
-              avatarUrl: user.photoURL || '',
-              country: countryCfg.name,
-              countryCode: countryCfg.code,
-              preferredLanguage: 'en',
-              preferredLanguageName: 'English',
-              e2eePublicKey: e2eePubKeyRef.current || '',
-              onlineStatus: isIntentionalDataOff() ? 'offline' : 'online',
-            }
-          );
-          const deepClassRoom =
-            typeof window !== 'undefined' ? parseClassRoomFromInput(window.location.href) : null;
-          setActiveScreenState((prev) =>
-            prev === 'splash' ||
-            prev === 'welcome' ||
-            prev === 'phone_register' ||
-            prev === 'language_select'
-              ? deepClassRoom
-                ? 'class_room'
-                : 'home'
-              : prev
-          );
-        }
-      } else {
-        setGmailAccessToken(null);
-        setUserAccount(null);
-        setUserAccountLoaded(false);
-        setUserProfile(null);
-        setProfileMedia(null);
-        setProfileMediaCache({});
-        setProfileSyncError(null);
-        setLanguagePref(null);
-        setUserSettings(null);
-        setContacts([]);
-        setDirectChats([]);
-        setGroupChats([]);
-        setMessages([]);
-        setTranslations([]);
-        setCallRecords([]);
-        setSubscription(null);
-        setPaymentRecords([]);
-        setEmergencyContacts([]);
-        setLocationConsent(null);
-        setLocationError(null);
-        autoCleanedCountryEmergencyUidRef.current = null;
-        setSosAlerts([]);
-        setSecurityLogs([]);
-        setNotifications([]);
-        setIncomingContactRequests([]);
-        setOutgoingContactRequests([]);
-        setOwnStatuses([]);
-        setSharedStatuses([]);
-        setAdminMfaVerified(false);
+    let cancelled = false;
+    const savedLocal = loadLocalProfileSnapshot();
+    setFirebaseUser(null);
+    setAuthReady(true);
+    setIsLocalPreviewSession(true);
+    setGmailAccessToken(null);
+    setFirestoreConnected(true);
+    setUserAccount((prev) => ({
+      uid: prev?.uid || savedLocal.uid,
+      ...(prev?.phoneNumber || savedLocal.phoneNumber
+        ? { phoneNumber: prev?.phoneNumber || savedLocal.phoneNumber }
+        : {}),
+      country: prev?.country || savedLocal.country,
+      countryDialCode: prev?.countryDialCode || savedLocal.dialCode,
+      phoneDiscoveryEnabled: Boolean(prev?.phoneNumber || savedLocal.phoneNumber),
+      accountStatus: 'active',
+    }));
+    setUserAccountLoaded(true);
+    setUserProfile((prev) =>
+      prev || {
+        uid: savedLocal.uid,
+        fullName: savedLocal.fullName,
+        about: savedLocal.about,
+        bio: savedLocal.bio,
+        statusMessage: savedLocal.statusMessage,
+        avatarUrl: savedLocal.avatarUrl,
+        country: savedLocal.country,
+        countryCode: savedLocal.countryCode,
+        preferredLanguage: savedLocal.preferredLanguage,
+        preferredLanguageName: savedLocal.preferredLanguageName,
+        profileVisibility: 'everyone',
+        profilePhotoVisibility: 'everyone',
+        aboutVisibility: 'everyone',
+        blockedUserIds: [],
+        onlineStatus: 'online',
       }
-    });
-    return () => unsub();
-  }, [provisionEmailVerifiedAccount]);
-
-  // Dedicated incoming & active call signaling listener — starts IMMEDIATELY after login
-  // (does not wait for full profile/chat hydration) and merges Firestore + RTDB updates
-  // deterministically so clock skew never drops ringing -> active -> ended state transitions.
-  useEffect(() => {
-    const uid = firebaseUser?.uid;
-    if (!uid) {
-      setCallRecords([]);
-      setActiveCallId(null);
-      return;
-    }
-
-    const unsubFirestoreCalls = onSnapshot(
-      query(collection(db, 'call_records'), where('participantIds', 'array-contains', uid), limit(30)),
-      (snap) => {
-        const docs = snap.docs.map((d) => d.data() as CallRecord);
-        setCallRecords((prev) => mergeCallRecordLists(prev, docs, 40));
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'call_records')
     );
+    setContacts((prev) => (prev.length > 0 ? prev : loadLocalContacts(savedLocal.uid)));
+    setDirectChats((prev) => (prev.length > 0 ? prev : loadLocalDirectChats(savedLocal.uid)));
+    setMessages((prev) => (prev.length > 0 ? prev : loadLocalMessages()));
+    setCallRecords((prev) => (prev.length > 0 ? prev : loadLocalCallRecords()));
+    setAdminMfaVerified(false);
 
-    const unsubRtdbCalls = subscribeUserCallsFromRtdb(uid, (rtdbCalls) => {
-      if (rtdbCalls.length === 0) return;
-      setCallRecords((prev) => mergeCallRecordLists(prev, rtdbCalls, 40));
-    });
+    // Sync saved phone number bidirectionally with Supabase user_profiles (non-blocking)
+    void (async () => {
+      try {
+        const remote = await fetchPhoneProfileFromSupabase(savedLocal.uid);
+        if (cancelled) return;
+        if (remote?.phoneNumber && !savedLocal.phoneNumber) {
+          saveLocalPhoneNumber(remote.phoneNumber);
+          setUserAccount((prev) => ({
+            uid: prev?.uid || savedLocal.uid,
+            ...(prev || {}),
+            phoneNumber: remote.phoneNumber,
+            country: remote.country || prev?.country || savedLocal.country,
+            countryDialCode: remote.dialCode || prev?.countryDialCode || savedLocal.dialCode,
+            phoneDiscoveryEnabled: remote.discoverable !== false,
+            accountStatus: 'active',
+          }));
+        } else if (savedLocal.phoneNumber) {
+          await savePhoneProfileToSupabase({
+            uid: savedLocal.uid,
+            phoneNumber: savedLocal.phoneNumber,
+            fullName: savedLocal.fullName,
+            country: savedLocal.country,
+            dialCode: savedLocal.dialCode,
+            preferredLanguage: savedLocal.preferredLanguage,
+            preferredLanguageName: savedLocal.preferredLanguageName,
+            discoverable: true,
+            updatedAtIso: new Date().toISOString(),
+          });
+        }
+      } catch {
+        // Keep localStorage profile active even if offline
+      }
+    })();
 
-    // Supabase Realtime direct WebRTC call signaling listener (`incoming-call`, `call-accepted`,
-    // `call-declined`, `call-ended`, `webrtc-offer`, `webrtc-answer`, `ice-candidate`)
-    const unsubSupabaseCalls = subscribeUserCallSignalsFromSupabase(uid, (_event, _payload, record) => {
-      if (!record) return;
-      setCallRecords((prev) => mergeCallRecordLists(prev, [record], 40));
+    // Hydrate Supabase OAuth (Google/Gmail) session if returning from signInWithOAuth
+    const applySupabaseAuthUser = (sbUser: {
+      id: string;
+      email?: string | null;
+      phone?: string | null;
+      user_metadata?: Record<string, unknown>;
+    } | null) => {
+      if (cancelled || !sbUser) return;
+      const meta = sbUser.user_metadata || {};
+      const displayName = String(
+        meta.full_name ||
+          meta.name ||
+          (sbUser.email ? sbUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+          savedLocal.fullName ||
+          'PK Chat User'
+      ).slice(0, 100);
+      const rawAvatar = typeof meta.avatar_url === 'string'
+        ? meta.avatar_url
+        : typeof meta.picture === 'string'
+        ? meta.picture
+        : '';
+      const safeAvatar = rawAvatar.startsWith('https://') ? rawAvatar : savedLocal.avatarUrl;
+      const cleanEmail = typeof sbUser.email === 'string' ? sbUser.email.trim() : undefined;
+
+      saveLocalProfileSnapshot({
+        uid: sbUser.id,
+        fullName: displayName,
+        ...(safeAvatar ? { avatarUrl: safeAvatar } : {}),
+      });
+
+      setUserAccount((prev) => ({
+        uid: sbUser.id,
+        ...(prev || {}),
+        ...(cleanEmail ? { email: cleanEmail, recoveryEmail: cleanEmail } : {}),
+        ...(prev?.phoneNumber || sbUser.phone || savedLocal.phoneNumber
+          ? { phoneNumber: prev?.phoneNumber || sbUser.phone || savedLocal.phoneNumber }
+          : {}),
+        country: prev?.country || savedLocal.country,
+        countryDialCode: prev?.countryDialCode || savedLocal.dialCode,
+        phoneDiscoveryEnabled: Boolean(prev?.phoneNumber || sbUser.phone || savedLocal.phoneNumber),
+        accountStatus: 'active',
+      }));
+      setUserProfile((prev) => ({
+        ...(prev || {
+          uid: sbUser.id,
+          fullName: displayName,
+          about: savedLocal.about,
+          bio: savedLocal.bio,
+          statusMessage: savedLocal.statusMessage,
+          avatarUrl: safeAvatar,
+          country: savedLocal.country,
+          countryCode: savedLocal.countryCode,
+          preferredLanguage: savedLocal.preferredLanguage,
+          preferredLanguageName: savedLocal.preferredLanguageName,
+          profileVisibility: 'everyone',
+          profilePhotoVisibility: 'everyone',
+          aboutVisibility: 'everyone',
+          blockedUserIds: [],
+          onlineStatus: 'online' as const,
+        }),
+        uid: sbUser.id,
+        fullName: displayName,
+        ...(safeAvatar ? { avatarUrl: safeAvatar } : {}),
+      }));
+      setActiveScreenState((prev) =>
+        prev === 'splash' ||
+        prev === 'welcome' ||
+        prev === 'phone_register' ||
+        prev === 'language_select'
+          ? 'chat_list'
+          : prev
+      );
+    };
+
+    const sbClient = getSupabaseClient();
+    void sbClient.auth
+      .getSession()
+      .then(({ data }) => {
+        if (data?.session?.user) {
+          applySupabaseAuthUser(data.session.user);
+        }
+      })
+      .catch(() => {});
+
+    const { data: authSub } = sbClient.auth.onAuthStateChange((_event, session) => {
+      if (session?.user) {
+        applySupabaseAuthUser(session.user);
+      }
     });
 
     return () => {
+      cancelled = true;
       try {
-        unsubFirestoreCalls();
+        authSub?.subscription?.unsubscribe();
       } catch {
         // ignore cleanup error
       }
-      try {
-        unsubRtdbCalls();
-      } catch {
-        // ignore cleanup error
+    };
+  }, []);
+
+  // Keep localStorage synced whenever messages, chats, contacts, or call history change in public mode
+  useEffect(() => {
+    if (!firebaseUser && isLocalPreviewSession) {
+      saveLocalMessages(messages);
+    }
+  }, [firebaseUser, isLocalPreviewSession, messages]);
+
+  useEffect(() => {
+    if (!firebaseUser && isLocalPreviewSession && directChats.length > 0) {
+      saveLocalDirectChats(directChats);
+    }
+  }, [directChats, firebaseUser, isLocalPreviewSession]);
+
+  useEffect(() => {
+    if (!firebaseUser && isLocalPreviewSession && contacts.length > 0) {
+      saveLocalContacts(contacts);
+    }
+  }, [contacts, firebaseUser, isLocalPreviewSession]);
+
+  useEffect(() => {
+    saveLocalCallRecords(callRecords);
+  }, [callRecords]);
+
+  // Dedicated incoming & active call signaling listener over Supabase Realtime (zero Firebase calls)
+  useEffect(() => {
+    const uid = userProfile?.uid || 'pkchat_local_user';
+    const unsubSupabaseCalls = subscribeUserCallSignalsFromSupabase(
+      uid,
+      (_event, _payload, incomingCall) => {
+        if (!incomingCall) return;
+        setCallRecords((prev) => mergeCallRecordLists(prev, [incomingCall], 40));
       }
+    );
+
+    return () => {
       try {
         unsubSupabaseCalls();
       } catch {
         // ignore cleanup error
       }
     };
-  }, [firebaseUser?.uid]);
+  }, [userProfile?.uid]);
+
+  // Active chat Supabase Realtime + DB message sync (merged cleanly with localStorage)
+  useEffect(() => {
+    if (!activeChatId) return;
+    let cancelled = false;
+
+    void fetchChatMessagesFromSupabase(activeChatId, 100).then((remoteMsgs) => {
+      if (cancelled || remoteMsgs.length === 0) return;
+      setMessages((prev) => {
+        const byId = new Map<string, ChatMessage>();
+        prev.forEach((m) => byId.set(m.messageId, m));
+        remoteMsgs.forEach((m) => byId.set(m.messageId, m));
+        return Array.from(byId.values());
+      });
+    });
+
+    const unsubChat = subscribeChatMessagesFromSupabase(activeChatId, (incomingMsg) => {
+      setMessages((prev) =>
+        prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
+      );
+    });
+
+    return () => {
+      cancelled = true;
+      try {
+        unsubChat();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, [activeChatId]);
 
   // Firestore real-time listeners (strictly gated on authReady && firebaseUser)
   useEffect(() => {
@@ -2033,7 +2211,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, currentDeviceId, firebaseUser]);
 
-  // Real-time Firebase RTDB + Supabase Database & Realtime message sync for the active chat thread
+  // Real-time Firebase RTDB message sync for the active chat thread (when signed in)
   useEffect(() => {
     if (!authReady || !firebaseUser || !activeChatId) return;
     let active = true;
@@ -2054,15 +2232,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     };
 
     const unsubRtdb = subscribeChatMessagesFromRtdb(activeChatId, mergeIncoming);
-    void fetchChatMessagesFromSupabase(activeChatId, 80).then(mergeIncoming);
-    const unsubSupabase = subscribeChatMessagesFromSupabase(activeChatId, (sbMsg) => {
-      mergeIncoming([sbMsg]);
-    });
 
     return () => {
       active = false;
       unsubRtdb();
-      unsubSupabase();
     };
   }, [activeChatId, authReady, firebaseUser]);
 
@@ -3050,80 +3223,26 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
   const signInWithGoogle = useCallback(async () => {
     if (globalSecurityState.status === 'LOCKDOWN') {
-      // Allow verified owners to sign in during lockdown for emergency remediation
       setOtpStatusMessage('Emergency lockdown active: only owner recovery sign-in is permitted.');
     }
     setOtpError(null);
     setOtpErrorCode(null);
     setOtpStatusMessage('Opening Google Sign-In...');
 
-    await authPersistenceReady;
-    await setPersistence(auth, browserLocalPersistence).catch(() => {});
-
-    // On Android/iOS Capacitor APK, use @capacitor-firebase/authentication native Google Sign-In
-    if (isNativeCapacitorApp()) {
-      setOtpStatusMessage('Opening native Google Sign-In...');
-      try {
-        const nativeRes = await signInWithNativeGoogleAuth(auth);
-        if (nativeRes.usedNativePlugin && nativeRes.user) {
-          setOtpStatusMessage(null);
-          setFirebaseUser(nativeRes.user);
-          await provisionEmailVerifiedAccount(nativeRes.user).catch(() => {});
-          return;
-        }
-      } catch (nativeErr) {
-        const fbNativeErr = nativeErr as { code?: string; message?: string };
-        const friendly = mapOAuthSignInError(fbNativeErr, 'Google');
-        setOtpStatusMessage(null);
-        setOtpErrorCode(fbNativeErr?.code || 'auth/native-google-signin-failed');
-        setOtpError(friendly);
-        throw new Error(friendly);
-      }
-    }
-
-    const provider = createGoogleAuthProvider();
-    const loginRes = await loginWithFirebasePhoneOrEmail({
-      authInstance: auth,
-      signInFn: (authInst, prov) => signInWithPopup(authInst, prov),
-      credential: provider,
-    });
-
-    if (loginRes.ok) {
+    try {
+      await signInWithSupabaseGoogleOAuth();
+      setOtpStatusMessage('Redirecting to Google Sign-In...');
+    } catch (oauthErr) {
+      const friendly =
+        oauthErr instanceof Error && oauthErr.message
+          ? oauthErr.message
+          : 'Google Sign-In failed. Please check your connection and try again.';
       setOtpStatusMessage(null);
-      const signedInUser = (loginRes.user as { user?: User } | null)?.user || auth.currentUser;
-      if (signedInUser) {
-        setFirebaseUser(signedInUser);
-        await provisionEmailVerifiedAccount(signedInUser).catch(() => {});
-      }
-      return;
+      setOtpErrorCode('supabase_oauth_error');
+      setOtpError(friendly);
+      throw new Error(friendly);
     }
-
-    if (shouldFallbackToRedirect({ code: loginRes.code, message: loginRes.message })) {
-      setOtpStatusMessage(
-        `Popup sign-in unavailable (${loginRes.code}). Redirecting to Google Sign-In...`
-      );
-      try {
-        await signInWithRedirect(auth, provider);
-        return;
-      } catch (redirectErr) {
-        const fbRedirectErr = redirectErr as { code?: string; message?: string };
-        const friendly = mapOAuthSignInError(fbRedirectErr, 'Google');
-        setOtpStatusMessage(null);
-        setOtpErrorCode(fbRedirectErr?.code || 'auth/redirect-failed');
-        setOtpError(friendly);
-        throw new Error(friendly);
-      }
-    }
-
-    const friendly = mapOAuthSignInError(
-      { code: loginRes.code, message: loginRes.message },
-      'Google'
-    );
-    setOtpStatusMessage(null);
-    setOtpErrorCode(loginRes.code || 'auth/google-signin-failed');
-    setOtpError(friendly);
-    throw new Error(friendly);
-  }, [globalSecurityState.status, provisionEmailVerifiedAccount]);
+  }, [globalSecurityState.status]);
 
   const connectOwnerGmail = useCallback(async (): Promise<boolean> => {
     const provider = new GoogleAuthProvider();
@@ -3700,8 +3819,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         throw new Error('Profile customization is temporarily paused during Emergency Security Lockdown.');
       }
       const user = auth.currentUser;
-      if (!user) throw new Error('Authentication required.');
-      const uid = user.uid;
+      const uid = user?.uid || userProfile?.uid || 'pkchat_local_user';
 
       const combinedProfileText = [
         params.fullName,
@@ -3720,6 +3838,42 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           setProfileSyncError(msg);
           throw new Error(msg);
         }
+      }
+
+      // Always persist profile immediately to localStorage & local state
+      const savedSnap = saveLocalProfileSnapshot({
+        ...(params.fullName !== undefined ? { fullName: params.fullName } : {}),
+        ...(params.about !== undefined ? { about: params.about } : {}),
+        ...(params.bio !== undefined ? { bio: params.bio } : {}),
+        ...(params.statusMessage !== undefined ? { statusMessage: params.statusMessage } : {}),
+        ...(params.country !== undefined ? { country: params.country } : {}),
+        ...(params.countryCode !== undefined ? { countryCode: params.countryCode } : {}),
+        ...(params.avatarDataUrl !== undefined ? { avatarUrl: params.avatarDataUrl } : {}),
+      });
+      setUserProfile((prev) => ({
+        ...(prev || {
+          uid,
+          fullName: savedSnap.fullName,
+          about: savedSnap.about,
+          country: savedSnap.country,
+          countryCode: savedSnap.countryCode,
+          preferredLanguage: savedSnap.preferredLanguage,
+          preferredLanguageName: savedSnap.preferredLanguageName,
+          onlineStatus: 'online' as const,
+        }),
+        fullName: savedSnap.fullName,
+        about: savedSnap.about,
+        bio: savedSnap.bio,
+        statusMessage: savedSnap.statusMessage,
+        avatarUrl: savedSnap.avatarUrl,
+        ...(params.profileVisibility ? { profileVisibility: params.profileVisibility } : {}),
+        ...(params.profilePhotoVisibility ? { profilePhotoVisibility: params.profilePhotoVisibility } : {}),
+        ...(params.aboutVisibility ? { aboutVisibility: params.aboutVisibility } : {}),
+        ...(params.blockedUserIds ? { blockedUserIds: params.blockedUserIds } : {}),
+      }));
+
+      if (!user) {
+        return;
       }
 
       setProfileSyncLoading(true);
@@ -4058,33 +4212,27 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('Phone linking & account modifications are temporarily paused during Emergency Security Lockdown.');
       }
-      const user = auth.currentUser;
-      if (!user) throw new Error('Authentication required.');
-      const uid = user.uid;
+      const uid = userProfile?.uid || 'pkchat_local_user';
 
       const trimmed = phoneRaw.trim();
       const targetRaw = trimmed || userAccount?.phoneNumber || '';
-      if (!targetRaw) {
-        throw new Error('Enter a valid mobile phone number (8-15 digits including country code).');
+      const digitsOnly = targetRaw.replace(/\D/g, '');
+      if (!targetRaw || digitsOnly.length < 5 || digitsOnly.length > 18) {
+        throw new Error('Enter a valid phone number (5 to 18 digits).');
       }
 
-      const { validPhone } = await claimUniquePhoneTransaction({
-        user,
-        phoneRaw: targetRaw,
-        dialCode,
-        countryName: userProfile?.country || selectedCountry.name,
-        discoverable,
-        fallbackName: userProfile?.fullName,
-        preferredLanguage: userProfile?.preferredLanguage,
-        preferredLanguageName: userProfile?.preferredLanguageName,
-      });
+      const formattedPhone = targetRaw.startsWith('+')
+        ? targetRaw.replace(/\s+/g, ' ').trim()
+        : normalizePhoneToE164(targetRaw, dialCode);
+
+      // Save immediately to localStorage so the phone number persists across refresh & reopen
+      const savedLocal = saveLocalPhoneNumber(formattedPhone);
+      const finalPhone = savedLocal.phoneNumber || formattedPhone;
 
       setUserAccount((prev) => ({
         uid,
         ...(prev || {}),
-        email: prev?.email || user.email || undefined,
-        recoveryEmail: prev?.recoveryEmail || user.email || undefined,
-        phoneNumber: validPhone,
+        phoneNumber: finalPhone,
         country: prev?.country || userProfile?.country || selectedCountry.name,
         countryDialCode: dialCode,
         phoneDiscoveryEnabled: discoverable,
@@ -4092,18 +4240,22 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       }));
       setUserAccountLoaded(true);
 
-      await logSecurityEvent(
-        discoverable ? 'PHONE_NUMBER_SAVED' : 'PHONE_DISCOVERY_DISABLED',
-        'info',
-        discoverable
-          ? 'Mobile phone number registered uniquely on user profile with contact discovery enabled (no SMS OTP).'
-          : 'Mobile phone number saved privately on user profile (contact discovery hidden, duplicate protection active).'
-      );
+      // Sync to Supabase user_profiles (graceful fallback if offline)
+      await savePhoneProfileToSupabase({
+        uid,
+        phoneNumber: finalPhone,
+        fullName: userProfile?.fullName || savedLocal.fullName,
+        country: userProfile?.country || selectedCountry.name,
+        dialCode,
+        preferredLanguage: userProfile?.preferredLanguage || savedLocal.preferredLanguage,
+        preferredLanguageName:
+          userProfile?.preferredLanguageName || savedLocal.preferredLanguageName,
+        discoverable,
+        updatedAtIso: new Date().toISOString(),
+      });
     },
     [
-      claimUniquePhoneTransaction,
       globalSecurityState.status,
-      logSecurityEvent,
       selectedCountry.dialCode,
       selectedCountry.name,
       userAccount?.phoneNumber,
@@ -4117,22 +4269,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (e164.replace(/\D/g, '').length < 8) {
         throw new Error('Enter a valid international phone number (8-15 digits).');
       }
-      const phoneHash = await hashPhoneE164(e164);
-      try {
-        const snap = await getDoc(doc(db, 'phone_directory', phoneHash));
-        if (!snap.exists()) return null;
-        const entry = snap.data() as PhoneDirectoryEntry;
-        return entry.discoverable ? entry : null;
-      } catch (err) {
-        const code = (err as { code?: string })?.code || '';
-        const msg = (err instanceof Error ? err.message : '').toLowerCase();
-        if (code.includes('permission-denied') || msg.includes('permission')) {
-          // Owner turned off contact discovery; keep identity completely hidden
-          return null;
-        }
-        handleFirestoreError(err, OperationType.GET, `phone_directory/${phoneHash}`);
-        return null;
-      }
+      const remote = await lookupPhoneProfileInSupabase(e164);
+      if (!remote || remote.discoverable === false) return null;
+      return remote;
     },
     [selectedCountry.dialCode]
   );
@@ -4303,8 +4442,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('Message sending is temporarily paused during Emergency Security Lockdown. Your chat history remains safe.');
       }
-      const uid = auth.currentUser?.uid || (isLocalPreviewSession ? 'pkchat_preview_user' : undefined);
-      if (!uid) return;
+      const uid = userProfile?.uid || 'pkchat_local_user';
       const senderId = uid;
       const senderName = params.simulateIncomingReplyFrom
         ? `${params.simulateIncomingReplyFrom.name} (Cross-Language Partner)`
@@ -4323,129 +4461,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         ? await encryptE2eeText(params.text, params.chatId, peerPubKey)
         : undefined;
 
-      const msgDoc: Record<string, unknown> = {
-        messageId,
-        chatId: params.chatId,
-        chatType: params.chatType,
-        participantIds: params.participantIds,
-        senderId,
-        senderName,
-        senderLanguage,
-        messageType: params.messageType || 'text',
-        originalText: params.text.slice(0, 10000),
-        e2eeEnabled: useE2ee,
-        deleted: false,
-        deliveredTo: [uid],
-        readBy: [uid],
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
       const burnAfterSeconds =
         typeof params.burnAfterSeconds === 'number' && Number.isFinite(params.burnAfterSeconds) && params.burnAfterSeconds >= 5
           ? Math.min(604800, Math.round(params.burnAfterSeconds))
           : undefined;
       const expiresAtMs = burnAfterSeconds ? Date.now() + burnAfterSeconds * 1000 : undefined;
 
-      if (encryptedPayload) msgDoc.encryptedPayload = encryptedPayload;
-      if (params.mediaName) msgDoc.mediaName = params.mediaName.slice(0, 255);
-      if (params.mediaMimeType) msgDoc.mediaMimeType = params.mediaMimeType.slice(0, 100);
-      if (params.mediaPreviewData && params.mediaPreviewData.length <= 340000) {
-        msgDoc.mediaPreviewData = params.mediaPreviewData;
-      }
-      if (params.replyToId) msgDoc.replyToId = params.replyToId;
-      if (params.replyToText) msgDoc.replyToText = params.replyToText.slice(0, 300);
-      if (params.forwardedFrom) msgDoc.forwardedFrom = params.forwardedFrom.slice(0, 100);
-      if (burnAfterSeconds && expiresAtMs) {
-        msgDoc.burnAfterSeconds = burnAfterSeconds;
-        msgDoc.expiresAtMs = expiresAtMs;
-      }
-
-      if (!auth.currentUser && isLocalPreviewSession) {
-        const localMsg: ChatMessage = {
-          messageId,
-          chatId: params.chatId,
-          chatType: params.chatType,
-          participantIds: params.participantIds,
-          senderId,
-          senderName,
-          senderLanguage,
-          messageType: params.messageType || 'text',
-          originalText: params.text.slice(0, 10000),
-          encryptedPayload,
-          e2eeEnabled: useE2ee,
-          mediaName: params.mediaName?.slice(0, 255),
-          mediaMimeType: params.mediaMimeType?.slice(0, 100),
-          mediaPreviewData:
-            params.mediaPreviewData && params.mediaPreviewData.length <= 340000
-              ? params.mediaPreviewData
-              : undefined,
-          replyToId: params.replyToId,
-          replyToText: params.replyToText?.slice(0, 300),
-          forwardedFrom: params.forwardedFrom?.slice(0, 100),
-          ...(burnAfterSeconds && expiresAtMs ? { burnAfterSeconds, expiresAtMs } : {}),
-          deleted: false,
-          deliveredTo: [uid],
-          readBy: [uid],
-          createdAt: new Date().toISOString(),
-        };
-        setMessages((prev) => [...prev, localMsg]);
-        setDirectChats((prev) =>
-          prev.map((c) =>
-            c.chatId === params.chatId
-              ? { ...c, lastMessage: params.text.slice(0, 120), lastSenderId: senderId }
-              : c
-          )
-        );
-        return;
-      }
-
-      const queueForOfflineRetry = () => {
-        const queuedRecord: OfflineQueuedMessageRecord = {
-          messageId,
-          chatId: params.chatId,
-          chatType: params.chatType,
-          participantIds: params.participantIds,
-          senderId,
-          senderName,
-          senderLanguage,
-          messageType: params.messageType || 'text',
-          originalText: params.text.slice(0, 10000),
-          encryptedPayload,
-          e2eeEnabled: useE2ee,
-          mediaName: params.mediaName?.slice(0, 255),
-          mediaMimeType: params.mediaMimeType?.slice(0, 100),
-          mediaPreviewData:
-            params.mediaPreviewData && params.mediaPreviewData.length <= 340000
-              ? params.mediaPreviewData
-              : undefined,
-          replyToId: params.replyToId,
-          replyToText: params.replyToText?.slice(0, 300),
-          forwardedFrom: params.forwardedFrom?.slice(0, 100),
-          burnAfterSeconds,
-          expiresAtMs,
-          queuedAtIso: new Date().toISOString(),
-        };
-        const updatedQueue = enqueueOfflineMessage(queuedRecord);
-        setOfflineQueuedRecords(updatedQueue);
-        setDirectChats((prev) =>
-          prev.map((c) =>
-            c.chatId === params.chatId
-              ? { ...c, lastMessage: params.text.slice(0, 120), lastSenderId: senderId }
-              : c
-          )
-        );
-      };
-
-      const isOfflineNow =
-        (typeof navigator !== 'undefined' && navigator.onLine === false) || intentionalDataOff;
-
-      if (isOfflineNow) {
-        queueForOfflineRetry();
-        return;
-      }
-
-      // Optimistic UI update so normal text ("Hi", "Good morning"), emojis & voice notes render immediately with delivery tick
-      const optimisticSentMsg: ChatMessage = {
+      const localMsg: ChatMessage = {
         messageId,
         chatId: params.chatId,
         chatType: params.chatType,
@@ -4466,18 +4488,25 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         replyToId: params.replyToId,
         replyToText: params.replyToText?.slice(0, 300),
         forwardedFrom: params.forwardedFrom?.slice(0, 100),
-        burnAfterSeconds,
-        expiresAtMs,
+        ...(burnAfterSeconds && expiresAtMs ? { burnAfterSeconds, expiresAtMs } : {}),
+        deleted: false,
         deliveredTo: [uid],
         readBy: [uid],
-        deleted: false,
         createdAt: new Date().toISOString(),
       };
       setMessages((prev) =>
-        prev.some((m) => m.messageId === messageId) ? prev : [...prev, optimisticSentMsg]
+        prev.some((m) => m.messageId === messageId) ? prev : [...prev, localMsg]
+      );
+      setDirectChats((prev) =>
+        prev.map((c) =>
+          c.chatId === params.chatId
+            ? { ...c, lastMessage: params.text.slice(0, 120), lastSenderId: senderId }
+            : c
+        )
       );
 
-      const rtdbMsgPromise = publishMessageToRtdb({
+      // Publish live over Supabase Database + Realtime (non-blocking)
+      void publishMessageToSupabase({
         messageId,
         chatId: params.chatId,
         chatType: params.chatType,
@@ -4487,225 +4516,17 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         senderLanguage,
         messageType: params.messageType || 'text',
         originalText: params.text.slice(0, 10000),
-        e2eeEnabled: useE2ee,
-        encryptedPayload,
         mediaName: params.mediaName?.slice(0, 255),
         mediaMimeType: params.mediaMimeType?.slice(0, 100),
-        mediaPreviewData:
-          params.mediaPreviewData && params.mediaPreviewData.length <= 340000
+        mediaUrl:
+          params.mediaPreviewData && params.mediaPreviewData.startsWith('https://')
             ? params.mediaPreviewData
             : undefined,
         replyToId: params.replyToId,
         replyToText: params.replyToText?.slice(0, 300),
-        forwardedFrom: params.forwardedFrom?.slice(0, 100),
-        burnAfterSeconds,
-        expiresAtMs,
       });
-
-      const supabaseMsgPromise = publishMessageToSupabase({
-        messageId,
-        chatId: params.chatId,
-        chatType: params.chatType,
-        participantIds: params.participantIds,
-        senderId,
-        senderName,
-        senderLanguage,
-        messageType: params.messageType || 'text',
-        originalText: params.text.slice(0, 10000),
-        mediaName: params.mediaName?.slice(0, 255),
-        mediaMimeType: params.mediaMimeType?.slice(0, 100),
-        mediaUrl: params.mediaPreviewData?.startsWith('https://') ? params.mediaPreviewData : undefined,
-        replyToId: params.replyToId,
-        replyToText: params.replyToText?.slice(0, 300),
-      });
-
-      let firestoreMessageCreated = false;
-      try {
-        await setDoc(doc(db, 'messages', messageId), msgDoc);
-        firestoreMessageCreated = true;
-      } catch (err) {
-        const [syncedViaRtdb, syncedViaSupabase] = await Promise.all([
-          rtdbMsgPromise,
-          supabaseMsgPromise,
-        ]);
-        if (!syncedViaRtdb && !syncedViaSupabase) {
-          if (isTransientFirestoreError(err)) {
-            queueForOfflineRetry();
-            return;
-          }
-          handleFirestoreError(err, OperationType.CREATE, `messages/${messageId}`);
-        }
-      }
-      void rtdbMsgPromise;
-      void supabaseMsgPromise;
-
-      // Update parent chat summary
-      if (firestoreMessageCreated) {
-        try {
-          const parentCol = params.chatType === 'group' ? 'group_chats' : 'chats';
-          await updateDoc(doc(db, parentCol, params.chatId), {
-            lastMessage: params.text.slice(0, 120),
-            lastSenderId: senderId,
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // Ignore if sandbox chat
-        }
-      }
-
-      // Perform real-time server-side PKC Cloud translation for cross-language recipients
-      // (Skip for pure emoji/sticker messages or when parent message synced via RTDB-only fallback)
-      const trimmedText = params.text.trim();
-      const isEmojiOnlyText =
-        trimmedText.length > 0 &&
-        trimmedText.length <= 36 &&
-        !/[A-Za-z0-9]/.test(trimmedText) &&
-        /\p{Extended_Pictographic}/u.test(trimmedText);
-
-      const recipientTargetMap = new Map<string, { userId: string; code: string; name: string }>();
-      for (const pid of params.participantIds) {
-        if (!pid || !/^[a-zA-Z0-9_-]{1,128}$/.test(pid)) continue;
-        const prof = directoryProfiles.find((p) => p.uid === pid);
-        const code =
-          pid === uid
-            ? userProfile?.preferredLanguage || 'en'
-            : prof?.preferredLanguage || 'en';
-        const name =
-          pid === uid
-            ? userProfile?.preferredLanguageName || 'English'
-            : prof?.preferredLanguageName || 'English';
-        recipientTargetMap.set(pid, { userId: pid, code, name });
-      }
-
-      // Also support explicit target translation when testing bilingual partner messages (deduplicated by uid)
-      if (params.simulateIncomingReplyFrom && /^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
-        recipientTargetMap.set(uid, {
-          userId: uid,
-          code: userProfile?.preferredLanguage || 'en',
-          name: userProfile?.preferredLanguageName || 'English',
-        });
-      }
-
-      const recipientTargets = Array.from(recipientTargetMap.values());
-      const uniqueLangs = Array.from(
-        new Map(recipientTargets.map((t) => [t.code, { code: t.code, name: t.name }])).values()
-      );
-      const needsCrossLanguageTranslation =
-        Boolean(params.simulateIncomingReplyFrom) ||
-        uniqueLangs.some((l) => l.code !== senderLanguage);
-
-      const normalizeLangCode = (code: string | undefined, fallback: string): string => {
-        const cleaned = (code || '').trim().slice(0, 16);
-        return cleaned.length >= 2 ? cleaned : fallback.slice(0, 16).length >= 2 ? fallback.slice(0, 16) : 'en';
-      };
-
-      const persistTranslationSafe = async (entry: {
-        targetUserId: string;
-        sourceLanguage: string;
-        targetLanguage: string;
-        translatedText: string;
-        engine: string;
-      }) => {
-        const safeSource = normalizeLangCode(entry.sourceLanguage, senderLanguage);
-        const safeTarget = normalizeLangCode(entry.targetLanguage, 'en');
-        const safeEngine = (entry.engine || 'pkc-translate').trim().slice(0, 64) || 'pkc-translate';
-        const safeText = (entry.translatedText || params.text).slice(0, 12000);
-        const trId = `tr_${messageId}_${entry.targetUserId}_${safeTarget}`
-          .replace(/[^a-zA-Z0-9_-]/g, '_')
-          .slice(0, 120);
-
-        const localEntry: TranslatedMessage = {
-          id: trId,
-          messageId,
-          chatId: params.chatId,
-          targetUserId: entry.targetUserId,
-          participantIds: params.participantIds,
-          sourceLanguage: safeSource,
-          targetLanguage: safeTarget,
-          translatedText: safeText,
-          engine: safeEngine,
-          createdAt: new Date().toISOString(),
-        };
-
-        if (
-          !firestoreMessageCreated ||
-          !/^[a-zA-Z0-9_-]{1,128}$/.test(params.chatId) ||
-          !params.participantIds.includes(uid)
-        ) {
-          setTranslations((prev) => [
-            ...prev.filter((item) => item.id !== trId),
-            localEntry,
-          ]);
-          return;
-        }
-
-        try {
-          await setDoc(doc(db, 'translated_messages', trId), {
-            messageId,
-            chatId: params.chatId,
-            targetUserId: entry.targetUserId,
-            participantIds: params.participantIds,
-            sourceLanguage: safeSource,
-            targetLanguage: safeTarget,
-            translatedText: safeText,
-            engine: safeEngine,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // Graceful fallback: keep translated text in live session state without failing or polluting console
-          setTranslations((prev) => [
-            ...prev.filter((item) => item.id !== trId),
-            localEntry,
-          ]);
-        }
-      };
-
-      if (
-        uniqueLangs.length > 0 &&
-        trimmedText &&
-        params.messageType !== 'sticker' &&
-        !isEmojiOnlyText &&
-        needsCrossLanguageTranslation
-      ) {
-        try {
-          if (uniqueLangs.length === 1) {
-            const res = await translateText({
-              text: params.text,
-              targetLanguage: uniqueLangs[0].code,
-              targetLanguageName: uniqueLangs[0].name,
-              sourceLanguage: senderLanguage,
-            });
-            for (const target of recipientTargets) {
-              await persistTranslationSafe({
-                targetUserId: target.userId,
-                sourceLanguage: res.detectedLanguageCode || senderLanguage,
-                targetLanguage: target.code,
-                translatedText: res.supported ? res.translatedText : res.unsupportedReason || params.text,
-                engine: res.engine,
-              });
-            }
-          } else {
-            const batch = await translateBatch({
-              text: params.text,
-              targets: uniqueLangs,
-            });
-            for (const target of recipientTargets) {
-              const match = batch.translations?.find((t) => t.targetLanguage === target.code);
-              await persistTranslationSafe({
-                targetUserId: target.userId,
-                sourceLanguage: batch.detectedLanguageCode || senderLanguage,
-                targetLanguage: target.code,
-                translatedText: match?.translatedText || params.text,
-                engine: batch.engine,
-              });
-            }
-          }
-        } catch {
-          // Non-fatal: UI renders originalText cleanly if translation upstream is unavailable
-        }
-      }
     },
-    [directoryProfiles, globalSecurityState.status, isLocalPreviewSession, userProfile]
+    [directoryProfiles, globalSecurityState.status, userProfile]
   );
 
   const deleteMessage = useCallback(
@@ -4841,8 +4662,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('New audio and video calls are temporarily paused during Emergency Security Lockdown.');
       }
-      const uid = auth.currentUser?.uid;
-      if (!uid) throw new Error('Sign in required for calls.');
+      const uid = auth.currentUser?.uid || userProfile?.uid || 'pkchat_local_user';
       const callId = `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const safeOwnName = (
         userProfile?.fullName && !userProfile.fullName.includes('@')
@@ -4864,83 +4684,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       const safeTargetPhone = params.targetPhone?.trim().slice(0, 32) || undefined;
       const safeSourceLang = (userProfile?.preferredLanguage?.trim() || 'en').slice(0, 16);
       const safeTargetLang = (params.targetLanguage?.trim() || 'en').slice(0, 16);
-      const record: Record<string, unknown> = {
-        callId,
-        callerId: uid,
-        callerName: safeOwnName,
-        ...(ownPhone ? { callerPhone: ownPhone } : {}),
-        ...(safeTargetName ? { targetName: safeTargetName } : {}),
-        ...(safeTargetPhone ? { targetPhone: safeTargetPhone } : {}),
-        participantIds: Array.from(new Set([uid, ...params.participantIds.filter(Boolean)])).slice(0, 20),
-        callType: params.callType,
-        status: 'ringing',
-        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
-        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
-        durationSeconds: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (params.offerSdp) record.offerSdp = params.offerSdp.slice(0, 32000);
       const callParticipants = Array.from(new Set([uid, ...params.participantIds.filter(Boolean)])).slice(0, 20);
-      const rtdbCallPromise = publishCallToRtdb({
-        callId,
-        callerId: uid,
-        callerName: safeOwnName,
-        callerPhone: ownPhone || undefined,
-        targetName: safeTargetName,
-        targetPhone: safeTargetPhone,
-        participantIds: callParticipants,
-        callType: params.callType,
-        status: 'ringing',
-        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
-        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
-        durationSeconds: 0,
-        offerSdp: params.offerSdp?.slice(0, 32000),
-      });
-      const supabaseCallPayload = {
-        callId,
-        senderId: uid,
-        callerId: uid,
-        callerName: safeOwnName,
-        callerPhone: ownPhone || undefined,
-        targetName: safeTargetName,
-        targetPhone: safeTargetPhone,
-        participantIds: callParticipants,
-        callType: params.callType,
-        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
-        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
-        durationSeconds: 0,
-        offerSdp: params.offerSdp?.slice(0, 32000),
-      };
-      const supabaseCallPromise = Promise.all(
-        callParticipants
-          .filter((p) => p !== uid)
-          .map((peerUid) =>
-            broadcastSupabaseCallSignal(
-              buildUserCallSignalTopic(peerUid),
-              'incoming-call',
-              supabaseCallPayload
-            )
-          )
-      ).then((results) => results.some(Boolean));
-      if (params.offerSdp) {
-        void broadcastSupabaseCallSignal(
-          buildActiveCallSignalTopic(callId),
-          'webrtc-offer',
-          supabaseCallPayload
-        );
-      }
-
-      try {
-        await setDoc(doc(db, 'call_records', callId), record);
-      } catch (err) {
-        const [rtdbOk, supabaseOk] = await Promise.all([rtdbCallPromise, supabaseCallPromise]);
-        if (!rtdbOk && !supabaseOk) {
-          handleFirestoreError(err, OperationType.CREATE, `call_records/${callId}`);
-        }
-      }
-      void rtdbCallPromise;
-      void supabaseCallPromise;
       const nowIso = new Date().toISOString();
       const optimisticRecord: CallRecord = {
         callId,
@@ -4961,7 +4705,23 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       };
       setCallRecords((prev) => mergeCallRecordLists(prev, [optimisticRecord], 40));
       setActiveCallId(callId);
-      setActiveScreenState(params.callType === 'audio' ? 'audio_call' : 'video_call');
+
+      // Broadcast call signaling over Supabase Realtime (zero Firebase calls)
+      await publishCallToRtdb({
+        callId,
+        callerId: uid,
+        callerName: safeOwnName,
+        callerPhone: ownPhone || undefined,
+        targetName: safeTargetName,
+        targetPhone: safeTargetPhone,
+        participantIds: callParticipants,
+        callType: params.callType,
+        status: 'ringing',
+        sourceLanguage: safeSourceLang.length >= 2 ? safeSourceLang : 'en',
+        targetLanguage: safeTargetLang.length >= 2 ? safeTargetLang : 'en',
+        durationSeconds: 0,
+        offerSdp: params.offerSdp?.slice(0, 32000),
+      });
       return optimisticRecord;
     },
     [firebaseUser?.phoneNumber, globalSecurityState.status, userAccount?.phoneNumber, userProfile]
@@ -4976,7 +4736,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       renegotiation?: { callType?: 'audio' | 'video'; offerSdp?: string },
       participantIdsOverride?: string[]
     ) => {
-      if (!auth.currentUser || !callId) return;
+      if (!callId) return;
+      const uid = userProfile?.uid || 'pkchat_local_user';
       const safeDuration = Math.max(
         0,
         Math.min(86400, Math.floor(Number.isFinite(durationSeconds) ? durationSeconds : 0))
@@ -4989,27 +4750,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         typeof renegotiation?.offerSdp === 'string' && renegotiation.offerSdp.trim().length > 0
           ? renegotiation.offerSdp.slice(0, 32000)
           : undefined;
-      const payload: Record<string, unknown> = {
-        status,
-        durationSeconds: safeDuration,
-        updatedAt: serverTimestamp(),
-      };
-      if (typeof answerSdp === 'string' && answerSdp.trim().length > 0) {
-        payload.answerSdp = answerSdp.slice(0, 32000);
-      }
-      if (renegotiation?.callType === 'audio' || renegotiation?.callType === 'video') {
-        payload.callType = renegotiation.callType;
-      }
-      if (cleanOfferSdp) {
-        payload.offerSdp = cleanOfferSdp;
-      }
       const existingCall = callRecordsRef.current.find((c) => c.callId === callId);
       const participantIds = Array.from(
         new Set(
           [
             ...(existingCall?.participantIds || []),
             ...(participantIdsOverride || []),
-            auth.currentUser.uid,
+            uid,
           ].filter(Boolean)
         )
       ).slice(0, 20);
@@ -5029,7 +4776,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         setCallRecords((prev) => mergeCallRecordLists(prev, [optimisticPatch], 40));
       }
 
-      const rtdbUpdatePromise = updateCallInRtdb({
+      // Broadcast call status & WebRTC SDP over Supabase Realtime (zero Firebase calls)
+      await updateCallInRtdb({
         callId,
         participantIds,
         status,
@@ -5038,50 +4786,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         offerSdp: cleanOfferSdp,
         callType: renegotiation?.callType,
       });
-
-      const signalBase = {
-        callId,
-        senderId: auth.currentUser.uid,
-        callerId: existingCall?.callerId || auth.currentUser.uid,
-        callerName: existingCall?.callerName,
-        callerPhone: existingCall?.callerPhone,
-        targetName: existingCall?.targetName,
-        targetPhone: existingCall?.targetPhone,
-        participantIds,
-        callType: renegotiation?.callType || existingCall?.callType || 'audio',
-        durationSeconds: safeDuration,
-        answerSdp: cleanAnswerSdp,
-        offerSdp: cleanOfferSdp,
-      };
-      const supabaseEvent: 'call-accepted' | 'call-declined' | 'call-ended' | 'webrtc-offer' | 'webrtc-answer' =
-        cleanOfferSdp
-          ? 'webrtc-offer'
-          : cleanAnswerSdp
-            ? 'webrtc-answer'
-            : status === 'active'
-              ? 'call-accepted'
-              : status === 'ended' && safeDuration === 0 && existingCall?.status === 'ringing' && existingCall.callerId !== auth.currentUser.uid
-                ? 'call-declined'
-                : 'call-ended';
-      const remotePeers = participantIds.filter((p) => p !== auth.currentUser?.uid);
-      void Promise.all([
-        broadcastSupabaseCallSignal(buildActiveCallSignalTopic(callId), supabaseEvent, signalBase),
-        ...remotePeers.map((peerUid) =>
-          broadcastSupabaseCallSignal(buildUserCallSignalTopic(peerUid), supabaseEvent, signalBase)
-        ),
-      ]);
-
-      try {
-        await updateDoc(doc(db, 'call_records', callId), payload);
-      } catch (err) {
-        const rtdbOk = await rtdbUpdatePromise;
-        if (!rtdbOk) {
-          handleFirestoreError(err, OperationType.UPDATE, `call_records/${callId}`);
-        }
-      }
-      await rtdbUpdatePromise;
     },
-    []
+    [userProfile?.uid]
   );
 
   const uploadCustomWallpaper = useCallback(async (title: string, dataUrl: string) => {

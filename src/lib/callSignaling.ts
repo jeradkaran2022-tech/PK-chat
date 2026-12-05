@@ -1,9 +1,8 @@
-import { Timestamp } from 'firebase/firestore';
 import type { CallRecord } from '../types/pkchat';
 
 /**
  * Monotonic lifecycle rank so call state transitions never regress due to
- * device clock skew between caller and receiver or Firestore pending serverTimestamp().
+ * device clock skew between caller and receiver.
  */
 const CALL_STATUS_RANK: Record<CallRecord['status'], number> = {
   ringing: 0,
@@ -19,7 +18,6 @@ export function callTimestampToMs(value: unknown): number {
     const parsed = Date.parse(value);
     return Number.isNaN(parsed) ? 0 : parsed;
   }
-  if (value instanceof Timestamp) return value.toMillis();
   if (typeof value === 'object' && value !== null && 'toMillis' in value) {
     try {
       const ms = (value as { toMillis: () => number }).toMillis();

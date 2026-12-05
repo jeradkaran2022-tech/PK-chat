@@ -428,7 +428,10 @@ export function inspectMagicBytesBuffer(
     };
   }
 
-  // Validate strict magic signature for declared PDF / PNG / JPEG attachments
+  // Validate strict magic signature for declared PDF attachments.
+  // For photos (JPEG, PNG, WebP, HEIC, GIF, etc.), malware/executable/HTML/SVG guards above
+  // already block disguised payloads without falsely rejecting valid WhatsApp/gallery photos
+  // whose file extension (e.g. .jpg) differs from their underlying image encoding (e.g. WebP/PNG).
   const ext = (params.fileName.toLowerCase().split('.').pop() || '').trim();
   const mime = (params.mimeType || '').toLowerCase();
   if ((ext === 'pdf' || mime === 'application/pdf') && bytes.length >= 4) {
@@ -438,27 +441,6 @@ export function inspectMagicBytesBuffer(
         safe: false,
         badge: 'Quarantined (Fake PDF)',
         blockedReason: `🛡️ Magic-Byte Guard: "${params.fileName}" does not start with a valid %PDF- header.`,
-      };
-    }
-  }
-  if ((ext === 'png' || mime === 'image/png') && bytes.length >= 8) {
-    const isPng =
-      b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 &&
-      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a;
-    if (!isPng) {
-      return {
-        safe: false,
-        badge: 'Quarantined (Fake PNG)',
-        blockedReason: `🛡️ Magic-Byte Guard: "${params.fileName}" failed PNG signature verification.`,
-      };
-    }
-  }
-  if ((ext === 'jpg' || ext === 'jpeg' || mime === 'image/jpeg') && bytes.length >= 3) {
-    if (!(b0 === 0xff && b1 === 0xd8 && b2 === 0xff)) {
-      return {
-        safe: false,
-        badge: 'Quarantined (Fake JPEG)',
-        blockedReason: `🛡️ Magic-Byte Guard: "${params.fileName}" failed JPEG signature verification.`,
       };
     }
   }

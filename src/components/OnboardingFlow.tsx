@@ -471,23 +471,18 @@ export function OnboardingFlow() {
 
   const handleGoogleSignIn = async () => {
     setLocalError(null);
-    setLocalSuccess(
-      isNativeCapacitorApp() ? 'Connecting to Android Google Sign-In...' : null
-    );
+    setLocalSuccess('Opening Google Sign-In...');
     setAuthBusy(true);
     try {
       await signInWithGoogle();
-      setLocalSuccess('Gmail account signed in! Opening PK Chat...');
+      setLocalSuccess('Redirecting to Google Sign-In...');
     } catch (err) {
       setLocalSuccess(null);
-      const fbErr = err as { code?: string; message?: string };
-      const code = fbErr?.code ? `[${fbErr.code}] ` : '';
       const rawMsg =
         err instanceof Error && err.message
           ? err.message
           : 'Google Sign-In failed. Please try again.';
-      const visibleMsg = rawMsg.includes('[auth/') ? rawMsg : `${code}${rawMsg}`;
-      setLocalError(visibleMsg);
+      setLocalError(rawMsg);
     } finally {
       setAuthBusy(false);
     }

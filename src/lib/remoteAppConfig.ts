@@ -1,5 +1,3 @@
-import { doc, getDoc, onSnapshot } from 'firebase/firestore';
-import { db } from './firebase';
 import { PK_CHAT_CLIENT_VERSION, PK_CHAT_PLAY_STORE_URL } from './appVersion';
 
 export interface AndroidRemoteConfig {
@@ -33,8 +31,6 @@ export interface RemoteVersionPolicyResult {
 }
 
 const STORAGE_KEY = 'pkchat_remote_app_config_android_v1';
-const CONFIG_COLLECTION = 'app_config';
-const CONFIG_DOC_ID = 'android';
 
 const DEFAULT_REMOTE_CONFIG: AndroidRemoteConfig = {
   platform: 'android',
@@ -62,7 +58,6 @@ const DEFAULT_REMOTE_CONFIG: AndroidRemoteConfig = {
 type RemoteConfigListener = (cfg: AndroidRemoteConfig) => void;
 
 let cachedConfig: AndroidRemoteConfig = loadInitialCachedConfig();
-let unsubscribeFirestore: (() => void) | null = null;
 const listeners = new Set<RemoteConfigListener>();
 
 export function compareAppVersions(a: string, b: string): number {
@@ -84,11 +79,6 @@ export function compareAppVersions(a: string, b: string): number {
   return 0;
 }
 
-/**
- * Validates remote API base URLs strictly:
- * - Only HTTPS allowed (blocks http://, javascript:, file:, data:)
- * - Blocks loopback, private RFC1918 ranges, link-local, and cloud metadata IPs
- */
 export function sanitizeRemoteHttpsUrl(raw?: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
@@ -117,9 +107,6 @@ export function sanitizeRemoteHttpsUrl(raw?: string): string {
   }
 }
 
-/**
- * Validates remote WebRTC STUN/TURN URLs (single or comma-separated).
- */
 export function sanitizeRemoteTurnUrl(raw?: string): string {
   const trimmed = (raw || '').trim();
   if (!trimmed) return '';
@@ -186,12 +173,7 @@ function normalizeRemoteConfig(raw: unknown): AndroidRemoteConfig {
       typeof data.maintenanceMessage === 'string'
         ? data.maintenanceMessage.trim().slice(0, 300)
         : '',
-    updatedAt:
-      typeof data.updatedAt === 'string'
-        ? data.updatedAt
-        : typeof (data.updatedAt as { toDate?: () => Date } | undefined)?.toDate === 'function'
-          ? (data.updatedAt as { toDate: () => Date }).toDate().toISOString()
-          : undefined,
+    updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
   };
 }
 
@@ -266,10 +248,6 @@ export function isRemoteFeatureEnabled(flagName: string, defaultValue = true): b
   return typeof val === 'boolean' ? val : defaultValue;
 }
 
-/**
- * Evaluates whether the installed client version requires a graceful or mandatory update
- * based on Firestore `app_config/android`.
- */
 export function evaluateRemoteVersionPolicy(
   currentVersion: string = PK_CHAT_CLIENT_VERSION,
   config: AndroidRemoteConfig = cachedConfig
@@ -295,51 +273,10 @@ export function evaluateRemoteVersionPolicy(
   };
 }
 
-/**
- * Performs a one-shot fetch of Firestore `app_config/android`.
- * Never throws: gracefully falls back to the last cached config or defaults when offline or unseeded.
- */
 export async function fetchRemoteAppConfigOnce(): Promise<AndroidRemoteConfig> {
-  try {
-    const snap = await getDoc(doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID));
-    if (snap.exists()) {
-      const normalized = normalizeRemoteConfig(snap.data());
-      persistAndNotify(normalized);
-      return normalized;
-    }
-  } catch {
-    // Non-fatal: app keeps working with cached or default config offline
-  }
   return cachedConfig;
 }
 
-/**
- * Starts real-time Firestore subscription to `app_config/android` so future API endpoints,
- * TURN servers, feature flags, and update prompts propagate automatically to installed apps.
- */
 export function initRemoteAppConfigSync(): () => void {
-  if (unsubscribeFirestore) {
-    return unsubscribeFirestore;
-  }
-  try {
-    const ref = doc(db, CONFIG_COLLECTION, CONFIG_DOC_ID);
-    unsubscribeFirestore = onSnapshot(
-      ref,
-      (snap) => {
-        if (snap.exists()) {
-          persistAndNotify(normalizeRemoteConfig(snap.data()));
-        }
-      },
-      () => {
-        // Offline or unseeded doc — retain cached/default configuration gracefully
-      }
-    );
-  } catch {
-    unsubscribeFirestore = null;
-  }
-
-  return () => {
-    unsubscribeFirestore?.();
-    unsubscribeFirestore = null;
-  };
+  return () => {};
 }

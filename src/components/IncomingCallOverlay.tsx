@@ -13,11 +13,6 @@ import {
 } from '../lib/audioTones';
 import { isFreshIncomingCall, resolveOrderedCallParticipants } from '../lib/callSignaling';
 import { ensureFeaturePermissions } from '../lib/androidPermissions';
-import {
-  broadcastSupabaseCallSignal,
-  buildActiveCallSignalTopic,
-  buildUserCallSignalTopic,
-} from '../lib/supabaseRealtime';
 
 interface SimulatedIncomingCall {
   callId: string;
@@ -453,27 +448,6 @@ export function IncomingCallOverlay() {
     setActiveCallId(activeIncoming.callId);
     setActiveScreen(activeIncoming.callType === 'video' ? 'video_call' : 'audio_call');
     window.dispatchEvent(new CustomEvent('pkchat-call-answered', { detail: handoff }));
-    if (currentUid) {
-      const acceptPayload = {
-        callId: activeIncoming.callId,
-        senderId: currentUid,
-        callerId: activeIncoming.callerId,
-        participantIds: orderedParticipants,
-        callType: activeIncoming.callType,
-      };
-      void broadcastSupabaseCallSignal(
-        buildActiveCallSignalTopic(activeIncoming.callId),
-        'call-accepted',
-        acceptPayload
-      );
-      if (activeIncoming.callerId) {
-        void broadcastSupabaseCallSignal(
-          buildUserCallSignalTopic(activeIncoming.callerId),
-          'call-accepted',
-          acceptPayload
-        );
-      }
-    }
     // Immediately mark active with full participantIds so caller transitions from Ringing to Connected right away;
     // CallsView follows up with answerSdp once WebRTC ICE candidates finish gathering.
     void updateCallStatus(
@@ -504,27 +478,6 @@ export function IncomingCallOverlay() {
     });
     setDismissedCallId(activeIncoming.callId);
     setActiveCallId(null);
-    if (currentUid) {
-      const declinePayload = {
-        callId: activeIncoming.callId,
-        senderId: currentUid,
-        callerId: activeIncoming.callerId,
-        participantIds: orderedParticipants,
-        callType: activeIncoming.callType,
-      };
-      void broadcastSupabaseCallSignal(
-        buildActiveCallSignalTopic(activeIncoming.callId),
-        'call-declined',
-        declinePayload
-      );
-      if (activeIncoming.callerId) {
-        void broadcastSupabaseCallSignal(
-          buildUserCallSignalTopic(activeIncoming.callerId),
-          'call-declined',
-          declinePayload
-        );
-      }
-    }
     try {
       await updateCallStatus(
         activeIncoming.callId,

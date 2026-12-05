@@ -1,4 +1,3 @@
-import { auth } from './firebase';
 import {
   deleteProfilePhotoFromRtdb,
   saveCompressedProfilePhotoToRtdb,
@@ -10,14 +9,12 @@ export async function deleteProfilePhotosFromStorage(
   uid: string,
   kind: 'avatar' | 'cover'
 ): Promise<void> {
-  if (!uid || auth.currentUser?.uid !== uid) return;
+  if (!uid) return;
   await deleteProfilePhotoFromRtdb(uid, kind);
 }
 
 /**
- * Saves compressed profile avatar/cover images directly to Firebase Realtime Database
- * (`rtdb_profile_media/{uid}/{kind}`) and returns the compressed data URL cleanly
- * without requiring Firebase Storage.
+ * Saves compressed profile avatar/cover images locally & syncs without Firebase.
  */
 export async function uploadProfilePhotoToStorage(params: {
   uid: string;
@@ -26,8 +23,8 @@ export async function uploadProfilePhotoToStorage(params: {
   onProgress?: (pct: number) => void;
 }): Promise<{ url: string; storagePath: string; storedInStorage: boolean }> {
   const { uid, kind, dataUrl, onProgress } = params;
-  if (!uid || auth.currentUser?.uid !== uid) {
-    throw new Error('Authentication mismatch: users can only upload their own profile photo.');
+  if (!uid) {
+    throw new Error('Profile ID required to save profile photo.');
   }
 
   if (dataUrl.startsWith('https://')) {
@@ -40,7 +37,7 @@ export async function uploadProfilePhotoToStorage(params: {
   }
 
   onProgress?.(35);
-  const rtdbRes = await saveCompressedProfilePhotoToRtdb({
+  const res = await saveCompressedProfilePhotoToRtdb({
     uid,
     kind,
     dataUrl,
@@ -49,7 +46,7 @@ export async function uploadProfilePhotoToStorage(params: {
 
   return {
     url: dataUrl,
-    storagePath: rtdbRes.rtdbPath,
+    storagePath: res.rtdbPath,
     storedInStorage: false,
   };
 }

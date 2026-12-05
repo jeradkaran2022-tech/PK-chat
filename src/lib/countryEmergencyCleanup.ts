@@ -1,11 +1,3 @@
-import { collection, deleteDoc, doc, getDocs, limit, query, where } from 'firebase/firestore';
-import {
-  OperationType,
-  auth,
-  db,
-  handleFirestoreError,
-  isTransientFirestoreError,
-} from './firebase';
 import { isVipFounderFreeNumber } from './subscriptionBilling';
 
 export const LEGACY_COUNTRY_EMERGENCY_LOCAL_KEYS = [
@@ -15,10 +7,10 @@ export const LEGACY_COUNTRY_EMERGENCY_LOCAL_KEYS = [
 ] as const;
 
 const LEGACY_SAMPLE_AND_HELPLINE_CORE_NUMBERS = [
-  '0717868693', // Web Preview Test phone
-  '0771234567', // Legacy Flutter/UI sample placeholder
-  '0719876543', // Legacy Flutter SIM sample placeholder
-  '0761112233', // Legacy diagnostic sample
+  '0717868693',
+  '0771234567',
+  '0719876543',
+  '0761112233',
   '0700000001',
   '0700000002',
   '0700000003',
@@ -86,10 +78,6 @@ export function clearLegacyCountryEmergencyLocalCache(userId?: string): string[]
   return cleared;
 }
 
-/**
- * Scrubs any VIP founder/service/sample/helpline numbers from legacy local SOS caches
- * so only user-entered emergency contacts remain.
- */
 export function clearLegacySosPreseedCaches(): number {
   if (typeof localStorage === 'undefined') return 0;
   let removedEntries = 0;
@@ -152,87 +140,11 @@ export function clearLegacySosPreseedCaches(): number {
   return removedEntries;
 }
 
-/**
- * Automatically deletes legacy country/government emergency data and legacy
- * `emergency_reports` records for the signed-in user in Cloud Firestore, plus
- * runs a one-time scrub removing any previously seeded/service/founder numbers
- * from `emergency_contacts` so ONLY user-entered personal contacts remain.
- */
 export async function autoDeleteCountryEmergencyData(
   userId: string
 ): Promise<CountryEmergencyCleanupResult> {
   const cleanUid = typeof userId === 'string' ? userId.trim() : '';
   const clearedLocalKeys = clearLegacyCountryEmergencyLocalCache(cleanUid);
   clearLegacySosPreseedCaches();
-
-  if (!cleanUid) {
-    return { deletedReports: 0, deletedPreseededContacts: 0, clearedLocalKeys };
-  }
-
-  // Only execute Firestore cleanup when the Firebase Auth session matches userId
-  if (!auth.currentUser || auth.currentUser.uid !== cleanUid) {
-    return { deletedReports: 0, deletedPreseededContacts: 0, clearedLocalKeys };
-  }
-
-  let deletedReports = 0;
-  let deletedPreseededContacts = 0;
-
-  let snapshotDocs: Array<{ id: string }> = [];
-  try {
-    const legacyReportsQuery = query(
-      collection(db, 'emergency_reports'),
-      where('userId', '==', cleanUid),
-      limit(50)
-    );
-    const snap = await getDocs(legacyReportsQuery);
-    snapshotDocs = snap.docs.map((d) => ({ id: d.id }));
-  } catch (err) {
-    if (isTransientFirestoreError(err)) {
-      console.warn('Skipped legacy emergency_reports cleanup while offline/transient.');
-      return { deletedReports: 0, deletedPreseededContacts: 0, clearedLocalKeys };
-    }
-    handleFirestoreError(err, OperationType.LIST, 'emergency_reports');
-  }
-
-  for (const reportDoc of snapshotDocs) {
-    try {
-      await deleteDoc(doc(db, 'emergency_reports', reportDoc.id));
-      deletedReports += 1;
-    } catch (err) {
-      if (isTransientFirestoreError(err)) {
-        console.warn('Paused legacy emergency_reports cleanup while offline/transient.');
-        break;
-      }
-      handleFirestoreError(err, OperationType.DELETE, `emergency_reports/${reportDoc.id}`);
-    }
-  }
-
-  // One-time cleanup of any pre-seeded/founder/service/sample numbers previously added to emergency_contacts
-  const purgeFlagKey = `pk_sos_nonuser_purged_v1:${cleanUid}`;
-  const alreadyPurged =
-    typeof localStorage !== 'undefined' && localStorage.getItem(purgeFlagKey) === '1';
-
-  if (!alreadyPurged) {
-    try {
-      const contactsSnap = await getDocs(
-        query(collection(db, 'emergency_contacts'), where('userId', '==', cleanUid), limit(50))
-      );
-      for (const cDoc of contactsSnap.docs) {
-        const phone = (cDoc.data() as { phone?: string })?.phone || '';
-        if (isPreseededNonUserSosNumber(phone)) {
-          await deleteDoc(doc(db, 'emergency_contacts', cDoc.id));
-          deletedPreseededContacts += 1;
-        }
-      }
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(purgeFlagKey, '1');
-      }
-    } catch (err) {
-      if (!isTransientFirestoreError(err)) {
-        handleFirestoreError(err, OperationType.DELETE, 'emergency_contacts');
-      }
-    }
-  }
-
-  return { deletedReports, deletedPreseededContacts, clearedLocalKeys };
+  return { deletedReports: 0, deletedPreseededContacts: 0, clearedLocalKeys };
 }

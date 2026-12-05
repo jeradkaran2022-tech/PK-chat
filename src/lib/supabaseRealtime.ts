@@ -1,6 +1,7 @@
 import type { RealtimeChannel } from '@supabase/supabase-js';
-import type { CallRecord, ChatMessage } from '../types/pkchat';
+import type { CallRecord, ChatMessage, PhoneDirectoryEntry } from '../types/pkchat';
 import { getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
+import { sanitizeLocalPhoneNumber } from './pkLocalProfile';
 
 export type SupabaseCallSignalEvent =
   | 'incoming-call'
@@ -28,6 +29,18 @@ export interface SupabaseCallSignalPayload {
   answerSdp?: string;
   candidate?: string;
   sentAtIso?: string;
+}
+
+export interface SupabaseUserPhoneProfile {
+  uid: string;
+  phoneNumber: string;
+  fullName: string;
+  country: string;
+  dialCode: string;
+  preferredLanguage: string;
+  preferredLanguageName: string;
+  discoverable: boolean;
+  updatedAtIso: string;
 }
 
 interface SupabaseMessageRow {
@@ -94,6 +107,102 @@ function audioExtensionForMime(mime: string): string {
   return 'webm';
 }
 
+/**
+ * Syncs the user's phone number and basic profile to Supabase `user_profiles` table
+ * (silently falling back to localStorage when offline or before table creation).
+ */
+export async function savePhoneProfileToSupabase(
+  profile: SupabaseUserPhoneProfile
+): Promise<{ synced: boolean }> {
+  const cleanPhone = sanitizeLocalPhoneNumber(profile.phoneNumber);
+  const safeUid = sanitizeSupabaseChannelKey(profile.uid);
+  if (!safeUid || !cleanPhone) return { synced: false };
+
+  const row = {
+    uid: safeUid,
+    phone_number: cleanPhone,
+    full_name: String(profile.fullName || 'PK Chat User').trim().slice(0, 100),
+    country: String(profile.country || 'Sri Lanka').trim().slice(0, 80),
+    dial_code: String(profile.dialCode || '+94').trim().slice(0, 12),
+    preferred_language: String(profile.preferredLanguage || 'en').trim().slice(0, 16),
+    preferred_language_name: String(profile.preferredLanguageName || 'English').trim().slice(0, 64),
+    discoverable: Boolean(profile.discoverable),
+    updated_at: profile.updatedAtIso || new Date().toISOString(),
+  };
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('user_profiles')
+      .upsert(row, { onConflict: 'uid' });
+    return { synced: !error };
+  } catch {
+    return { synced: false };
+  }
+}
+
+/**
+ * Fetches a previously saved phone profile from Supabase `user_profiles` if present.
+ */
+export async function fetchPhoneProfileFromSupabase(
+  uid: string
+): Promise<SupabaseUserPhoneProfile | null> {
+  const safeUid = sanitizeSupabaseChannelKey(uid);
+  if (!safeUid) return null;
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('user_profiles')
+      .select('uid,phone_number,full_name,country,dial_code,preferred_language,preferred_language_name,discoverable,updated_at')
+      .eq('uid', safeUid)
+      .maybeSingle();
+    if (error || !data || typeof data.phone_number !== 'string') return null;
+    const cleanPhone = sanitizeLocalPhoneNumber(data.phone_number);
+    if (!cleanPhone) return null;
+    return {
+      uid: safeUid,
+      phoneNumber: cleanPhone,
+      fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
+      country: String(data.country || 'Sri Lanka').slice(0, 80),
+      dialCode: String(data.dial_code || '+94').slice(0, 12),
+      preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
+      preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
+      discoverable: data.discoverable !== false,
+      updatedAtIso: String(data.updated_at || new Date().toISOString()),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function lookupPhoneProfileInSupabase(
+  phoneRaw: string
+): Promise<PhoneDirectoryEntry | null> {
+  const cleanPhone = sanitizeLocalPhoneNumber(phoneRaw);
+  if (!cleanPhone) return null;
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('user_profiles')
+      .select('uid,phone_number,full_name,country,preferred_language,preferred_language_name,discoverable')
+      .eq('phone_number', cleanPhone)
+      .eq('discoverable', true)
+      .maybeSingle();
+    if (error || !data || !data.uid) return null;
+    return {
+      phoneHash: sanitizeSupabaseChannelKey(cleanPhone),
+      userId: String(data.uid),
+      fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
+      country: String(data.country || 'Sri Lanka').slice(0, 80),
+      preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
+      preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
+      discoverable: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function mapSupabaseRowToChatMessage(row: SupabaseMessageRow): ChatMessage | null {
   const messageId = String(row.message_id || row.id || '').trim();
   const chatId = String(row.chat_id || '').trim();
@@ -141,10 +250,6 @@ function mapSupabaseRowToChatMessage(row: SupabaseMessageRow): ChatMessage | nul
   };
 }
 
-/**
- * Uploads a recorded voice message Blob to the Supabase `voice-messages` Storage bucket
- * and returns the validated public HTTPS URL for instant playback across devices.
- */
 export async function uploadVoiceMessageToSupabase(params: {
   uid: string;
   chatId: string;
@@ -174,9 +279,7 @@ export async function uploadVoiceMessageToSupabase(params: {
         upsert: false,
       });
 
-    if (error) {
-      return null;
-    }
+    if (error) return null;
 
     const { data } = client.storage.from(VOICE_MESSAGES_BUCKET).getPublicUrl(storagePath);
     if (!data?.publicUrl || !isValidHttpsMediaUrl(data.publicUrl)) {
@@ -235,10 +338,6 @@ function getOrJoinBroadcastChannel(channelName: string): Promise<RealtimeChannel
   return promise;
 }
 
-/**
- * Persists a chat message (text, emoji, or voice URL) to Supabase Database `messages` table
- * AND broadcasts it immediately over Supabase Realtime for zero-latency 1-to-1 delivery.
- */
 export async function publishMessageToSupabase(msg: {
   messageId: string;
   chatId: string;
@@ -292,18 +391,16 @@ export async function publishMessageToSupabase(msg: {
       broadcastOk = true;
     }
   } catch {
-    // Non-fatal: continue with database insert
+    // Non-fatal
   }
 
   let dbOk = false;
   try {
     const client = getSupabaseClient();
     const { error } = await client.from('messages').insert(rowPayload);
-    if (!error) {
-      dbOk = true;
-    }
+    if (!error) dbOk = true;
   } catch {
-    // Non-fatal if user has not yet created public.messages table
+    // Non-fatal
   }
 
   return dbOk || broadcastOk;
@@ -365,7 +462,6 @@ export function subscribeChatMessagesFromSupabase(
     })
     .subscribe();
 
-  // Also listen on the shared broadcast room topic so peers broadcasting to `pkchat:chat:{safeChatId}` arrive immediately
   const broadcastRoom = client
     .channel(sharedTopic, {
       config: { broadcast: { self: false } },
@@ -391,11 +487,6 @@ export function subscribeChatMessagesFromSupabase(
   };
 }
 
-/**
- * Broadcasts a WebRTC call signaling event (`incoming-call`, `call-accepted`,
- * `call-declined`, `call-ended`, `webrtc-offer`, `webrtc-answer`, `ice-candidate`)
- * over Supabase Realtime Broadcast channels.
- */
 export async function broadcastSupabaseCallSignal(
   channelTopic: string,
   event: SupabaseCallSignalEvent,
@@ -511,10 +602,6 @@ export function mapSupabaseSignalToCallRecord(
   };
 }
 
-/**
- * Starts immediately after login to listen for incoming calls and call state transitions
- * on `pkchat:calls:{uid}` via Supabase Realtime Broadcast.
- */
 export function subscribeUserCallSignalsFromSupabase(
   uid: string,
   onSignal: (event: SupabaseCallSignalEvent, payload: SupabaseCallSignalPayload, record: CallRecord | null) => void
@@ -549,10 +636,6 @@ export function subscribeUserCallSignalsFromSupabase(
   };
 }
 
-/**
- * Subscribes to per-call WebRTC signaling events (`webrtc-offer`, `webrtc-answer`,
- * `ice-candidate`, `call-accepted`, `call-declined`, `call-ended`) on `pkchat:call:{callId}`.
- */
 export function subscribeCallPeerSignalsFromSupabase(
   callId: string,
   myUid: string,

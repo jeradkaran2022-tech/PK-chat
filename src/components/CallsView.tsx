@@ -44,24 +44,9 @@ import {
 } from 'lucide-react';
 import { UserAvatar } from './UserAvatar';
 import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  setDoc,
-  where,
-} from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
-import {
   publishIceCandidateToRtdb,
   subscribeIceCandidatesFromRtdb,
 } from '../lib/realtimeDb';
-import {
-  broadcastSupabaseCallSignal,
-  buildActiveCallSignalTopic,
-  subscribeCallPeerSignalsFromSupabase,
-} from '../lib/supabaseRealtime';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { usePkChat } from '../context/PkChatContext';
 import { useAppI18n } from '../lib/i18n';
@@ -927,29 +912,10 @@ export function CallsView() {
 
   const publishLocalIceCandidate = useCallback(
     async (callId: string, participantIds: string[], candidateInit: RTCIceCandidateInit) => {
-      const uid = auth.currentUser?.uid || userProfile?.uid;
+      const uid = userProfile?.uid;
       if (!uid || !callId || !candidateInit.candidate || participantIds.length === 0) return;
       const serialized = JSON.stringify(candidateInit);
       void publishIceCandidateToRtdb(callId, uid, serialized);
-      void broadcastSupabaseCallSignal(buildActiveCallSignalTopic(callId), 'ice-candidate', {
-        callId,
-        senderId: uid,
-        participantIds,
-        candidate: serialized,
-      });
-      try {
-        const candRef = doc(collection(db, 'call_records', callId, 'candidates'));
-        await setDoc(candRef, {
-          candidateId: candRef.id,
-          callId,
-          senderId: uid,
-          participantIds,
-          candidate: serialized,
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Non-fatal: Supabase Realtime + RTDB trickle candidates & SDP-bundled candidates continue
-      }
     },
     [userProfile?.uid]
   );
@@ -968,7 +934,7 @@ export function CallsView() {
 
   const startTrickleIceSync = useCallback(
     (callId: string, participantIds: string[], pc: RTCPeerConnection) => {
-      const uid = auth.currentUser?.uid || userProfile?.uid;
+      const uid = userProfile?.uid;
       if (!uid || !callId || participantIds.length === 0) return;
 
       if (iceUnsubRef.current) {
@@ -1000,55 +966,18 @@ export function CallsView() {
         }
       };
 
-      // Flush any local ICE candidates gathered before Firestore/RTDB created the call record
       const bufferedLocal = queuedLocalIceRef.current.splice(0, queuedLocalIceRef.current.length);
       for (const localCand of bufferedLocal) {
         void publishLocalIceCandidate(callId, participantIds, localCand);
       }
 
-      const candidatesQuery = query(
-        collection(db, 'call_records', callId, 'candidates'),
-        where('participantIds', 'array-contains', uid)
-      );
-
-      const unsubFirestoreIce = onSnapshot(
-        candidatesQuery,
-        (snapshot) => {
-          snapshot.docChanges().forEach((change) => {
-            if (change.type !== 'added') return;
-            const data = change.doc.data() as { senderId?: string; candidate?: string };
-            if (!data.candidate || data.senderId === uid) return;
-            applyRemoteCandidate(`fs_${change.doc.id}`, data.candidate);
-          });
-        },
-        () => {
-          // Keep active call running even if Firestore trickle ICE encounters a transient error
-        }
-      );
-
-      const unsubRtdbIce = subscribeIceCandidatesFromRtdb(callId, uid, (candId, candJson) => {
+      const unsubSupabaseIce = subscribeIceCandidatesFromRtdb(callId, uid, (candId, candJson) => {
         applyRemoteCandidate(candId, candJson);
-      });
-
-      const unsubSupabaseCall = subscribeCallPeerSignalsFromSupabase(callId, uid, {
-        onIceCandidate: (candId, candJson) => {
-          applyRemoteCandidate(candId, candJson);
-        },
       });
 
       iceUnsubRef.current = () => {
         try {
-          unsubFirestoreIce();
-        } catch {
-          // ignore
-        }
-        try {
-          unsubRtdbIce();
-        } catch {
-          // ignore
-        }
-        try {
-          unsubSupabaseCall();
+          unsubSupabaseIce();
         } catch {
           // ignore
         }
@@ -1532,7 +1461,7 @@ export function CallsView() {
         const calleeParticipants = resolveOrderedCallParticipants({
           recordParticipants: recordFromStore?.participantIds || handoff.participantIds,
           callerId: handoff.callerId || recordFromStore?.callerId,
-          currentUid: auth.currentUser?.uid || userProfile?.uid || '',
+          currentUid: userProfile?.uid || '',
         });
         if (remoteOfferSdp) {
           await completeCalleeWebRtcAnswer(
@@ -1615,13 +1544,13 @@ export function CallsView() {
     if (
       awaitingInitialOfferCallIdRef.current === activeCall.callId &&
       activeCall.offerSdp &&
-      activeCall.callerId !== (auth.currentUser?.uid || userProfile?.uid) &&
+      activeCall.callerId !== (userProfile?.uid || 'pkchat_local_user') &&
       !pcRef.current
     ) {
       const calleeParticipants = resolveOrderedCallParticipants({
         recordParticipants: activeCall.participantIds,
         callerId: activeCall.callerId,
-        currentUid: auth.currentUser?.uid || userProfile?.uid || '',
+        currentUid: userProfile?.uid || 'pkchat_local_user',
       });
       void completeCalleeWebRtcAnswer(
         activeCall.callId,
@@ -1999,11 +1928,16 @@ export function CallsView() {
         setCallStatusLabel('Idle');
         setShowCallOverlay(false);
         setCallState('idle');
-        setUnregisteredDialTarget({
-          number: resolvedNumber,
-          label: sanitizeCallLabel(resolvedLabel),
-          callType: targetIsVideo ? 'video' : 'audio',
-        });
+        window.dispatchEvent(
+          new CustomEvent('pkchat-open-fullscreen-call', {
+            detail: {
+              targetName: sanitizeCallLabel(resolvedLabel),
+              targetPhone: resolvedNumber,
+              callType: targetIsVideo ? 'video' : 'audio',
+              participantIds: finalParticipants,
+            },
+          })
+        );
         return;
       }
       const createdCall = await startCall({

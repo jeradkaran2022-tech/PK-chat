@@ -1,19 +1,13 @@
 import {
-  deleteObject,
-  getDownloadURL,
-  ref,
-  uploadBytesResumable,
-} from 'firebase/storage';
-import { auth, storage } from './firebase';
-import {
   deleteStatusMediaFromRtdb,
   saveCompressedStatusImageToRtdb,
   saveSmallChatMediaToRtdb,
 } from './realtimeDb';
+import { uploadVoiceMessageToSupabase } from './supabaseRealtime';
 import { StatusPrivacyMode, StatusUpdate } from '../types/pkchat';
 
 export const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
-const FIRESTORE_SAFE_MEDIA_CHARS = 250000;
+const SAFE_INLINE_MEDIA_CHARS = 250000;
 
 export const STATUS_TEXT_BACKGROUNDS = [
   { id: 'sky_frost', label: 'PK Sky Frost', css: '#0284C7', gradient: 'from-[#0284C7] to-[#0369A1]' },
@@ -250,42 +244,12 @@ export async function compressStatusImageFile(file: File): Promise<{
 
     for (const q of [0.82, 0.68, 0.54, 0.42, 0.32]) {
       const encoded = canvas.toDataURL('image/jpeg', q);
-      if (encoded.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
+      if (encoded.length <= SAFE_INLINE_MEDIA_CHARS) {
         return { dataUrl: encoded, mimeType: 'image/jpeg' };
       }
     }
   }
   throw new Error('Could not compress image under 250 KB.');
-}
-
-function formatFirebaseStorageError(err: unknown, mediaLabel: 'Photo' | 'Video'): string {
-  const code = (err as { code?: string })?.code || '';
-  const message = err instanceof Error ? err.message : String(err || '');
-
-  if (code === 'storage/unauthenticated') {
-    return 'Authentication required. Please sign in again before uploading Status media.';
-  }
-  if (code === 'storage/unauthorized') {
-    return `${mediaLabel} upload blocked by Firebase Storage rules on project pkchat-41ef3. Ensure your account email/phone/Google sign-in is verified and publish the updated storage.rules in Firebase Console → Storage → Rules.`;
-  }
-  if (code === 'storage/bucket-not-found' || message.includes('404')) {
-    return 'Firebase Storage is not enabled on project pkchat-41ef3 yet. Open Firebase Console (pkchat-41ef3) → Build → Storage → Get Started, then publish storage.rules.';
-  }
-  if (code === 'storage/quota-exceeded') {
-    return 'Firebase Storage quota exceeded on project pkchat-41ef3. Free up space or upgrade your Storage plan.';
-  }
-  if (code === 'storage/canceled') {
-    return `${mediaLabel} upload was canceled.`;
-  }
-  if (code === 'storage/retry-limit-exceeded' || message === 'storage_stall_timeout' || message === 'storage_max_timeout') {
-    return `${mediaLabel} upload stalled or timed out. Check your internet connection and verify Firebase Storage is enabled on project pkchat-41ef3 with storage.rules deployed.`;
-  }
-  if (message.toLowerCase().includes('cors') || message.toLowerCase().includes('network')) {
-    return `${mediaLabel} upload network/CORS error. Ensure Firebase Storage is initialized on bucket pkchat-41ef3.firebasestorage.app and publish storage.rules.`;
-  }
-  return message
-    ? `${mediaLabel} upload error (${code || 'storage'}): ${message}`
-    : `${mediaLabel} upload requires Firebase Storage to be enabled on project pkchat-41ef3 with storage.rules deployed.`;
 }
 
 export interface MediaUploadProgressDetail {
@@ -294,107 +258,7 @@ export interface MediaUploadProgressDetail {
   totalBytes: number;
 }
 
-async function uploadBlobToFirebaseStorage(params: {
-  storagePath: string;
-  blob: Blob;
-  mimeType: string;
-  uid: string;
-  onProgress?: (pct: number) => void;
-  onProgressDetail?: (detail: MediaUploadProgressDetail) => void;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const { storagePath, blob, mimeType, uid, onProgress, onProgressDetail, signal } = params;
-  if (signal?.aborted) {
-    throw new Error('storage_canceled');
-  }
-  const fileRef = ref(storage, storagePath);
-  onProgress?.(2);
-  onProgressDetail?.({ pct: 2, loadedBytes: 0, totalBytes: blob.size });
-  const task = uploadBytesResumable(fileRef, blob, {
-    contentType: mimeType,
-    cacheControl: 'public, max-age=86400',
-    customMetadata: { ownerUid: uid },
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    let lastBytes = -1;
-    let settled = false;
-    let stallTimer = 0;
-
-    const cleanup = () => {
-      if (stallTimer) window.clearTimeout(stallTimer);
-      signal?.removeEventListener('abort', onAbort);
-    };
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        task.cancel();
-      } catch {
-        // ignore cancel errors
-      }
-      reject(new Error('storage_canceled'));
-    };
-
-    const armStallTimer = () => {
-      if (stallTimer) window.clearTimeout(stallTimer);
-      stallTimer = window.setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        try {
-          task.cancel();
-        } catch {
-          // ignore cancel errors
-        }
-        reject(new Error('storage_stall_timeout'));
-      }, 60_000);
-    };
-
-    signal?.addEventListener('abort', onAbort, { once: true });
-    armStallTimer();
-
-    task.on(
-      'state_changed',
-      (snap) => {
-        if (snap.bytesTransferred > lastBytes) {
-          lastBytes = snap.bytesTransferred;
-          armStallTimer();
-        }
-        if (snap.totalBytes > 0) {
-          const pct = Math.min(97, Math.max(2, Math.round((snap.bytesTransferred / snap.totalBytes) * 97)));
-          onProgress?.(pct);
-          onProgressDetail?.({
-            pct,
-            loadedBytes: snap.bytesTransferred,
-            totalBytes: snap.totalBytes,
-          });
-        }
-      },
-      (err) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(err);
-      },
-      () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve();
-      }
-    );
-  });
-
-  const url = await getDownloadURL(task.snapshot.ref);
-  onProgress?.(100);
-  onProgressDetail?.({ pct: 100, loadedBytes: blob.size, totalBytes: blob.size });
-  return url;
-}
-
-const CHUNKED_UPLOAD_SLICE_BYTES = 2 * 1024 * 1024; // 2 MB binary chunks
+const CHUNKED_UPLOAD_SLICE_BYTES = 2 * 1024 * 1024;
 
 async function uploadChunkedToServerRelay(params: {
   uid: string;
@@ -411,18 +275,8 @@ async function uploadChunkedToServerRelay(params: {
     throw new Error('Upload canceled by user.');
   }
 
-  let idToken = '';
-  try {
-    if (auth.currentUser) {
-      idToken = await auth.currentUser.getIdToken();
-    }
-  } catch {
-    idToken = '';
-  }
-
   const baseHeaders: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
   };
 
   onProgress?.(1);
@@ -475,7 +329,6 @@ async function uploadChunkedToServerRelay(params: {
               headers: {
                 'Content-Type': 'application/octet-stream',
                 'x-upload-token': uploadToken,
-                ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
               },
               signal,
               body: sliceBlob,
@@ -549,7 +402,6 @@ async function uploadChunkedToServerRelay(params: {
       method: 'DELETE',
       headers: {
         'x-upload-token': uploadToken,
-        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
     }).catch(() => {});
     throw err;
@@ -569,8 +421,8 @@ export async function uploadStatusMedia(params: {
   storedInStorage: boolean;
 }> {
   const { uid, mediaType, fileOrBlob, mimeTypeOverride, onProgress } = params;
-  if (!uid || auth.currentUser?.uid !== uid) {
-    throw new Error('Sign in required to upload Status updates.');
+  if (!uid) {
+    throw new Error('User profile required to upload Status updates.');
   }
 
   if (mediaType === 'image') {
@@ -589,7 +441,7 @@ export async function uploadStatusMedia(params: {
 
     onProgress?.(60);
     const { mimeType } = dataUrlToBlob(dataUrl);
-    const rtdbResult = await saveCompressedStatusImageToRtdb({
+    const localRes = await saveCompressedStatusImageToRtdb({
       uid,
       dataUrl,
       mimeType,
@@ -599,19 +451,17 @@ export async function uploadStatusMedia(params: {
     return {
       mediaUrl: dataUrl,
       mediaMimeType: mimeType,
-      storagePath: rtdbResult.rtdbPath,
+      storagePath: localRes.rtdbPath,
       storedInStorage: false,
     };
   }
 
-  // Video status support: small clips save directly via Realtime Database without Firebase Storage;
-  // larger clips use chunked server relay (or Firebase Storage if enabled).
   const maxBytes = 100 * 1024 * 1024;
   if (fileOrBlob.size === 0) {
     throw new Error('Selected video file is empty.');
   }
   if (fileOrBlob.size > maxBytes) {
-    throw new Error('Status video exceeds the 100 MB upload limit. Please select or record a slightly smaller clip.');
+    throw new Error('Status video exceeds the 100 MB upload limit.');
   }
   const fileNameHint = fileOrBlob instanceof File ? fileOrBlob.name.toLowerCase() : '';
   const rawMime = (mimeTypeOverride || fileOrBlob.type || '').toLowerCase();
@@ -626,8 +476,8 @@ export async function uploadStatusMedia(params: {
   if (fileOrBlob.size <= 185 * 1024) {
     onProgress?.(35);
     const dataUrl = await readAsDataUrl(fileOrBlob);
-    if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
-      const rtdbResult = await saveCompressedStatusImageToRtdb({
+    if (dataUrl.length <= SAFE_INLINE_MEDIA_CHARS) {
+      const localRes = await saveCompressedStatusImageToRtdb({
         uid,
         dataUrl,
         mimeType: safeMime,
@@ -637,60 +487,31 @@ export async function uploadStatusMedia(params: {
       return {
         mediaUrl: dataUrl,
         mediaMimeType: safeMime,
-        storagePath: rtdbResult.rtdbPath,
+        storagePath: localRes.rtdbPath,
         storedInStorage: false,
       };
     }
   }
 
-  try {
-    const relay = await uploadChunkedToServerRelay({
-      uid,
-      kind: 'vid',
-      blobOrFile: fileOrBlob,
-      fileName: `status_${Date.now()}.${ext}`,
-      mimeType: safeMime,
-      onProgress,
-    });
-    return {
-      mediaUrl: relay.url,
-      mediaMimeType: relay.mimeType,
-      storagePath: '',
-      storedInStorage: false,
-    };
-  } catch {
-    const storagePath = `users/${uid}/status/status_${Date.now()}.${ext}`;
-    try {
-      const downloadUrl = await uploadBlobToFirebaseStorage({
-        storagePath,
-        blob: fileOrBlob,
-        mimeType: safeMime,
-        uid,
-        onProgress,
-      });
-      return {
-        mediaUrl: downloadUrl,
-        mediaMimeType: safeMime,
-        storagePath,
-        storedInStorage: true,
-      };
-    } catch (err) {
-      throw new Error(formatFirebaseStorageError(err, 'Video'));
-    }
-  }
+  const relay = await uploadChunkedToServerRelay({
+    uid,
+    kind: 'vid',
+    blobOrFile: fileOrBlob,
+    fileName: `status_${Date.now()}.${ext}`,
+    mimeType: safeMime,
+    onProgress,
+  });
+  return {
+    mediaUrl: relay.url,
+    mediaMimeType: relay.mimeType,
+    storagePath: '',
+    storedInStorage: false,
+  };
 }
 
 export async function deleteStatusMediaFromStorage(storagePath?: string): Promise<void> {
   if (!storagePath) return;
-  if (storagePath.startsWith('rtdb_status_media/')) {
-    await deleteStatusMediaFromRtdb(storagePath);
-    return;
-  }
-  try {
-    await deleteObject(ref(storage, storagePath));
-  } catch {
-    // Ignore already-deleted or unprovisioned Storage cleanup errors
-  }
+  await deleteStatusMediaFromRtdb(storagePath);
 }
 
 export async function uploadChatMediaFile(params: {
@@ -705,25 +526,35 @@ export async function uploadChatMediaFile(params: {
 }): Promise<{ url: string; mimeType: string; storedInStorage: boolean }> {
   const { uid, kind, blobOrFile, fileName, mimeType, onProgress, onProgressDetail, signal } = params;
   if (!uid) {
-    throw new Error('Authentication required.');
+    throw new Error('User profile required.');
   }
   if (signal?.aborted) {
     throw new Error('Upload canceled by user.');
   }
 
-  const rawExt = (fileName.split('.').pop() || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const defaultExt = kind === 'vid' ? 'mp4' : kind === 'aud' ? 'webm' : 'pdf';
-  const ext = rawExt || defaultExt;
   const cleanMime =
     mimeType.split(';')[0].trim() ||
     (kind === 'vid' ? 'video/mp4' : kind === 'aud' ? 'audio/webm' : 'application/octet-stream');
-  const storagePath = `chat_media/${uid}/${kind}_${Date.now()}.${ext}`;
 
-  // Storage-free fast path: small voice notes, images, and attachments (< 250 KB base64) persist directly via Realtime Database
+  // For audio clips, try Supabase voice-messages bucket first
+  if (kind === 'aud') {
+    const sbUploaded = await uploadVoiceMessageToSupabase({
+      uid,
+      chatId: 'direct_voice',
+      blob: blobOrFile,
+      mimeType: cleanMime,
+    });
+    if (sbUploaded?.publicUrl) {
+      onProgress?.(100);
+      onProgressDetail?.({ pct: 100, loadedBytes: blobOrFile.size, totalBytes: blobOrFile.size });
+      return { url: sbUploaded.publicUrl, mimeType: cleanMime, storedInStorage: true };
+    }
+  }
+
   if (blobOrFile.size <= 185 * 1024) {
     onProgress?.(30);
     const dataUrl = await readAsDataUrl(blobOrFile);
-    if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
+    if (dataUrl.length <= SAFE_INLINE_MEDIA_CHARS) {
       await saveSmallChatMediaToRtdb({
         uid,
         kind,
@@ -737,42 +568,16 @@ export async function uploadChatMediaFile(params: {
     }
   }
 
-  // Larger attachments: try chunked server relay first without blocking on unprovisioned Firebase Storage
-  try {
-    return await uploadChunkedToServerRelay({
-      uid,
-      kind,
-      blobOrFile,
-      fileName,
-      mimeType: cleanMime,
-      onProgress,
-      onProgressDetail,
-      signal,
-    });
-  } catch (relayErr) {
-    if (signal?.aborted || (relayErr instanceof Error && relayErr.message.includes('canceled'))) {
-      throw relayErr;
-    }
-    if (auth.currentUser?.uid === uid) {
-      try {
-        const url = await uploadBlobToFirebaseStorage({
-          storagePath,
-          blob: blobOrFile,
-          mimeType: cleanMime,
-          uid,
-          onProgress,
-          onProgressDetail,
-          signal,
-        });
-        return { url, mimeType: cleanMime, storedInStorage: true };
-      } catch {
-        // Fall through to clear error below
-      }
-    }
-    throw relayErr instanceof Error
-      ? relayErr
-      : new Error('Unable to upload large media file without Firebase Storage. Keep clips under 240 KB or check your connection.');
-  }
+  return uploadChunkedToServerRelay({
+    uid,
+    kind,
+    blobOrFile,
+    fileName,
+    mimeType: cleanMime,
+    onProgress,
+    onProgressDetail,
+    signal,
+  });
 }
 
 export async function uploadEmergencyMedia(params: {
@@ -782,8 +587,8 @@ export async function uploadEmergencyMedia(params: {
   onProgress?: (pct: number) => void;
 }): Promise<{ mediaUrl: string; mediaMimeType: string; storagePath: string; storedInStorage: boolean }> {
   const { uid, mediaType, fileOrBlob, onProgress } = params;
-  if (!uid || auth.currentUser?.uid !== uid) {
-    throw new Error('Sign in required to attach emergency media.');
+  if (!uid) {
+    throw new Error('User profile required to attach emergency media.');
   }
 
   if (mediaType === 'image') {
@@ -793,7 +598,7 @@ export async function uploadEmergencyMedia(params: {
         : new File([fileOrBlob], `emergency_${Date.now()}.jpg`, { type: fileOrBlob.type || 'image/jpeg' });
     const compressed = await compressStatusImageFile(file);
     const { mimeType } = dataUrlToBlob(compressed.dataUrl);
-    const rtdbResult = await saveCompressedStatusImageToRtdb({
+    const localRes = await saveCompressedStatusImageToRtdb({
       uid,
       dataUrl: compressed.dataUrl,
       mimeType,
@@ -802,7 +607,7 @@ export async function uploadEmergencyMedia(params: {
     return {
       mediaUrl: compressed.dataUrl,
       mediaMimeType: mimeType,
-      storagePath: rtdbResult.rtdbPath,
+      storagePath: localRes.rtdbPath,
       storedInStorage: false,
     };
   }
@@ -817,25 +622,25 @@ export async function uploadEmergencyMedia(params: {
       ? 'video/quicktime'
       : 'video/mp4';
   const ext = safeMime === 'video/webm' ? 'webm' : safeMime === 'video/quicktime' ? 'mov' : 'mp4';
-  const storagePath = `emergency_media/${uid}/emg_${Date.now()}.${ext}`;
+
   try {
-    const url = await uploadBlobToFirebaseStorage({
-      storagePath,
-      blob: fileOrBlob,
-      mimeType: safeMime,
+    const relay = await uploadChunkedToServerRelay({
       uid,
+      kind: 'vid',
+      blobOrFile: fileOrBlob,
+      fileName: `emg_${Date.now()}.${ext}`,
+      mimeType: safeMime,
       onProgress,
     });
-    return { mediaUrl: url, mediaMimeType: safeMime, storagePath, storedInStorage: true };
+    return { mediaUrl: relay.url, mediaMimeType: safeMime, storagePath: '', storedInStorage: false };
   } catch {
     if (fileOrBlob.size <= 230 * 1024) {
       const dataUrl = await readAsDataUrl(fileOrBlob);
-      if (dataUrl.length <= FIRESTORE_SAFE_MEDIA_CHARS) {
+      if (dataUrl.length <= SAFE_INLINE_MEDIA_CHARS) {
         onProgress?.(100);
         return { mediaUrl: dataUrl, mediaMimeType: safeMime, storagePath: '', storedInStorage: false };
       }
     }
-    throw new Error('Large emergency video upload requires Firebase Storage with emergency_media rules deployed.');
+    throw new Error('Unable to upload emergency video right now.');
   }
 }
-

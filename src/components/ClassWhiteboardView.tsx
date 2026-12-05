@@ -70,7 +70,9 @@ import {
   evaluateClassSafetyContent,
 } from '../lib/securityShield';
 import {
+  auth,
   collection,
+  db,
   deleteDoc,
   doc,
   getDoc,
@@ -82,8 +84,7 @@ import {
   setDoc,
   updateDoc,
   writeBatch,
-} from 'firebase/firestore';
-import { auth, db } from '../lib/firebase';
+} from '../lib/firebase';
 import { isStaticHostedWithoutApi, resolveApiUrl } from '../lib/api';
 
 const BOARD_COLORS = ['#0F172A', '#0284C7', '#38BDF8', '#DC2626', '#D97706', '#7C3AED'];

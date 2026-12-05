@@ -5,8 +5,6 @@ import {
   type PushNotificationSchema,
   type Token,
 } from '@capacitor/push-notifications';
-import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
-import { db } from './firebase';
 import { ensureFeaturePermissions } from './androidPermissions';
 
 export const PKCHAT_INCOMING_CALL_CHANNEL_ID = 'pkchat_incoming_calls';
@@ -36,7 +34,7 @@ export function getCachedNativeFcmToken(): string | null {
   }
 }
 
-async function persistDeviceFcmToken(uid: string, deviceId: string, token: string): Promise<void> {
+async function persistDevicePushToken(uid: string, deviceId: string, token: string): Promise<void> {
   const cleanToken = token.trim().slice(0, 512);
   if (!uid || !deviceId || !cleanToken) return;
 
@@ -46,31 +44,6 @@ async function persistDeviceFcmToken(uid: string, deviceId: string, token: strin
     }
   } catch {
     // ignore storage errors
-  }
-
-  const deviceRef = doc(db, 'user_devices', deviceId);
-  const platform = Capacitor.getPlatform() || 'android';
-  try {
-    const snap = await getDoc(deviceRef);
-    if (snap.exists() && snap.data()?.userId === uid) {
-      await updateDoc(deviceRef, {
-        fcmToken: cleanToken,
-        lastActiveAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(deviceRef, {
-        deviceId,
-        userId: uid,
-        deviceName: platform === 'ios' ? 'PK Chat iOS Device' : 'PK Chat Android Device',
-        platform,
-        trusted: true,
-        fcmToken: cleanToken,
-        lastActiveAt: serverTimestamp(),
-        createdAt: serverTimestamp(),
-      });
-    }
-  } catch {
-    // Non-fatal if offline or permissions temporarily unavailable; will retry next launch
   }
 }
 
@@ -89,12 +62,6 @@ function parseIncomingCallPush(
   };
 }
 
-/**
- * Initializes native Capacitor PushNotifications (FCM/APNs) for Android & iOS builds.
- * Creates the high-importance incoming call channel, requests permissions, saves the
- * device FCM token to Firestore `user_devices/{deviceId}`, and routes incoming-call pushes.
- * Safely no-ops on standard web browsers.
- */
 export async function initNativePushNotifications(
   options: NativePushInitOptions
 ): Promise<() => Promise<void>> {
@@ -133,7 +100,7 @@ export async function initNativePushNotifications(
     }
 
     const regHandle = await PushNotifications.addListener('registration', (token: Token) => {
-      void persistDeviceFcmToken(options.uid, options.deviceId, token.value);
+      void persistDevicePushToken(options.uid, options.deviceId, token.value);
     });
     listenerHandles.push(regHandle);
 

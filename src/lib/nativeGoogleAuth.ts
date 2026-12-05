@@ -1,16 +1,20 @@
 import { Capacitor } from '@capacitor/core';
-import { FirebaseAuthentication } from '@capacitor-firebase/authentication';
-import { GoogleAuthProvider, signInWithCredential, type Auth, type User } from 'firebase/auth';
+import type { LocalAuthUser } from './firebase';
+import { getSupabaseClient } from './supabaseClient';
 
 export interface NativeGoogleSignInResult {
   usedNativePlugin: boolean;
-  user: User | null;
+  user: LocalAuthUser | null;
   idToken?: string | null;
 }
 
+export interface SupabaseGoogleOAuthResult {
+  started: boolean;
+  redirectUrl?: string;
+}
+
 /**
- * Returns true when running inside a native Android/iOS Capacitor shell
- * where WebView popups/redirects are blocked and native Google Sign-In is required.
+ * Returns true when running inside a native Android/iOS Capacitor shell.
  */
 export function isNativeCapacitorApp(): boolean {
   try {
@@ -20,106 +24,74 @@ export function isNativeCapacitorApp(): boolean {
   }
 }
 
-function isUserCancellationError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err || '');
-  const code = (err as { code?: string | number })?.code;
-  return (
-    code === 12501 ||
-    code === '12501' ||
-    /cancel|aborted|dismissed|closed by user/i.test(msg)
-  );
-}
-
-function buildActionableNativeAuthError(err: unknown): Error & { code?: string } {
-  const rawMsg = err instanceof Error ? err.message : String(err || 'Google Sign-In failed.');
-  const rawCode = (err as { code?: string | number })?.code;
-  const normalized = `${rawCode ?? ''} ${rawMsg}`;
-
-  if (/\b10\b|DEVELOPER_ERROR|SHA-?1|client_id|oauth/i.test(normalized)) {
-    const out = new Error(
-      'Google Sign-In configuration mismatch (Android SHA-1 / DEVELOPER_ERROR). Verify your release keystore & Play App Signing SHA-1 fingerprints are registered for com.pkset.app in Firebase Console and google-services.json is up to date — or continue via Phone Number below.'
-    ) as Error & { code?: string };
-    out.code = 'auth/android-sha1-mismatch';
-    return out;
+/**
+ * Builds a safe OAuth redirect URL restricted to http/https origins
+ * (Capacitor Android runs with androidScheme: 'https' at https://localhost).
+ */
+export function resolveSafeOAuthRedirectUrl(): string | undefined {
+  if (typeof window === 'undefined' || !window.location) return undefined;
+  try {
+    const parsed = new URL(window.location.href);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return `${parsed.origin}${parsed.pathname}`;
+    }
+  } catch {
+    // Fallback to Supabase project default Site URL
   }
-
-  if (isUserCancellationError(err)) {
-    const out = new Error(
-      'Google Sign-In was cancelled. Tap "Continue with Gmail Account" again or sign in with your Phone Number.'
-    ) as Error & { code?: string };
-    out.code = 'auth/popup-closed-by-user';
-    return out;
-  }
-
-  const out = new Error(
-    `Android Google Sign-In error: ${rawMsg}. You can retry or continue with your Phone Number below.`
-  ) as Error & { code?: string };
-  out.code = typeof rawCode === 'string' ? rawCode : 'auth/native-google-signin-failed';
-  return out;
+  return undefined;
 }
 
 /**
- * Performs native Google Sign-In via @capacitor-firebase/authentication on Android/iOS APK
- * and synchronizes the authenticated credential into the Firebase JS Auth instance so
- * Firestore rules and real-time listeners run with a valid auth.currentUser.
- * Automatically falls back from legacy Google Sign-In to Android Credential Manager
- * on Android 14–16+ devices where Play Services prefers Credential Manager.
+ * Initiates Google (Gmail) sign-in using Supabase Auth OAuth (PKCE),
+ * replacing the unimplemented Android FirebaseAuthentication plugin.
  */
-export async function signInWithNativeGoogleAuth(auth: Auth): Promise<NativeGoogleSignInResult> {
-  if (!isNativeCapacitorApp()) {
-    return { usedNativePlugin: false, user: null };
-  }
+export async function signInWithSupabaseGoogleOAuth(): Promise<SupabaseGoogleOAuthResult> {
+  const client = getSupabaseClient();
+  const redirectTo = resolveSafeOAuthRedirectUrl();
 
-  let nativeResult: Awaited<ReturnType<typeof FirebaseAuthentication.signInWithGoogle>> | null = null;
-  let primaryError: unknown = null;
+  const { data, error } = await client.auth.signInWithOAuth({
+    provider: 'google',
+    options: {
+      ...(redirectTo ? { redirectTo } : {}),
+      queryParams: {
+        prompt: 'select_account',
+      },
+    },
+  });
 
-  try {
-    nativeResult = await FirebaseAuthentication.signInWithGoogle({
-      useCredentialManager: false,
-    });
-  } catch (err) {
-    if (isUserCancellationError(err)) {
-      throw buildActionableNativeAuthError(err);
+  if (error) {
+    const rawMsg = (error.message || '').trim();
+    const lower = rawMsg.toLowerCase();
+    if (lower.includes('provider is not enabled') || lower.includes('unsupported provider')) {
+      throw new Error(
+        'Google Sign-In is not enabled yet in your Supabase project. Enable the Google provider in Supabase Auth settings, or continue with your phone number.'
+      );
     }
-    primaryError = err;
-    try {
-      nativeResult = await FirebaseAuthentication.signInWithGoogle({
-        useCredentialManager: true,
-      });
-    } catch (fallbackErr) {
-      throw buildActionableNativeAuthError(fallbackErr || primaryError);
+    if (lower.includes('network') || lower.includes('fetch')) {
+      throw new Error(
+        'Unable to reach Google Sign-In right now. Please check your internet connection and try again.'
+      );
     }
+    throw new Error(rawMsg || 'Unable to start Google Sign-In. Please try again.');
   }
-
-  const idToken = nativeResult?.credential?.idToken || null;
-  const accessToken = nativeResult?.credential?.accessToken || undefined;
-
-  if (!idToken) {
-    const err = new Error(
-      'Native Google Sign-In did not return an ID token. Verify google-services.json and both Upload Key + Play App Signing SHA-1 fingerprints for com.pkset.app in Firebase Console.'
-    ) as Error & { code?: string };
-    err.code = 'auth/missing-id-token';
-    throw err;
-  }
-
-  const credential = GoogleAuthProvider.credential(idToken, accessToken);
-  const webUserCredential = await signInWithCredential(auth, credential);
 
   return {
-    usedNativePlugin: true,
-    user: webUserCredential.user,
-    idToken,
+    started: true,
+    redirectUrl: data?.url || undefined,
   };
 }
 
 /**
- * Signs out of the native @capacitor-firebase/authentication session on Android/iOS.
+ * Legacy compatibility export — native FirebaseAuthentication plugin is no longer used.
  */
+export async function signInWithNativeGoogleAuth(_auth: unknown): Promise<NativeGoogleSignInResult> {
+  return { usedNativePlugin: false, user: null };
+}
+
 export async function signOutNativeFirebaseAuth(): Promise<void> {
-  if (!isNativeCapacitorApp()) return;
   try {
-    await FirebaseAuthentication.signOut();
+    await getSupabaseClient().auth.signOut();
   } catch {
-    // Non-fatal if native session was already cleared
+    // Ignore sign-out errors when offline
   }
 }

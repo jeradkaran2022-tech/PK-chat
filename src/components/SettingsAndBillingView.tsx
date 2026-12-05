@@ -37,7 +37,6 @@ import {
   UserPlus,
   Volume2,
 } from 'lucide-react';
-import { Timestamp, doc, serverTimestamp, setDoc } from 'firebase/firestore';
 import {
   BUBBLE_COLOR_OPTIONS,
   BUILT_IN_WALLPAPERS,
@@ -47,7 +46,6 @@ import {
   PK_WORLD_PEACE_WALLPAPER_URL,
 } from '../data/constants';
 import { usePkChat } from '../context/PkChatContext';
-import { auth, db } from '../lib/firebase';
 import {
   GOOGLE_PLAY_BILLING_CONFIG,
   STANDARD_FREE_TRIAL_DAYS,
@@ -1210,7 +1208,7 @@ export function SettingsAndBillingView() {
   if (activeScreen === 'subscription' || activeScreen === 'payment_status') {
     const isPaymentTab = activeScreen === 'payment_status';
     const entitlement = getSubscriptionEntitlement({
-      phoneNumber: userAccount?.phoneNumber || auth.currentUser?.phoneNumber,
+      phoneNumber: userAccount?.phoneNumber,
       subscription,
     });
     return renderSettingsShell(
@@ -1227,18 +1225,21 @@ export function SettingsAndBillingView() {
         performSubscriptionAction={performSubscriptionAction}
         subscription={subscription}
         paymentRecords={paymentRecords}
-        userUid={userProfile?.uid || auth.currentUser?.uid}
-        userPhone={userAccount?.phoneNumber || auth.currentUser?.phoneNumber || undefined}
+        userUid={userProfile?.uid}
+        userPhone={userAccount?.phoneNumber || undefined}
       />
     );
   }
 
   // Screen 21: Personal Profile Customization Screen
   if (activeScreen === 'profile') {
+    const createdRaw = userProfile?.createdAt as { toDate?: () => Date } | string | undefined;
     const createdStr =
-      userProfile?.createdAt instanceof Timestamp
-        ? userProfile.createdAt.toDate().toLocaleDateString()
-        : 'Active';
+      createdRaw && typeof createdRaw === 'object' && typeof createdRaw.toDate === 'function'
+        ? createdRaw.toDate().toLocaleDateString()
+        : typeof createdRaw === 'string' && !Number.isNaN(Date.parse(createdRaw))
+          ? new Date(createdRaw).toLocaleDateString()
+          : 'Active';
     const currentAvatar = sanitizeUserAvatarUrl(profileMedia?.avatarDataUrl || userProfile?.avatarUrl);
     const currentCover = profileMedia?.coverDataUrl || userProfile?.coverImageUrl || '';
     const blockedIds = profileMedia?.blockedUserIds ?? userProfile?.blockedUserIds ?? [];
@@ -3493,18 +3494,9 @@ export function SettingsAndBillingView() {
                     'அனுமதிக்கப்படாத ஊடுருவல் அல்லது ஆய்வு முயற்சி கண்டறியப்பட்டது';
                   try {
                     await securityShield.triggerSecurityLockdown(reason, {
-                      onDispatchAlert: async (alertMessage, lockReason) => {
+                      onDispatchAlert: async (_alertMessage, lockReason) => {
                         const uid = userProfile?.uid;
                         if (uid) {
-                          const notifId = `sec_${Date.now()}`;
-                          await setDoc(doc(db, 'notifications', notifId), {
-                            userId: uid,
-                            category: 'security',
-                            title: 'PK Chat பாதுகாப்பு எச்சரிக்கை (10m Shield)',
-                            body: alertMessage.slice(0, 295),
-                            read: false,
-                            createdAt: serverTimestamp(),
-                          });
                           await logSecurityEvent(
                             'SECURITY_SHIELD_LOCKDOWN',
                             'critical',

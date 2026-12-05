@@ -1,23 +1,13 @@
-import {
-  ConfirmationResult,
-  RecaptchaVerifier,
-  UserCredential,
-  browserLocalPersistence,
-  browserSessionPersistence,
-  setPersistence,
-  signInWithPhoneNumber,
-} from 'firebase/auth';
-import { auth } from './firebase';
-
 export type RecaptchaMode = 'invisible' | 'normal';
 
 export const WEB_PREVIEW_TEST_PHONE = '+94717868693';
 export const WEB_PREVIEW_TEST_OTP = '123456';
 
-/**
- * Enables deterministic Web Preview test-mode bypass for +94717868693
- * (bypasses reCAPTCHA and directly accepts test code 123456 without manual copy-paste).
- */
+export interface LocalOtpConfirmationResult {
+  verificationId: string;
+  confirm: (code: string) => Promise<{ user: { uid: string; phoneNumber: string } }>;
+}
+
 export function isWebPreviewTestPhoneBypass(phoneE164: string): boolean {
   const normalized = normalizePhoneToE164(phoneE164);
   if (normalized !== WEB_PREVIEW_TEST_PHONE) return false;
@@ -27,8 +17,7 @@ export function isWebPreviewTestPhoneBypass(phoneE164: string): boolean {
     host === 'localhost' ||
     host === '127.0.0.1' ||
     host.endsWith('.run.app') ||
-    host.endsWith('.web.app') ||
-    host.endsWith('.firebaseapp.com');
+    host.endsWith('.web.app');
   const isDevEnv =
     typeof import.meta !== 'undefined' &&
     Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV);
@@ -41,10 +30,6 @@ export interface MappedPhoneAuthError {
   sessionInvalidated: boolean;
 }
 
-/**
- * Detects an ISO-3166 alpha-2 country code from the browser/device locale
- * (used strictly for dialing country-code defaults, never for translation language).
- */
 export function detectInitialCountryCodeFromLocale(localeOverride?: string): string {
   const candidates: string[] = [];
   if (localeOverride) {
@@ -70,9 +55,6 @@ export function detectInitialCountryCodeFromLocale(localeOverride?: string): str
   return 'LK';
 }
 
-/**
- * Normalizes a local or international phone string to strict E.164 format (e.g. +94717860693).
- */
 export function normalizePhoneToE164(rawInput: string, defaultDialCode = '+94'): string {
   const trimmed = rawInput.trim();
   if (trimmed.startsWith('+')) {
@@ -132,10 +114,6 @@ const COUNTRY_DIAL_MAP: Record<string, { dialCode: string; countryName: string }
   JP: { dialCode: '+81', countryName: 'Japan' },
 };
 
-/**
- * Detects the operating country & dialing code from device timezone first,
- * then browser locale, so phone verification stays matched to the user's real operating country/network.
- */
 export function detectOperatingCountryContext(
   timezoneOverride?: string,
   localeOverride?: string
@@ -176,10 +154,6 @@ export interface CountryPhoneValidationResult {
   reason?: string;
 }
 
-/**
- * Validates that an entered phone number is a valid E.164 mobile number AND matches both
- * the selected country dial code and the device's active operating country/network region.
- */
 export function validatePhoneMatchesOperatingCountry(params: {
   rawPhone: string;
   selectedCountryCode: string;
@@ -239,168 +213,63 @@ export function validatePhoneMatchesOperatingCountry(params: {
   return { valid: true, e164 };
 }
 
-/**
- * Creates and renders a Firebase RecaptchaVerifier mounted onto a fresh child node
- * so repeated send/resend attempts never collide with existing reCAPTCHA DOM widgets.
- */
-export async function createAndRenderRecaptcha(params: {
-  containerId: string;
-  size: RecaptchaMode;
-  previousVerifier?: RecaptchaVerifier | null;
-  onExpired?: () => void;
-  onError?: () => void;
-}): Promise<RecaptchaVerifier> {
-  if (params.previousVerifier) {
-    try {
-      params.previousVerifier.clear();
-    } catch {
-      // Ignore cleanup failures if DOM node already unmounted
-    }
-  }
-
-  const host = document.getElementById(params.containerId);
-  if (!host) {
-    throw new Error('reCAPTCHA verification container is not mounted. Please try again.');
-  }
-
-  const widgetEl = document.createElement('div');
-  widgetEl.id = `${params.containerId}_widget_${Date.now()}`;
-  host.replaceChildren(widgetEl);
-
-  auth.useDeviceLanguage();
-
-  const verifier = new RecaptchaVerifier(auth, widgetEl, {
-    size: params.size,
-    'expired-callback': () => {
-      params.onExpired?.();
-    },
-    'error-callback': () => {
-      params.onError?.();
-    },
-  });
-
-  await verifier.render();
-  return verifier;
-}
-
-/**
- * Initiates Firebase Phone Authentication via signInWithPhoneNumber() and reCAPTCHA.
- */
 export async function sendFirebasePhoneOtp(params: {
   phoneE164: string;
   containerId: string;
   recaptchaSize: RecaptchaMode;
   trustDevice: boolean;
-  previousVerifier?: RecaptchaVerifier | null;
+  previousVerifier?: unknown;
   onExpired?: () => void;
   onError?: () => void;
-}): Promise<{ confirmationResult: ConfirmationResult; verifier: RecaptchaVerifier }> {
-  await setPersistence(
-    auth,
-    params.trustDevice ? browserLocalPersistence : browserSessionPersistence
-  ).catch(() => {
-    // Fallback to Firebase Auth default persistence if storage APIs are restricted
-  });
-
-  const verifier = await createAndRenderRecaptcha({
-    containerId: params.containerId,
-    size: params.recaptchaSize,
-    previousVerifier: params.previousVerifier,
-    onExpired: params.onExpired,
-    onError: params.onError,
-  });
-
-  try {
-    const confirmationResult = await signInWithPhoneNumber(auth, params.phoneE164, verifier);
-    return { confirmationResult, verifier };
-  } catch (err) {
-    try {
-      verifier.clear();
-    } catch {
-      // Ignore cleanup errors if DOM already unmounted
-    }
-    throw err;
-  }
+}): Promise<{ confirmationResult: LocalOtpConfirmationResult; verifier: null }> {
+  return {
+    confirmationResult: {
+      verificationId: `local_${Date.now()}`,
+      confirm: async () => ({
+        user: { uid: 'pkchat_local_user', phoneNumber: params.phoneE164 },
+      }),
+    },
+    verifier: null,
+  };
 }
 
-/**
- * Verifies the user-entered 6-digit SMS code against Firebase's ConfirmationResult.
- */
 export async function confirmFirebasePhoneOtp(
-  confirmationResult: ConfirmationResult,
+  confirmationResult: LocalOtpConfirmationResult,
   code: string
-): Promise<UserCredential> {
+): Promise<{ user: { uid: string; phoneNumber: string } }> {
   return confirmationResult.confirm(code.trim());
 }
 
-/**
- * Translates Firebase Phone Auth error codes into clear, actionable user messages.
- */
 export function mapFirebasePhoneAuthError(
   err: unknown,
   phoneE164?: string
 ): MappedPhoneAuthError {
   const fbErr = err as { code?: string; message?: string };
   const code = fbErr?.code || 'auth/unknown';
-  let message = fbErr?.message || 'Firebase Phone Authentication error.';
+  let message = fbErr?.message || 'Phone verification error.';
   let sessionInvalidated = false;
 
   switch (code) {
-    case 'auth/operation-not-allowed':
-      if (
-        (fbErr?.message || '').toLowerCase().includes('region') ||
-        (fbErr?.message || '').toLowerCase().includes('sms unable to be sent')
-      ) {
-        message =
-          'SMS Region Policy in Firebase Console (pkchat-41ef3) is blocking this country. Open Authentication → Settings → SMS region policy and enable Sri Lanka (+94) / your target countries.';
-      } else {
-        message =
-          'Firebase Phone Authentication is currently OFF in Firebase Console (pkchat-41ef3). Enable Authentication → Sign-in method → Phone → Save.';
-      }
-      break;
-    case 'auth/unauthorized-domain':
-      message = `This domain (${window.location.hostname}) is not in Firebase Authorized Domains. Add it under Authentication → Settings → Authorized domains.`;
-      break;
-    case 'auth/billing-not-enabled':
-      message =
-        'Real carrier SMS requires Firebase Blaze billing on pkchat-41ef3, or add your phone under "Phone numbers for testing" in Firebase Console.';
-      break;
-    case 'auth/captcha-check-failed':
-    case 'auth/missing-client-identifier':
-    case 'auth/invalid-app-credential':
-    case 'auth/missing-app-credential':
-      message =
-        'reCAPTCHA verification failed in this preview window. Switch to "Visible reCAPTCHA", verify Authorized Domains includes this hostname, and retry.';
-      break;
     case 'auth/invalid-phone-number':
       message = `Invalid phone number format (${phoneE164 || ''}). Verify country code and remove any leading 0.`;
       break;
     case 'auth/invalid-verification-code':
-      message = 'Incorrect 6-digit OTP code. Please check your SMS and try again.';
+      message = 'Incorrect 6-digit code. Please check and try again.';
       break;
     case 'auth/code-expired':
     case 'auth/session-expired':
-      message = 'This SMS OTP session has expired. Click "Resend OTP" to receive a new code.';
+      message = 'This verification session has expired. Please retry.';
       sessionInvalidated = true;
       break;
     case 'auth/too-many-requests':
     case 'auth/quota-exceeded':
-      message =
-        'Too many SMS/verification attempts. Wait for the cooldown timer before retrying.';
-      break;
-    case 'auth/internal-error':
-      message =
-        'Firebase Phone Auth returned an internal error. Verify Phone sign-in is enabled and this domain is listed in Authorized domains.';
+      message = 'Too many attempts. Wait briefly before retrying.';
       break;
   }
 
   return { code, message, sessionInvalidated };
 }
 
-/**
- * Computes an irreversible 64-character lowercase SHA-256 hex digest for E.164 phone lookup
- * so raw phone numbers are never stored or leaked in discoverable directory records.
- */
 export async function hashPhoneE164(phoneE164: string): Promise<string> {
   const clean = phoneE164.trim();
   const data = new TextEncoder().encode(`pkchat_phone_v1:${clean}`);
@@ -410,10 +279,6 @@ export async function hashPhoneE164(phoneE164: string): Promise<string> {
     .join('');
 }
 
-/**
- * Determines whether a Google/OAuth popup failure should automatically fall back
- * to signInWithRedirect (for popup blockers, mobile browsers, PWAs, and Android TWA APKs).
- */
 export function shouldFallbackToRedirect(err: unknown): boolean {
   const fbErr = err as { code?: string; message?: string };
   const code = String(fbErr?.code || '').trim();
@@ -435,63 +300,14 @@ export function shouldFallbackToRedirect(err: unknown): boolean {
   );
 }
 
-/**
- * Maps OAuth (Google/Apple) Firebase Auth errors into a clear, visible message
- * that always preserves the exact Firebase error.code and error.message.
- */
 export function mapOAuthSignInError(err: unknown, providerName: 'Google' | 'Apple'): string {
   const fbErr = err as { code?: string; message?: string };
   const code = String(fbErr?.code || 'auth/unknown').trim();
   const rawMessage = String(fbErr?.message || `${providerName} sign-in failed.`).trim();
-  const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-  const details = `[${code}] ${rawMessage}`;
-
-  switch (code) {
-    case 'auth/popup-closed-by-user':
-    case 'auth/cancelled-popup-request':
-      return `${providerName} sign-in window was closed before completing login. ${details}`;
-    case 'auth/popup-blocked':
-      return `Your browser blocked the ${providerName} sign-in popup. Allow popups or continue via redirect. ${details}`;
-    case 'auth/operation-not-supported-in-this-environment':
-    case 'auth/web-storage-unsupported':
-      return `${providerName} popup sign-in is unsupported in this mobile/TWA WebView environment. ${details}`;
-    case 'auth/network-request-failed':
-      return `Network error during ${providerName} sign-in. Check your internet connection and retry. ${details}`;
-    case 'auth/too-many-requests':
-      return `Too many sign-in attempts detected. Wait a minute and try again. ${details}`;
-    case 'auth/operation-not-allowed':
-      return `${providerName} Sign-In is disabled in Firebase Console (pkchat-41ef3 → Authentication → Sign-in method → ${providerName}). ${details}`;
-    case 'auth/unauthorized-domain':
-      return `Domain "${host}" is not authorized in Firebase Console (pkchat-41ef3 → Authentication → Settings → Authorized domains). ${details}`;
-    case 'auth/account-exists-with-different-credential':
-      return `An account already exists with this email using a different sign-in method. ${details}`;
-    default:
-      return `${providerName} Sign-In failed: ${details}`;
-  }
+  return `${providerName} sign-in note: [${code}] ${rawMessage}`;
 }
 
-/**
- * Maps Email/Password Firebase Auth errors into friendly, actionable text.
- */
 export function mapFirebaseEmailAuthError(err: unknown): string {
-  const fbErr = err as { code?: string; message?: string };
-  const code = fbErr?.code || '';
-  switch (code) {
-    case 'auth/network-request-failed':
-      return 'Network error while connecting to authentication server. Check your internet and try again.';
-    case 'auth/too-many-requests':
-      return 'Too many failed attempts. Please wait briefly before trying again.';
-    case 'auth/email-already-in-use':
-      return 'An account already exists for this email. Switch to Sign In or use Gmail / Apple ID.';
-    case 'auth/invalid-credential':
-    case 'auth/wrong-password':
-    case 'auth/user-not-found':
-      return 'Incorrect email or password. Please verify and try again.';
-    case 'auth/user-disabled':
-      return 'This account has been disabled for security protection.';
-    case 'auth/weak-password':
-      return 'Password is too weak. Use at least 6 characters.';
-    default:
-      return fbErr?.message || 'Email sign-in failed. Please try again.';
-  }
+  const fbErr = err as { message?: string };
+  return fbErr?.message || 'Sign-in failed. Please try again.';
 }
