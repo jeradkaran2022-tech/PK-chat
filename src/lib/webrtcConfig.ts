@@ -34,6 +34,31 @@ function readTurnEnv(
   };
 }
 
+export function expandTurnTransportUrls(rawUrls: string[]): string[] {
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  const add = (u: string) => {
+    const trimmed = u.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    expanded.push(trimmed);
+  };
+
+  for (const raw of rawUrls) {
+    const u = raw.trim();
+    if (!/^(turns?|stuns?):/i.test(u)) continue;
+    add(u);
+    // For bare turn: URLs without an explicit transport query, add TCP fallback for strict 4G/5G NATs
+    if (/^turn:/i.test(u) && !/[?&]transport=/i.test(u)) {
+      add(`${u}${u.includes('?') ? '&' : '?'}transport=udp`);
+      add(`${u}${u.includes('?') ? '&' : '?'}transport=tcp`);
+    } else if (/^turns:/i.test(u) && !/[?&]transport=/i.test(u)) {
+      add(`${u}${u.includes('?') ? '&' : '?'}transport=tcp`);
+    }
+  }
+  return expanded;
+}
+
 export function buildRtcIceServers(
   overrideEnv?: Record<string, string | undefined>
 ): RTCIceServer[] {
@@ -43,6 +68,7 @@ export function buildRtcIceServers(
     { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun4.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
   ];
 
   const env = readTurnEnv(overrideEnv);
@@ -51,10 +77,7 @@ export function buildRtcIceServers(
   const turnCredential = env.VITE_TURN_CREDENTIAL?.trim();
 
   if (turnUrl) {
-    const urls = turnUrl
-      .split(',')
-      .map((u) => u.trim())
-      .filter((u) => /^(turns?|stuns?):/i.test(u));
+    const urls = expandTurnTransportUrls(turnUrl.split(','));
     if (urls.length > 0) {
       const turnEntry: RTCIceServer = {
         urls: urls.length === 1 ? urls[0] : urls,
@@ -77,7 +100,9 @@ export function buildRtcPeerConfiguration(
 ): RTCConfiguration {
   return {
     iceServers: buildRtcIceServers(overrideEnv),
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: 6,
+    bundlePolicy: 'max-bundle',
+    rtcpMuxPolicy: 'require',
   };
 }
 
@@ -96,8 +121,8 @@ const SERVER_ICE_CACHE_TTL_MS = 5 * 60_000;
 
 /**
  * Fetches server-provisioned WebRTC ICE/TURN configuration from `/api/webrtc/ice-servers`
- * (supporting time-limited TURN credentials over mobile 4G/5G NAT) and merges with
- * built-in STUN/TURN configuration. Always falls back cleanly without blocking calls.
+ * (supporting UDP/TCP/TLS TURN credentials over mobile 4G/5G NAT) with retry backoff
+ * and merges with built-in STUN/TURN configuration. Always falls back cleanly without blocking calls.
  */
 export async function fetchServerRtcPeerConfiguration(
   overrideEnv?: Record<string, string | undefined>
@@ -115,33 +140,45 @@ export async function fetchServerRtcPeerConfiguration(
     };
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = globalThis.setTimeout(() => controller.abort(), 3000);
-    const res = await fetch(resolveApiUrl('/api/webrtc/ice-servers'), {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-    globalThis.clearTimeout(timer);
-    if (!res.ok) return baseConfig;
-    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-      const merged: RTCIceServer[] = [...data.iceServers];
-      for (const localServer of baseConfig.iceServers || []) {
-        const localKey = JSON.stringify(localServer.urls);
-        if (!merged.some((s) => JSON.stringify(s.urls) === localKey)) {
-          merged.push(localServer);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const controller = new AbortController();
+      const timer = globalThis.setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(resolveApiUrl('/api/webrtc/ice-servers'), {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      globalThis.clearTimeout(timer);
+      if (!res.ok) {
+        if (attempt === 0 && res.status >= 500) {
+          await new Promise((r) => globalThis.setTimeout(r, 300));
+          continue;
         }
+        return baseConfig;
       }
-      cachedServerIceServers = { servers: merged, fetchedAtMs: now };
-      return {
-        ...baseConfig,
-        iceServers: merged,
-      };
+      const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        const merged: RTCIceServer[] = [...data.iceServers];
+        for (const localServer of baseConfig.iceServers || []) {
+          const localKey = JSON.stringify(localServer.urls);
+          if (!merged.some((s) => JSON.stringify(s.urls) === localKey)) {
+            merged.push(localServer);
+          }
+        }
+        cachedServerIceServers = { servers: merged, fetchedAtMs: Date.now() };
+        return {
+          ...baseConfig,
+          iceServers: merged,
+        };
+      }
+      break;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => globalThis.setTimeout(r, 300));
+        continue;
+      }
     }
-  } catch {
-    // Non-fatal: continue immediately with STUN + env/remote TURN fallback
   }
   return baseConfig;
 }

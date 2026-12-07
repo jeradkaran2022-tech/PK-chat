@@ -1710,6 +1710,20 @@ export function CallsView() {
           onReconnected: () => {
             setCallStatusLabel('Connected');
           },
+          onIceRestartOffer: (restartSdp) => {
+            lastSentOfferSdpRef.current = restartSdp;
+            void updateCallStatusRef.current(
+              callId,
+              'active',
+              undefined,
+              undefined,
+              {
+                callType: wantVideo ? 'video' : 'audio',
+                offerSdp: restartSdp,
+              },
+              calleeParticipants
+            ).catch(() => {});
+          },
         });
         startTrickleIceSync(callId, calleeParticipants, pc);
         if (localStream) {
@@ -2497,6 +2511,22 @@ export function CallsView() {
           },
           onReconnected: () => {
             setCallStatusLabel('Connected');
+          },
+          onIceRestartOffer: (restartSdp) => {
+            const activeCid = sessionCallIdRef.current || activeCallIdRef.current;
+            if (!activeCid) return;
+            lastSentOfferSdpRef.current = restartSdp;
+            void updateCallStatusRef.current(
+              activeCid,
+              'active',
+              undefined,
+              undefined,
+              {
+                callType: targetIsVideo ? 'video' : 'audio',
+                offerSdp: restartSdp,
+              },
+              activeIceMetaRef.current?.participantIds
+            ).catch(() => {});
           },
         });
         if (stream && stream.getTracks().length > 0) {

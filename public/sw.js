@@ -1,5 +1,6 @@
-/* PK Chat Service Worker — Static/Offline Caching & Push Notification Handling */
-const PKCHAT_CACHE_NAME = 'pkchat-static-v2';
+/* PK Chat Service Worker — Static/Offline Caching, Auto-Update & Push Notification Handling */
+const PKCHAT_CACHE_NAME = 'pkchat-static-v3';
+const PKCHAT_SW_VERSION = '2026.11.15-sw3';
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',
@@ -19,7 +20,6 @@ self.addEventListener('install', (event) => {
           )
         )
       )
-      .then(() => self.skipWaiting())
       .catch(() => undefined)
   );
 });
@@ -36,13 +36,39 @@ self.addEventListener('activate', (event) => {
         )
       )
       .then(() => self.clients.claim())
+      .then(() =>
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+          clients.forEach((client) => {
+            try {
+              client.postMessage({
+                type: 'PKCHAT_SW_UPDATED',
+                cacheVersion: PKCHAT_CACHE_NAME,
+                swVersion: PKCHAT_SW_VERSION,
+              });
+            } catch {
+              // Ignore disconnected window clients
+            }
+          });
+        })
+      )
       .catch(() => undefined)
   );
 });
 
 self.addEventListener('message', (event) => {
-  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+  const msgType = event && event.data && event.data.type;
+  if (msgType === 'SKIP_WAITING') {
     self.skipWaiting().catch(() => undefined);
+  } else if (msgType === 'PKCHAT_SW_VERSION' && event.source && 'postMessage' in event.source) {
+    try {
+      event.source.postMessage({
+        type: 'PKCHAT_SW_VERSION_REPLY',
+        cacheVersion: PKCHAT_CACHE_NAME,
+        swVersion: PKCHAT_SW_VERSION,
+      });
+    } catch {
+      // Ignore postMessage error
+    }
   }
 });
 

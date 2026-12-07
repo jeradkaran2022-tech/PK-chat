@@ -1010,22 +1010,32 @@ export async function deleteStatusInSupabase(
   }
 }
 
-export async function fetchActiveStatusesFromSupabase(): Promise<StatusUpdate[]> {
-  try {
-    const client = getSupabaseClient();
-    const { data, error } = await client
-      .from('statuses')
-      .select('*')
-      .gt('expires_at', new Date().toISOString())
-      .order('created_at', { ascending: true })
-      .limit(120);
-    if (error || !Array.isArray(data)) return [];
-    return data
-      .map((r) => mapSupabaseRowToStatusUpdate(r as SupabaseStatusRow))
-      .filter((s): s is StatusUpdate => s !== null);
-  } catch {
-    return [];
-  }
+export async function fetchActiveStatusesFromSupabase(
+  limitCount = 100,
+  beforeCreatedAt?: string
+): Promise<StatusUpdate[]> {
+  const safeLimit = Math.max(1, Math.min(120, limitCount));
+  return withSupabaseRetry(
+    async () => {
+      const client = getSupabaseClient();
+      let q = client
+        .from('statuses')
+        .select('*')
+        .gt('expires_at', new Date().toISOString())
+        .order('created_at', { ascending: false })
+        .limit(safeLimit);
+      if (beforeCreatedAt) {
+        q = q.lt('created_at', beforeCreatedAt);
+      }
+      const { data, error } = await q;
+      if (error || !Array.isArray(data)) return [];
+      return data
+        .map((r) => mapSupabaseRowToStatusUpdate(r as SupabaseStatusRow))
+        .filter((s): s is StatusUpdate => s !== null)
+        .reverse();
+    },
+    []
+  );
 }
 
 export function subscribeStatusesFromSupabase(handlers: {
@@ -1187,13 +1197,105 @@ export async function uploadVoiceMessageToSupabase(params: {
   }
 }
 
-const activeBroadcastChannels = new Map<string, Promise<RealtimeChannel | null>>();
+async function withSupabaseRetry<T>(
+  operation: () => Promise<T>,
+  fallbackValue: T,
+  options?: { maxAttempts?: number; baseDelayMs?: number; timeoutMs?: number }
+): Promise<T> {
+  const maxAttempts = options?.maxAttempts ?? 3;
+  const baseDelayMs = options?.baseDelayMs ?? 300;
+  const timeoutMs = options?.timeoutMs ?? 8000;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      const result = await Promise.race<T>([
+        operation(),
+        new Promise<T>((_, reject) => {
+          globalThis.setTimeout(() => reject(new Error('Supabase request timed out')), timeoutMs);
+        }),
+      ]);
+      return result;
+    } catch {
+      if (attempt < maxAttempts - 1) {
+        const delayMs = baseDelayMs * Math.pow(2, attempt) + Math.floor(Math.random() * 120);
+        await new Promise((resolve) => globalThis.setTimeout(resolve, delayMs));
+      }
+    }
+  }
+  return fallbackValue;
+}
+
+const MAX_ACTIVE_BROADCAST_CHANNELS = 40;
+const activeBroadcastChannels = new Map<
+  string,
+  { promise: Promise<RealtimeChannel | null>; lastUsedMs: number; channel?: RealtimeChannel }
+>();
+
+export function cleanupAllBroadcastChannels(): void {
+  try {
+    const client = getSupabaseClient();
+    for (const [key, entry] of activeBroadcastChannels.entries()) {
+      if (entry.channel) {
+        try {
+          void client.removeChannel(entry.channel);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      activeBroadcastChannels.delete(key);
+    }
+  } catch {
+    activeBroadcastChannels.clear();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    cleanupAllBroadcastChannels();
+  });
+}
+
+function evictLeastRecentlyUsedBroadcastChannel(): void {
+  if (activeBroadcastChannels.size < MAX_ACTIVE_BROADCAST_CHANNELS) return;
+  let oldestKey: string | null = null;
+  let oldestTs = Infinity;
+  for (const [key, entry] of activeBroadcastChannels.entries()) {
+    if (entry.lastUsedMs < oldestTs) {
+      oldestTs = entry.lastUsedMs;
+      oldestKey = key;
+    }
+  }
+  if (!oldestKey) return;
+  const victim = activeBroadcastChannels.get(oldestKey);
+  activeBroadcastChannels.delete(oldestKey);
+  if (victim?.channel) {
+    try {
+      void getSupabaseClient().removeChannel(victim.channel);
+    } catch {
+      // ignore eviction cleanup error
+    }
+  }
+}
 
 function getOrJoinBroadcastChannel(channelName: string): Promise<RealtimeChannel | null> {
   const existing = activeBroadcastChannels.get(channelName);
-  if (existing) return existing;
+  if (existing) {
+    existing.lastUsedMs = Date.now();
+    return existing.promise;
+  }
 
-  const promise = new Promise<RealtimeChannel | null>((resolve) => {
+  evictLeastRecentlyUsedBroadcastChannel();
+
+  const record: {
+    promise: Promise<RealtimeChannel | null>;
+    lastUsedMs: number;
+    channel?: RealtimeChannel;
+  } = {
+    lastUsedMs: Date.now(),
+    promise: Promise.resolve(null),
+  };
+
+  record.promise = new Promise<RealtimeChannel | null>((resolve) => {
     try {
       const client = getSupabaseClient();
       const ch = client.channel(channelName, {
@@ -1201,6 +1303,7 @@ function getOrJoinBroadcastChannel(channelName: string): Promise<RealtimeChannel
           broadcast: { self: false, ack: false },
         },
       });
+      record.channel = ch;
       let settled = false;
       const timer = globalThis.setTimeout(() => {
         if (!settled) {
@@ -1213,10 +1316,15 @@ function getOrJoinBroadcastChannel(channelName: string): Promise<RealtimeChannel
           settled = true;
           globalThis.clearTimeout(timer);
           resolve(ch);
-        } else if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') && !settled) {
+        } else if ((status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') && !settled) {
           settled = true;
           globalThis.clearTimeout(timer);
           activeBroadcastChannels.delete(channelName);
+          try {
+            void client.removeChannel(ch);
+          } catch {
+            // ignore
+          }
           resolve(null);
         }
       });
@@ -1226,8 +1334,8 @@ function getOrJoinBroadcastChannel(channelName: string): Promise<RealtimeChannel
     }
   });
 
-  activeBroadcastChannels.set(channelName, promise);
-  return promise;
+  activeBroadcastChannels.set(channelName, record);
+  return record.promise;
 }
 
 export async function publishMessageToSupabase(msg: {
@@ -1336,79 +1444,100 @@ export async function publishMessageToSupabase(msg: {
 
 export async function fetchChatMessagesFromSupabase(
   chatId: string,
-  limitCount = 60
+  limitCount = 60,
+  beforeCreatedAt?: string
 ): Promise<ChatMessage[]> {
   const cleanChatId = String(chatId || '').trim();
   if (!cleanChatId) return [];
   const safeLimit = Math.max(1, Math.min(200, limitCount));
   const nowIso = new Date().toISOString();
-  try {
-    const client = getSupabaseClient();
-    let { data, error } = await client
-      .from('messages')
-      .select('*')
-      .eq('chat_id', cleanChatId)
-      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-      .order('created_at', { ascending: true })
-      .limit(safeLimit);
-
-    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
-      const retry = await client
+  return withSupabaseRetry(
+    async () => {
+      const client = getSupabaseClient();
+      let q = client
         .from('messages')
         .select('*')
         .eq('chat_id', cleanChatId)
-        .order('created_at', { ascending: true })
+        .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+        .order('created_at', { ascending: false })
         .limit(safeLimit);
-      data = retry.data;
-      error = retry.error;
-    }
+      if (beforeCreatedAt) {
+        q = q.lt('created_at', beforeCreatedAt);
+      }
+      let { data, error } = await q;
 
-    if (error || !Array.isArray(data)) return [];
-    return data
-      .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
-      .filter((m): m is ChatMessage => m !== null);
-  } catch {
-    return [];
-  }
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        let fallbackQ = client
+          .from('messages')
+          .select('*')
+          .eq('chat_id', cleanChatId)
+          .order('created_at', { ascending: false })
+          .limit(safeLimit);
+        if (beforeCreatedAt) {
+          fallbackQ = fallbackQ.lt('created_at', beforeCreatedAt);
+        }
+        const retry = await fallbackQ;
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error || !Array.isArray(data)) return [];
+      return data
+        .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
+        .filter((m): m is ChatMessage => m !== null)
+        .reverse();
+    },
+    []
+  );
 }
 
 export async function fetchRecentUserMessagesFromSupabase(
   uid: string,
-  limitCount = 150
+  limitCount = 150,
+  beforeCreatedAt?: string
 ): Promise<ChatMessage[]> {
   const cleanUid = String(uid || '').trim();
   if (!cleanUid || cleanUid === 'pkchat_local_user') return [];
-  const safeLimit = Math.max(1, Math.min(300, limitCount));
+  const safeLimit = Math.max(1, Math.min(200, limitCount));
   const nowIso = new Date().toISOString();
-  try {
-    const client = getSupabaseClient();
-    let { data, error } = await client
-      .from('messages')
-      .select('*')
-      .contains('participant_ids', [cleanUid])
-      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-      .order('created_at', { ascending: false })
-      .limit(safeLimit);
-
-    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
-      const retry = await client
+  return withSupabaseRetry(
+    async () => {
+      const client = getSupabaseClient();
+      let q = client
         .from('messages')
         .select('*')
         .contains('participant_ids', [cleanUid])
+        .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
         .order('created_at', { ascending: false })
         .limit(safeLimit);
-      data = retry.data;
-      error = retry.error;
-    }
+      if (beforeCreatedAt) {
+        q = q.lt('created_at', beforeCreatedAt);
+      }
+      let { data, error } = await q;
 
-    if (error || !Array.isArray(data)) return [];
-    return data
-      .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
-      .filter((m): m is ChatMessage => m !== null)
-      .reverse();
-  } catch {
-    return [];
-  }
+      if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+        let fallbackQ = client
+          .from('messages')
+          .select('*')
+          .contains('participant_ids', [cleanUid])
+          .order('created_at', { ascending: false })
+          .limit(safeLimit);
+        if (beforeCreatedAt) {
+          fallbackQ = fallbackQ.lt('created_at', beforeCreatedAt);
+        }
+        const retry = await fallbackQ;
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error || !Array.isArray(data)) return [];
+      return data
+        .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
+        .filter((m): m is ChatMessage => m !== null)
+        .reverse();
+    },
+    []
+  );
 }
 
 export async function markMessageReadInSupabase(params: {
@@ -2243,37 +2372,61 @@ export async function updateCallInSupabase(params: {
 
 export async function fetchRecentCallsFromSupabase(
   uid: string,
-  phoneNumber?: string
+  phoneNumber?: string,
+  limitCount = 40,
+  beforeUpdatedAt?: string
 ): Promise<CallRecord[]> {
   const safeUid = sanitizeSupabaseChannelKey(uid);
   if (!safeUid) return [];
+  const safeLimit = Math.max(1, Math.min(100, limitCount));
   const phoneKey = phoneNumber
     ? `phone_${phoneNumber.replace(/\D/g, '').slice(-15)}`
     : '';
 
-  try {
-    const client = getSupabaseClient();
-    const { data, error } = await client
-      .from('calls')
-      .select('*')
-      .order('updated_at', { ascending: false })
-      .limit(40);
-    if (error || !Array.isArray(data)) return [];
-    return data
-      .map((r) => mapSupabaseRowToCallRecord(r as SupabaseCallRow))
-      .filter((rec): rec is CallRecord => {
-        if (!rec) return false;
-        const involvesUid =
-          rec.callerId === uid ||
-          rec.callerId === safeUid ||
-          rec.participantIds.includes(uid) ||
-          rec.participantIds.includes(safeUid) ||
-          (phoneKey.length > 6 && rec.participantIds.includes(phoneKey));
-        return involvesUid;
-      });
-  } catch {
-    return [];
-  }
+  return withSupabaseRetry(
+    async () => {
+      const client = getSupabaseClient();
+      let q = client
+        .from('calls')
+        .select('*')
+        .contains('participant_ids', [uid])
+        .order('updated_at', { ascending: false })
+        .limit(safeLimit);
+      if (beforeUpdatedAt) {
+        q = q.lt('updated_at', beforeUpdatedAt);
+      }
+      let { data, error } = await q;
+
+      if (error) {
+        let fallbackQ = client
+          .from('calls')
+          .select('*')
+          .order('updated_at', { ascending: false })
+          .limit(safeLimit);
+        if (beforeUpdatedAt) {
+          fallbackQ = fallbackQ.lt('updated_at', beforeUpdatedAt);
+        }
+        const retry = await fallbackQ;
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error || !Array.isArray(data)) return [];
+      return data
+        .map((r) => mapSupabaseRowToCallRecord(r as SupabaseCallRow))
+        .filter((rec): rec is CallRecord => {
+          if (!rec) return false;
+          const involvesUid =
+            rec.callerId === uid ||
+            rec.callerId === safeUid ||
+            rec.participantIds.includes(uid) ||
+            rec.participantIds.includes(safeUid) ||
+            (phoneKey.length > 6 && rec.participantIds.includes(phoneKey));
+          return involvesUid;
+        });
+    },
+    []
+  );
 }
 
 export function mapSupabaseSignalToCallRecord(

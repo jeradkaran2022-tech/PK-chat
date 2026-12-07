@@ -47,9 +47,145 @@ export function buildCrystalClearAudioConstraints(
   };
 }
 
+export type NetworkGenerationTier = '2g' | '3g' | '4g' | '5g' | '6g' | '7g' | '8g' | 'wifi' | 'unknown';
+
+export interface AdaptiveNetworkProfile {
+  generation: NetworkGenerationTier;
+  effectiveType: string;
+  downlinkMbps: number | null;
+  rttMs: number | null;
+  tier: 'low' | 'moderate' | 'hd' | 'full_hd' | 'ultra_hd';
+  futureGenReady: boolean;
+}
+
+/**
+ * Future-ready adaptive network classifier supporting 2G/3G/4G/5G/6G/7G/8G & Wi-Fi.
+ * Automatically infers high-capacity future generations from NetworkInformation strings,
+ * downlink Mbps, and RTT latency while gracefully degrading on constrained cellular links.
+ */
+export function detectAdaptiveNetworkProfile(lowBandwidthOverride = false): AdaptiveNetworkProfile {
+  if (typeof navigator === 'undefined') {
+    return {
+      generation: 'unknown',
+      effectiveType: 'unknown',
+      downlinkMbps: null,
+      rttMs: null,
+      tier: lowBandwidthOverride ? 'low' : 'hd',
+      futureGenReady: true,
+    };
+  }
+
+  const conn = (
+    navigator as unknown as {
+      connection?: {
+        effectiveType?: string;
+        type?: string;
+        downlink?: number;
+        rtt?: number;
+      };
+    }
+  ).connection;
+
+  const rawEffective = String(conn?.effectiveType || '').trim().toLowerCase();
+  const rawType = String(conn?.type || '').trim().toLowerCase();
+  const downlinkMbps = typeof conn?.downlink === 'number' && Number.isFinite(conn.downlink) ? conn.downlink : null;
+  const rttMs = typeof conn?.rtt === 'number' && Number.isFinite(conn.rtt) ? conn.rtt : null;
+
+  if (lowBandwidthOverride || rawEffective === '2g' || rawEffective === 'slow-2g') {
+    return {
+      generation: '2g',
+      effectiveType: rawEffective || '2g',
+      downlinkMbps,
+      rttMs,
+      tier: 'low',
+      futureGenReady: true,
+    };
+  }
+
+  if (rawEffective === '3g' || (downlinkMbps !== null && downlinkMbps > 0 && downlinkMbps < 2)) {
+    return {
+      generation: '3g',
+      effectiveType: rawEffective || '3g',
+      downlinkMbps,
+      rttMs,
+      tier: 'moderate',
+      futureGenReady: true,
+    };
+  }
+
+  if (rawEffective === '8g' || (downlinkMbps !== null && downlinkMbps >= 250)) {
+    return {
+      generation: '8g',
+      effectiveType: rawEffective || '8g',
+      downlinkMbps,
+      rttMs,
+      tier: 'ultra_hd',
+      futureGenReady: true,
+    };
+  }
+
+  if (rawEffective === '7g' || (downlinkMbps !== null && downlinkMbps >= 120)) {
+    return {
+      generation: '7g',
+      effectiveType: rawEffective || '7g',
+      downlinkMbps,
+      rttMs,
+      tier: 'ultra_hd',
+      futureGenReady: true,
+    };
+  }
+
+  if (rawEffective === '6g' || (downlinkMbps !== null && downlinkMbps >= 50)) {
+    return {
+      generation: '6g',
+      effectiveType: rawEffective || '6g',
+      downlinkMbps,
+      rttMs,
+      tier: 'ultra_hd',
+      futureGenReady: true,
+    };
+  }
+
+  if (rawEffective === '5g' || (downlinkMbps !== null && downlinkMbps >= 15)) {
+    return {
+      generation: '5g',
+      effectiveType: rawEffective || '5g',
+      downlinkMbps,
+      rttMs,
+      tier: 'full_hd',
+      futureGenReady: true,
+    };
+  }
+
+  if (rawType === 'wifi' || rawType === 'ethernet') {
+    return {
+      generation: 'wifi',
+      effectiveType: rawEffective || rawType,
+      downlinkMbps,
+      rttMs,
+      tier: downlinkMbps !== null && downlinkMbps >= 20 ? 'full_hd' : 'hd',
+      futureGenReady: true,
+    };
+  }
+
+  return {
+    generation: rawEffective === '4g' ? '4g' : 'unknown',
+    effectiveType: rawEffective || '4g',
+    downlinkMbps,
+    rttMs,
+    tier: 'hd',
+    futureGenReady: true,
+  };
+}
+
 export function buildAdaptiveVideoConstraints(
   facingMode: 'user' | 'environment' = 'user',
-  options?: { lowBandwidth?: boolean; moderateBandwidth?: boolean }
+  options?: {
+    lowBandwidth?: boolean;
+    moderateBandwidth?: boolean;
+    fullHd?: boolean;
+    ultraHd?: boolean;
+  }
 ): MediaTrackConstraints {
   if (options?.lowBandwidth) {
     return {
@@ -65,6 +201,22 @@ export function buildAdaptiveVideoConstraints(
       width: { ideal: 640 },
       height: { ideal: 480 },
       frameRate: { ideal: 24, max: 30 },
+    };
+  }
+  if (options?.ultraHd) {
+    return {
+      facingMode: { ideal: facingMode },
+      width: { ideal: 1920, min: 640 },
+      height: { ideal: 1080, min: 360 },
+      frameRate: { ideal: 30, max: 60 },
+    };
+  }
+  if (options?.fullHd) {
+    return {
+      facingMode: { ideal: facingMode },
+      width: { ideal: 1280, min: 640 },
+      height: { ideal: 720, min: 360 },
+      frameRate: { ideal: 30, max: 30 },
     };
   }
   return {
@@ -105,10 +257,9 @@ export async function acquireCrystalClearMediaStream(
     };
   }
 
-  const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
-  const effective = conn?.effectiveType;
-  const isSlowNet = lowBandwidth || effective === '2g' || effective === 'slow-2g';
-  const isModerateNet = effective === '3g';
+  const netProfile = detectAdaptiveNetworkProfile(lowBandwidth);
+  const isSlowNet = netProfile.tier === 'low';
+  const isModerateNet = netProfile.tier === 'moderate';
 
   const audioConstraint: MediaTrackConstraints | boolean = wantAudio
     ? buildCrystalClearAudioConstraints(noiseSuppression)
@@ -122,8 +273,16 @@ export async function acquireCrystalClearMediaStream(
       video: buildAdaptiveVideoConstraints(facingMode, {
         lowBandwidth: isSlowNet,
         moderateBandwidth: isModerateNet,
+        fullHd: netProfile.tier === 'full_hd',
+        ultraHd: netProfile.tier === 'ultra_hd',
       }),
     });
+    if (netProfile.tier === 'ultra_hd') {
+      attempts.push({
+        audio: audioConstraint,
+        video: buildAdaptiveVideoConstraints(facingMode, { fullHd: true }),
+      });
+    }
     attempts.push({
       audio: audioConstraint,
       video: {
@@ -258,25 +417,29 @@ export interface PeerAutoReconnectCallbacks {
   onReconnecting?: (attempt: number) => void;
   onReconnected?: () => void;
   onPermanentFailure?: () => void;
+  onIceRestartOffer?: (offerSdp: string) => void;
   maxAttempts?: number;
   disconnectGraceMs?: number;
 }
 
 /**
  * Monitors an RTCPeerConnection for brief network drops ('disconnected' / 'failed')
- * and automatically triggers pc.restartIce() with bounded retries.
- * Returns a detach() function to cleanly remove listeners and cancel timers on call end.
+ * and Wi-Fi <-> 4G/5G network interface switches, automatically triggering pc.restartIce()
+ * and optional ICE-restart SDP renegotiation with bounded retries.
+ * Returns a detach() function to cleanly remove all listeners and cancel timers on call end.
  */
 export function attachPeerAutoReconnect(
   pc: RTCPeerConnection,
   callbacks: PeerAutoReconnectCallbacks = {}
 ): () => void {
-  const maxAttempts = callbacks.maxAttempts ?? 3;
-  const disconnectGraceMs = callbacks.disconnectGraceMs ?? 2200;
+  const maxAttempts = callbacks.maxAttempts ?? 4;
+  const disconnectGraceMs = callbacks.disconnectGraceMs ?? 2000;
 
   let attempts = 0;
   let wasConnectedOnce = false;
   let disconnectTimer: number | null = null;
+  let networkSwitchTimer: number | null = null;
+  let restartingSdp = false;
   let detached = false;
 
   const clearTimer = () => {
@@ -284,19 +447,49 @@ export function attachPeerAutoReconnect(
       window.clearTimeout(disconnectTimer);
       disconnectTimer = null;
     }
+    if (networkSwitchTimer !== null) {
+      window.clearTimeout(networkSwitchTimer);
+      networkSwitchTimer = null;
+    }
   };
 
-  const triggerRestart = () => {
+  const triggerRestart = (reason: 'ice_drop' | 'network_switch' = 'ice_drop') => {
     if (detached || pc.signalingState === 'closed' || pc.connectionState === 'closed') return;
-    if (attempts >= maxAttempts) {
+    if (reason === 'ice_drop' && attempts >= maxAttempts) {
       callbacks.onPermanentFailure?.();
       return;
     }
-    attempts += 1;
+    attempts = Math.min(maxAttempts, attempts + 1);
     callbacks.onReconnecting?.(attempts);
     try {
       if (typeof pc.restartIce === 'function') {
         pc.restartIce();
+      }
+      // If peer connection is stable and caller/callee provided an ICE-restart offer publisher,
+      // generate a fresh iceRestart SDP offer so 4G/5G <-> Wi-Fi IP changes renegotiate seamlessly.
+      if (
+        callbacks.onIceRestartOffer &&
+        !restartingSdp &&
+        pc.signalingState === 'stable' &&
+        wasConnectedOnce
+      ) {
+        restartingSdp = true;
+        void pc
+          .createOffer({ iceRestart: true })
+          .then(async (offer) => {
+            if (detached || pc.signalingState !== 'stable') return;
+            await pc.setLocalDescription(offer);
+            const sdp = pc.localDescription?.sdp || offer.sdp;
+            if (sdp && !detached) {
+              callbacks.onIceRestartOffer?.(sdp);
+            }
+          })
+          .catch(() => {
+            // Non-fatal: trickle ICE restart candidates still run
+          })
+          .finally(() => {
+            restartingSdp = false;
+          });
       }
     } catch {
       // Peer may have closed concurrently
@@ -322,7 +515,7 @@ export function attachPeerAutoReconnect(
 
     if (ice === 'failed' || conn === 'failed') {
       clearTimer();
-      triggerRestart();
+      triggerRestart('ice_drop');
       return;
     }
 
@@ -336,19 +529,50 @@ export function attachPeerAutoReconnect(
           pc.connectionState === 'disconnected' ||
           pc.connectionState === 'failed'
         ) {
-          triggerRestart();
+          triggerRestart('ice_drop');
         }
       }, disconnectGraceMs);
     }
   };
 
+  const handleNetworkHandoff = () => {
+    if (detached || !wasConnectedOnce) return;
+    if (networkSwitchTimer !== null) {
+      window.clearTimeout(networkSwitchTimer);
+    }
+    // Brief debounce for OS interface settle during Wi-Fi <-> 4G/5G handoff
+    networkSwitchTimer = window.setTimeout(() => {
+      networkSwitchTimer = null;
+      if (detached || pc.signalingState === 'closed' || pc.connectionState === 'closed') return;
+      triggerRestart('network_switch');
+    }, 600);
+  };
+
   pc.addEventListener('iceconnectionstatechange', evaluateState);
   pc.addEventListener('connectionstatechange', evaluateState);
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleNetworkHandoff);
+  }
+  const navConn =
+    typeof navigator !== 'undefined'
+      ? (navigator as unknown as {
+          connection?: {
+            addEventListener?: (ev: string, fn: () => void) => void;
+            removeEventListener?: (ev: string, fn: () => void) => void;
+          };
+        }).connection
+      : undefined;
+  navConn?.addEventListener?.('change', handleNetworkHandoff);
 
   return () => {
     detached = true;
     clearTimer();
     pc.removeEventListener('iceconnectionstatechange', evaluateState);
     pc.removeEventListener('connectionstatechange', evaluateState);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleNetworkHandoff);
+    }
+    navConn?.removeEventListener?.('change', handleNetworkHandoff);
   };
 }

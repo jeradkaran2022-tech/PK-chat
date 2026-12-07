@@ -87,6 +87,14 @@ const DEFAULT_STATIC_AD_CONFIG: RemoteAdPricingConfig = {
   updatedAt: new Date(0).toISOString(),
 };
 
+function sanitizeApiErrorMessage(raw: string, fallback: string): string {
+  const clean = String(raw || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean || clean.length > 220 || /stack|ECONNREFUSED|SyntaxError|Unexpected token|TypeError|undefined is not/i.test(clean)) {
+    return fallback;
+  }
+  return clean;
+}
+
 async function apiFetchJson<T>(
   url: string,
   init: RequestInit = {},
@@ -97,48 +105,78 @@ async function apiFetchJson<T>(
     throw new Error('No internet connection. Please check your network and retry.');
   }
 
-  const controller = new AbortController();
-  const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const method = String(init.method || 'GET').toUpperCase();
+  const maxAttempts = method === 'GET' || method === 'HEAD' ? 3 : 2;
+  let lastError: Error | null = null;
 
-  try {
-    const res = await fetch(resolveApiUrl(url), {
-      ...init,
-      signal: controller.signal,
-    });
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId = globalThis.setTimeout(() => controller.abort(), timeoutMs);
 
-    const rawText = await res.text();
-    let data: Record<string, unknown> = {};
-    if (rawText) {
-      try {
-        data = JSON.parse(rawText) as Record<string, unknown>;
-      } catch {
-        if (!res.ok) {
-          throw new Error(
-            `Network/server temporary error (HTTP ${res.status}). Please retry in a moment.`
-          );
+    try {
+      const res = await fetch(resolveApiUrl(url), {
+        ...init,
+        signal: controller.signal,
+      });
+
+      const rawText = await res.text();
+      let data: Record<string, unknown> = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as Record<string, unknown>;
+        } catch {
+          if (!res.ok) {
+            const isTransientStatus = res.status === 408 || res.status === 429 || res.status >= 500;
+            if (isTransientStatus && attempt < maxAttempts - 1) {
+              const backoffMs = 300 * Math.pow(2, attempt) + Math.floor(Math.random() * 120);
+              await new Promise((r) => globalThis.setTimeout(r, backoffMs));
+              continue;
+            }
+            throw new Error(fallbackError);
+          }
+          throw new Error('Received an unexpected server response. Please retry.');
         }
-        throw new Error('Received an unexpected server response. Please retry.');
       }
-    }
 
-    if (!res.ok) {
-      const serverErr =
-        typeof data.error === 'string' && data.error.trim() ? data.error : fallbackError;
-      throw new Error(serverErr);
-    }
+      if (!res.ok) {
+        const isTransientStatus = res.status === 408 || res.status === 429 || res.status >= 500;
+        if (isTransientStatus && attempt < maxAttempts - 1) {
+          const backoffMs = 300 * Math.pow(2, attempt) + Math.floor(Math.random() * 120);
+          await new Promise((r) => globalThis.setTimeout(r, backoffMs));
+          continue;
+        }
+        const serverErr =
+          typeof data.error === 'string' && data.error.trim()
+            ? sanitizeApiErrorMessage(data.error, fallbackError)
+            : fallbackError;
+        throw new Error(serverErr);
+      }
 
-    return data as T;
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      throw new Error('Request timed out. Your connection seems slow — please try again.');
+      return data as T;
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      const isNet = err instanceof TypeError;
+      if ((isAbort || isNet) && attempt < maxAttempts - 1) {
+        const backoffMs = 350 * Math.pow(2, attempt) + Math.floor(Math.random() * 140);
+        await new Promise((r) => globalThis.setTimeout(r, backoffMs));
+        continue;
+      }
+      if (isAbort) {
+        lastError = new Error('Request timed out. Your connection seems slow — please try again.');
+      } else if (isNet) {
+        lastError = new Error('Unable to reach PK Chat server. Check your internet connection and retry.');
+      } else if (err instanceof Error) {
+        lastError = new Error(sanitizeApiErrorMessage(err.message, fallbackError));
+      } else {
+        lastError = new Error(fallbackError);
+      }
+      break;
+    } finally {
+      globalThis.clearTimeout(timeoutId);
     }
-    if (err instanceof TypeError) {
-      throw new Error('Unable to reach PK CHAT server. Check your internet connection and retry.');
-    }
-    throw err;
-  } finally {
-    globalThis.clearTimeout(timeoutId);
   }
+
+  throw lastError || new Error(fallbackError);
 }
 
 export interface TranslationResult {

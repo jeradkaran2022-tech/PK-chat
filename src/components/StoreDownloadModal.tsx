@@ -217,13 +217,13 @@ export function StoreDownloadModal({
                     rel="noopener noreferrer"
                     className="px-3.5 py-2 rounded-xl bg-[#dff1ff]/85 dark:bg-slate-800 border border-[#7dd3fc]/70 dark:border-slate-700 text-[#0369a1] dark:text-slate-100 text-xs font-semibold"
                   >
-                    Open Google Play Listing (com.pkchat.app)
+                    Open Google Play Listing (com.pkset.app)
                   </a>
                 </div>
               </div>
               <div className="p-3.5 rounded-2xl bg-slate-100 dark:bg-slate-950 font-mono text-[11px] space-y-1 border border-slate-200 dark:border-slate-800">
                 <p>npm run build</p>
-                <p>npx cap init &quot;PK Chat&quot; &quot;com.pkchat.app&quot; --web-dir=dist &amp;&amp; npx cap add android</p>
+                <p>npx cap init &quot;PK Chat&quot; &quot;com.pkset.app&quot; --web-dir=dist &amp;&amp; npx cap add android</p>
                 <p>cp -r android/res/* android/app/src/main/res/</p>
                 <p>npx cap sync android &amp;&amp; cd android &amp;&amp; ./gradlew bundleRelease</p>
               </div>

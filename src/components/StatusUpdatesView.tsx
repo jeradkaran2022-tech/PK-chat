@@ -51,6 +51,7 @@ import { saveScheduledItemToRtdb } from '../lib/realtimeDb';
 import { compressChatThemePhoto } from '../lib/chatThemes';
 import { UserAvatar } from './UserAvatar';
 import { SponsoredMarketplaceSection } from './SponsoredMarketplaceSection';
+import { PeopleFirstUpdatesCard } from './PeopleFirstUpdatesCard';
 import {
   HeartShowerParticle,
   PkzBlueGlassHeart,
@@ -1352,6 +1353,9 @@ export function StatusUpdatesView() {
           <PkzHeartShowerOverlay particles={statusHeartShower} className="z-30" />
         </div>
       )}
+
+      {/* Automated People-First Scheduled Updates (Daily Tips, Weather/Health, Digital Safety & Yearly Greetings) */}
+      <PeopleFirstUpdatesCard />
 
       {/* Sponsored Public Status & Business Marketplace (Strictly Separate from My Contacts Status) */}
       <SponsoredMarketplaceSection

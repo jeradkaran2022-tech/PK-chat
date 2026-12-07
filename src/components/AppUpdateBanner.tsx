@@ -32,8 +32,8 @@ export function AppUpdateBanner() {
           <div>
             <p className="text-xs font-bold leading-tight">
               {isMandatory
-                ? `PK Chat Required Update · அவசிய புதுப்பிப்பு (${updateState.latestVersion})`
-                : `PK Chat Update Available · புதிய பதிப்பு (${updateState.latestVersion})`}
+                ? `Required Update Available · அவசிய புதுப்பிப்பு (${updateState.latestVersion})`
+                : `New Update Available · புதிய பதிப்பு (${updateState.latestVersion})`}
             </p>
             <p className="text-[11px] text-sky-100 mt-0.5 leading-snug">
               {updateState.releaseNotes || 'Tap Update Now for the latest features and security fixes.'}
@@ -57,10 +57,16 @@ export function AppUpdateBanner() {
           type="button"
           onClick={() => void appUpdater.startUpdateFlow('immediate')}
           disabled={updateState.updating}
-          className="flex-1 py-2 px-3 rounded-xl bg-[#e0f2fe]/90 text-[#01123A] hover:bg-[#bae6fd] border border-sky-200/80 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+          className="flex-1 py-2 px-3 rounded-xl bg-[#e0f2fe]/95 text-[#01123A] hover:bg-[#bae6fd] border border-sky-200/80 disabled:opacity-60 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${updateState.updating ? 'animate-spin' : ''}`} />
-          <span>{updateState.updating ? 'Updating...' : 'Update Now · உடனே புதுப்பி'}</span>
+          <span>
+            {updateState.updating
+              ? 'Updating...'
+              : updateState.majorStoreRelease
+              ? 'Update Now on Google Play'
+              : 'Update Now · உடனே புதுப்பி'}
+          </span>
         </button>
         {!isMandatory && (
           <button

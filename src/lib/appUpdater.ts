@@ -26,6 +26,7 @@ export interface NativePlayAppUpdateBridge {
 export interface AppUpdateCheckResult {
   updateAvailable: boolean;
   forceUpdate?: boolean;
+  majorStoreRelease?: boolean;
   minSupportedVersion?: string;
   source:
     | 'play_store_native'
@@ -48,6 +49,7 @@ export interface AppUpdateState {
   updating: boolean;
   updateAvailable: boolean;
   forceUpdate: boolean;
+  majorStoreRelease: boolean;
   minSupportedVersion: string;
   playStoreUrl: string;
   source: AppUpdateCheckResult['source'];
@@ -87,7 +89,8 @@ class AppUpdateManager {
     updating: false,
     updateAvailable: false,
     forceUpdate: false,
-    minSupportedVersion: '2026.01.01',
+    majorStoreRelease: false,
+    minSupportedVersion: '2026.11.01',
     playStoreUrl: PK_CHAT_PLAY_STORE_URL,
     source: 'up_to_date',
     currentVersion: PK_CHAT_CLIENT_VERSION,
@@ -103,6 +106,10 @@ class AppUpdateManager {
   private remoteSubscribed = false;
   private swUpdateFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
   private swWaitingAvailable = false;
+  private pendingAutoReload = false;
+  private reloadingForUpdate = false;
+  private lastAutoPollMs = 0;
+  private autoPollStarted = false;
 
   getState(): AppUpdateState {
     return this.state;
@@ -144,6 +151,36 @@ class AppUpdateManager {
     });
   }
 
+  private triggerSmoothReload(): void {
+    if (this.reloadingForUpdate || typeof window === 'undefined' || !window.location?.reload) return;
+    this.reloadingForUpdate = true;
+    window.location.reload();
+  }
+
+  private startBackgroundUpdatePolling(): void {
+    if (this.autoPollStarted || typeof window === 'undefined') return;
+    this.autoPollStarted = true;
+    this.lastAutoPollMs = Date.now();
+
+    // Automatically check every 30 minutes for new releases or SW updates
+    window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      this.lastAutoPollMs = Date.now();
+      void this.checkForAppUpdates();
+    }, 30 * 60_000);
+
+    // Also refresh check when returning to app after >= 10 minutes
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible') return;
+        if (Date.now() - this.lastAutoPollMs >= 10 * 60_000) {
+          this.lastAutoPollMs = Date.now();
+          void this.checkForAppUpdates();
+        }
+      });
+    }
+  }
+
   ensureServiceWorkerRegistered(): void {
     if (!this.remoteSubscribed) {
       this.remoteSubscribed = true;
@@ -151,10 +188,23 @@ class AppUpdateManager {
         this.applyRemoteConfigPolicy(cfg, new Date().toISOString());
       });
     }
+    this.startBackgroundUpdatePolling();
     if (this.swRegistered || typeof window === 'undefined') return;
     this.swRegistered = true;
     try {
       if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (this.pendingAutoReload) {
+            this.triggerSmoothReload();
+          }
+        });
+        navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
+          const data = event?.data as { type?: string } | undefined;
+          if (data?.type === 'PKCHAT_SW_UPDATED' && this.pendingAutoReload) {
+            this.triggerSmoothReload();
+          }
+        });
+
         void navigator.serviceWorker
           .register('/sw.js', { scope: '/' })
           .then((reg) => {
@@ -162,8 +212,9 @@ class AppUpdateManager {
               this.swWaitingAvailable = true;
               this.setState({
                 updateAvailable: true,
+                majorStoreRelease: false,
                 source: 'pwa_service_worker',
-                statusMessage: 'New PK Chat update downloaded and ready to apply.',
+                statusMessage: 'New Update Available — tap Update Now to apply smoothly.',
               });
             };
             if (reg.waiting) {
@@ -179,17 +230,24 @@ class AppUpdateManager {
               });
             });
             this.swUpdateFn = async (reloadPage = true) => {
+              this.pendingAutoReload = reloadPage;
               try {
                 if (reg.waiting) {
                   reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-                } else {
-                  await reg.update();
+                  if (reloadPage) {
+                    // Fallback reload if controllerchange does not fire within 1.5s
+                    window.setTimeout(() => {
+                      this.triggerSmoothReload();
+                    }, 1500);
+                  }
+                  return;
                 }
+                await reg.update();
               } catch {
                 // Non-fatal
               }
-              if (reloadPage && typeof window !== 'undefined' && window.location?.reload) {
-                window.location.reload();
+              if (reloadPage) {
+                this.triggerSmoothReload();
               }
             };
           })
@@ -202,8 +260,9 @@ class AppUpdateManager {
                   this.swWaitingAvailable = true;
                   this.setState({
                     updateAvailable: true,
+                    majorStoreRelease: false,
                     source: 'pwa_service_worker',
-                    statusMessage: 'New PK Chat update downloaded and ready to apply.',
+                    statusMessage: 'New Update Available — tap Update Now to apply smoothly.',
                   });
                 },
                 onOfflineReady: () => {},
@@ -359,21 +418,29 @@ class AppUpdateManager {
         }
       }
 
-      // 4. Authoritative backend version check (/api/app/version) when backend API is available
+      // 4. Authoritative backend version check (/api/app-version) when backend API is available
       let latestVersion = PK_CHAT_CLIENT_VERSION;
       let releaseNotes = 'PK Chat is running the latest verified build.';
       let serverSaysUpdate = false;
+      let serverForceUpdate = false;
+      let serverMajorStoreRelease = false;
+      let serverMinSupportedVersion = remotePolicy.minSupportedVersion;
+      let serverPlayStoreUrl = remotePolicy.playStoreUrl || PK_CHAT_PLAY_STORE_URL;
 
       if (typeof fetch !== 'undefined' && !isStaticHostedWithoutApi()) {
         const resp = await fetch(
-          resolveApiUrl(`/api/app/version?clientVersion=${encodeURIComponent(PK_CHAT_CLIENT_VERSION)}`),
+          resolveApiUrl(`/api/app-version?clientVersion=${encodeURIComponent(PK_CHAT_CLIENT_VERSION)}`),
           { cache: 'no-store' }
         );
         const contentType = resp.headers.get('content-type') || '';
         if (resp.ok && contentType.includes('application/json')) {
           const data = (await resp.json()) as {
             latestVersion?: string;
+            minSupportedVersion?: string;
             updateAvailable?: boolean;
+            forceUpdate?: boolean;
+            majorStoreRelease?: boolean;
+            playStoreUrl?: string;
             releaseNotes?: string;
           };
           if (data.latestVersion) {
@@ -382,6 +449,14 @@ class AppUpdateManager {
               Boolean(data.updateAvailable) ||
               compareAppVersions(latestVersion, PK_CHAT_CLIENT_VERSION) > 0;
           }
+          if (data.minSupportedVersion) {
+            serverMinSupportedVersion = data.minSupportedVersion;
+          }
+          if (data.playStoreUrl && /^https:\/\//i.test(data.playStoreUrl)) {
+            serverPlayStoreUrl = data.playStoreUrl;
+          }
+          serverForceUpdate = Boolean(data.forceUpdate);
+          serverMajorStoreRelease = Boolean(data.majorStoreRelease);
           if (data.releaseNotes) {
             releaseNotes = data.releaseNotes;
           }
@@ -390,29 +465,33 @@ class AppUpdateManager {
 
       const result: AppUpdateCheckResult = {
         updateAvailable: serverSaysUpdate,
-        forceUpdate: false,
-        minSupportedVersion: remotePolicy.minSupportedVersion,
+        forceUpdate: serverForceUpdate,
+        majorStoreRelease: serverMajorStoreRelease,
+        minSupportedVersion: serverMinSupportedVersion,
         source: serverSaysUpdate ? 'cloud_version' : 'up_to_date',
         currentVersion: PK_CHAT_CLIENT_VERSION,
         latestVersion,
-        playStoreUrl: remotePolicy.playStoreUrl,
+        playStoreUrl: serverPlayStoreUrl,
         releaseNotes,
         checkedAt,
-        canApplyInPlace: true,
+        canApplyInPlace: !serverMajorStoreRelease,
       };
 
       this.setState({
         checking: false,
         updateAvailable: serverSaysUpdate,
-        forceUpdate: false,
-        minSupportedVersion: remotePolicy.minSupportedVersion,
-        playStoreUrl: remotePolicy.playStoreUrl,
+        forceUpdate: serverForceUpdate,
+        majorStoreRelease: serverMajorStoreRelease,
+        minSupportedVersion: serverMinSupportedVersion,
+        playStoreUrl: serverPlayStoreUrl,
         source: result.source,
         latestVersion,
         releaseNotes,
         lastCheckedAt: checkedAt,
         statusMessage: serverSaysUpdate
-          ? `New version ${latestVersion} is available. Tap Update Now to refresh.`
+          ? serverMajorStoreRelease
+            ? `New Play Store release ${latestVersion} available — tap Update Now.`
+            : `New Update Available (${latestVersion}) — tap Update Now to refresh.`
           : `You are up to date (v${PK_CHAT_CLIENT_VERSION}).`,
       });
 
@@ -464,7 +543,10 @@ class AppUpdateManager {
         }
       }
 
-      if (this.state.source === 'firestore_remote_config' && isStaticHostedWithoutApi()) {
+      if (
+        this.state.majorStoreRelease ||
+        (this.state.source === 'firestore_remote_config' && isStaticHostedWithoutApi())
+      ) {
         openExternalStoreUrl(this.state.playStoreUrl || PK_CHAT_PLAY_STORE_URL);
         this.setState({
           updating: false,
@@ -483,9 +565,7 @@ class AppUpdateManager {
         return;
       }
 
-      if (typeof window !== 'undefined' && window.location?.reload) {
-        window.location.reload();
-      }
+      this.triggerSmoothReload();
     } catch (err) {
       this.setState({
         updating: false,

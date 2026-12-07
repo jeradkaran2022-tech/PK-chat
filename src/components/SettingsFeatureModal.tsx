@@ -24,6 +24,10 @@ import {
 } from 'lucide-react';
 import { DataPackageMode } from '../lib/connectivityAndDnd';
 import { PaymentRecord, ScreenId, UserDevice } from '../types/pkchat';
+import {
+  runPkChatSystemSelfTest,
+  type SystemSelfTestReport,
+} from '../lib/systemSelfTest';
 
 export type SettingsFeaturePanelId =
   | 'reserve_username'
@@ -286,6 +290,21 @@ export function SettingsFeatureModal({
   const [feedbackCategory, setFeedbackCategory] = useState('Feature Feedback');
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackSent, setFeedbackSent] = useState(false);
+
+  // Built-in A-to-Z Live System Self-Test (Settings -> Help)
+  const [selfTestRunning, setSelfTestRunning] = useState(false);
+  const [selfTestReport, setSelfTestReport] = useState<SystemSelfTestReport | null>(null);
+
+  const handleRunSystemSelfTest = async () => {
+    if (selfTestRunning) return;
+    setSelfTestRunning(true);
+    try {
+      const report = await runPkChatSystemSelfTest();
+      setSelfTestReport(report);
+    } finally {
+      setSelfTestRunning(false);
+    }
+  };
 
   if (!panel) return null;
 
@@ -1411,6 +1430,95 @@ export function SettingsFeatureModal({
                   <span>Submit Feedback</span>
                 </button>
               </form>
+
+              {/* Built-in One-Tap A-to-Z Live System Self-Test (Supabase + Realtime + Storage + WebRTC/TURN) */}
+              <div className="p-4 rounded-2xl pk-marble-surface border border-sky-200/80 dark:border-sky-800/50 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-[#0284C7] dark:text-[#38BDF8]">
+                      A-to-Z System Check
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                      Live ping: Supabase DB, Auth, Realtime, Storage &amp; WebRTC/TURN
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={selfTestRunning}
+                    onClick={() => void handleRunSystemSelfTest()}
+                    className="px-3 py-1.5 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-60 text-white text-[11px] font-bold shadow-xs shrink-0 transition-colors"
+                  >
+                    {selfTestRunning
+                      ? 'Testing...'
+                      : selfTestReport
+                        ? 'Re-run Self-Test'
+                        : 'Run A-to-Z Self-Test'}
+                  </button>
+                </div>
+
+                {selfTestReport && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900/75 border border-sky-100 dark:border-slate-700">
+                      <span className="text-slate-600 dark:text-slate-300 font-medium">
+                        Project: <strong className="font-mono">{selfTestReport.supabaseProjectRef}</strong>
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wide text-[10px] ${
+                          selfTestReport.overallStatus === 'pass'
+                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+                            : selfTestReport.overallStatus === 'partial'
+                              ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300'
+                              : 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
+                        }`}
+                      >
+                        {selfTestReport.overallStatus === 'pass'
+                          ? 'ALL PASS'
+                          : selfTestReport.overallStatus === 'partial'
+                            ? 'PARTIAL'
+                            : 'FAIL'}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {selfTestReport.checks.map((item) => (
+                        <div
+                          key={item.id}
+                          className="p-2.5 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-sky-100/90 dark:border-slate-800 flex items-start justify-between gap-2.5"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-[12px] font-semibold text-slate-900 dark:text-white leading-tight">
+                              {item.label}
+                            </p>
+                            <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5 break-words">
+                              {item.detail}
+                            </p>
+                          </div>
+                          <div className="flex flex-col items-end shrink-0 gap-0.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
+                                item.status === 'pass'
+                                  ? 'bg-emerald-500 text-white'
+                                  : item.status === 'partial'
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-rose-600 text-white'
+                              }`}
+                            >
+                              {item.status === 'pass'
+                                ? 'PASS'
+                                : item.status === 'partial'
+                                  ? 'PARTIAL'
+                                  : 'FAIL'}
+                            </span>
+                            <span className="text-[10px] text-slate-400 tabular-nums">
+                              {item.latencyMs}ms
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

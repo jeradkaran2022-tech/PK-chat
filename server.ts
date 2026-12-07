@@ -882,6 +882,9 @@ async function startServer() {
 
   // 1. Health & Cloud Monitoring Endpoint
   app.get('/api/health', (_req, res) => {
+    const turnConfigured = Boolean(
+      (process.env.TURN_URL || process.env.TURN_URLS || process.env.VITE_TURN_URL || '').trim()
+    );
     res.json({
       service: 'PK CHAT Cloud Relay',
       status: 'operational',
@@ -890,6 +893,14 @@ async function startServer() {
       uptimeSeconds: Math.floor((Date.now() - serverStartTime) / 1000),
       geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
       translationReady: Boolean(process.env.GEMINI_API_KEY),
+      turnRelayConfigured: turnConfigured,
+      rateLimitGuardActive: true,
+      boundedCachesActive: true,
+      supabaseStateStoreConfigured: Boolean(
+        (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim()
+      ),
+      activeSseClients: qrStreamClients.size,
+      maxSseClients: 2000,
       paymentMode: 'test',
       timestamp: new Date().toISOString(),
       recentErrors: recentServerErrors,
@@ -4485,9 +4496,14 @@ async function startServer() {
     res.json({ verified: true, phoneNumber: cleanPhone });
   });
 
-  // App Update & Release Manifest Endpoint (Web/PWA + Android Play Store In-App Update)
-  app.get('/api/app/version', (req, res) => {
+  // App Update & Release Manifest Endpoints (Web/PWA + Android Play Store In-App Update)
+  const handleAppVersionCheck = (req: express.Request, res: express.Response) => {
     const latestVersion = (process.env.APP_VERSION || '2026.11.15').trim();
+    const minSupportedVersion = (process.env.APP_MIN_VERSION || '2026.11.01').trim();
+    const majorStoreRelease =
+      String(process.env.APP_MAJOR_STORE_RELEASE || '').trim().toLowerCase() === 'true';
+    const forceUpdateEnv =
+      String(process.env.APP_FORCE_UPDATE || '').trim().toLowerCase() === 'true';
     const clientVersion =
       typeof req.query.clientVersion === 'string' ? req.query.clientVersion.trim() : '';
     const compareVersions = (a: string, b: string) => {
@@ -4503,18 +4519,213 @@ async function startServer() {
       return 0;
     };
     const updateAvailable = Boolean(clientVersion && compareVersions(latestVersion, clientVersion) > 0);
+    const belowMinVersion = Boolean(
+      clientVersion && compareVersions(minSupportedVersion, clientVersion) > 0
+    );
+    const forceUpdate = forceUpdateEnv || belowMinVersion;
     res.setHeader('Cache-Control', 'no-store');
     res.json({
       appName: 'PK Chat',
       androidPackageId: 'com.pkset.app',
       playStoreUrl: 'https://play.google.com/store/apps/details?id=com.pkset.app',
       latestVersion,
-      minSupportedVersion: '2026.11.01',
+      minSupportedVersion,
       updateAvailable,
-      updatePriority: 'flexible',
+      forceUpdate,
+      majorStoreRelease: majorStoreRelease || forceUpdate,
+      updatePriority: forceUpdate ? 'immediate' : 'flexible',
       releaseNotes:
-        'Includes 1-Tap Language Start, 10-Minute Security Shield, Dial Pad Contacts, and Global Festival Chat Animations.',
+        (process.env.APP_RELEASE_NOTES || '').trim() ||
+        'Includes 1-Tap Language Start, 4G/5G/6G+ Adaptive Calls, Automated People-First Updates & Instant Auto-Refresh.',
       checkedAt: new Date().toISOString(),
+    });
+  };
+  app.get('/api/app/version', handleAppVersionCheck);
+  app.get('/api/app-version', handleAppVersionCheck);
+
+  // Automated People-First Scheduled Community Feed (Runs Year-by-Year Automatically Without Manual Admin)
+  app.get('/api/community/feed', (req, res) => {
+    const clientKey = req.ip || 'unknown';
+    if (!checkRateLimit(`community_feed:${clientKey}`, 60, 60_000)) {
+      res.status(429).json({ error: 'Too many community feed requests. Please retry shortly.' });
+      return;
+    }
+
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth() + 1;
+    const day = now.getDate();
+    const dateKey = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    const startOfYear = new Date(year, 0, 0);
+    const dayOfYear = Math.max(1, Math.floor((now.getTime() - startOfYear.getTime()) / 86_400_000));
+
+    const dailyTips = [
+      {
+        title: '20-20-20 Eye Care Break',
+        body: 'Every 20 minutes on your phone, look at something 20 feet away for 20 seconds to keep your eyes comfortable.',
+        actionHint: 'Blink slowly and relax your shoulders.',
+      },
+      {
+        title: 'Smart Battery Health Habit',
+        body: 'Keeping your phone battery between 20% and 85% for everyday charging helps extend battery lifespan over multiple years.',
+        actionHint: 'Avoid overnight charging on warm surfaces.',
+      },
+      {
+        title: 'Stay Hydrated Through the Day',
+        body: 'Drinking a full glass of clean water every 2 to 3 hours improves focus, mood, and energy levels naturally.',
+        actionHint: 'Keep a reusable water bottle nearby.',
+      },
+      {
+        title: 'Keep 3 Trusted Family SOS Contacts Ready',
+        body: 'Verify your 3 personal family or relative SOS contacts in PK Features so one tap reaches loved ones immediately when needed.',
+        actionHint: 'Check Settings → PK Features → SOS.',
+      },
+      {
+        title: 'Save Mobile Data on 4G/5G/6G+',
+        body: 'Use Wi-Fi when backing up long gallery videos and keep Media Auto-Download tidy in Storage and Data settings.',
+        actionHint: 'Check Settings → Storage and data.',
+      },
+      {
+        title: 'Clear Voice Notes in Noisy Places',
+        body: 'Hold the phone microphone slightly below your chin instead of directly in front of your mouth to cut wind noise cleanly.',
+        actionHint: 'Works great with PK Chat ECG Voice Notes.',
+      },
+      {
+        title: '5-Minute Posture & Neck Reset',
+        body: 'Raise your phone closer to eye level instead of bending your neck downward to protect your spine during long chats.',
+        actionHint: 'Roll shoulders gently backward 5 times.',
+      },
+    ];
+
+    const safetyTips = [
+      {
+        title: 'Never Share Any 6-Digit OTP Code',
+        body: 'No bank, courier, or support agent ever needs your 6-digit login OTP. Keep every verification code strictly private.',
+        actionHint: 'Delete suspicious OTP requests immediately.',
+      },
+      {
+        title: 'Pause Before Tapping Unknown Links',
+        body: 'Scam links often promise urgent prizes or fake parcel deliveries. Always verify with the sender via a quick voice call.',
+        actionHint: 'PK Chat Security Shield scans risky links.',
+      },
+      {
+        title: 'Protect Your Privacy Settings',
+        body: 'Review who can see your Last Seen, Profile Photo, and Read Receipts anytime under Settings → Privacy.',
+        actionHint: 'You stay in full control of visibility.',
+      },
+      {
+        title: 'Verify Urgent Money Requests by Voice',
+        body: 'If a contact suddenly asks for urgent money via text, place a quick 10-second voice call to confirm before transferring.',
+        actionHint: 'Voice confirmation stops impersonation scams.',
+      },
+    ];
+
+    const seasonalWeather =
+      month === 12 || month === 1 || month === 2
+        ? {
+            title: 'Cool-Season & Rain Preparedness',
+            body: 'Seasonal showers and cooler nights can bring colds and slippery roads. Keep warm fluids handy and check local weather before evening travel.',
+            actionHint: 'Keep a torch and power bank ready during heavy rain.',
+          }
+        : month >= 3 && month <= 5
+        ? {
+            title: 'Warm-Season Heat & Hydration Care',
+            body: 'Midday heat peaks between 11:00 AM and 3:30 PM. Wear breathable cotton, sip water regularly, and check on elders and children.',
+            actionHint: 'Seek shade during peak UV hours.',
+          }
+        : month >= 6 && month <= 9
+        ? {
+            title: 'Monsoon & Clean-Water Wellness Alert',
+            body: 'Clear standing water around homes, drink boiled or filtered water, and share live location with family when commuting in heavy rain.',
+            actionHint: 'Avoid flooded roads and fallen power lines.',
+          }
+        : {
+            title: 'Changing-Weather & Storm Readiness',
+            body: 'Inter-monsoon skies can shift quickly to thunder showers. Keep phones charged and unplug sensitive electronics during lightning.',
+            actionHint: 'Stay alert for local weather advisories.',
+          };
+
+    let festivalTitle = `Peace & Kindness Wishes · ${year}`;
+    let festivalBody = `Wishing you, your family, and friends a calm, healthy, and joyful ${year}. Send a warm message to someone you care about today.`;
+    if (month === 1 && day <= 7) {
+      festivalTitle = `Happy New Year ${year}!`;
+      festivalBody = `Wishing you peace, good health, and bright opportunities throughout ${year}.`;
+    } else if (month === 1 && day >= 12 && day <= 18) {
+      festivalTitle = `Happy Thai Pongal & Harvest Festival ${year}!`;
+      festivalBody = `May ${year} overflow with gratitude, abundance, and family warmth — Pongalo Pongal!`;
+    } else if (month === 4 && day >= 11 && day <= 17) {
+      festivalTitle = `Happy Tamil & Sinhala New Year ${year}!`;
+      festivalBody = `May the New Year ${year} bring harmony, prosperity, and joyful reunions to every home.`;
+    } else if (month === 5 && day <= 28) {
+      festivalTitle = `Vesak & Month of Peace ${year}`;
+      festivalBody = `Wishing serene light, compassion, and kindness to every household in ${year}.`;
+    } else if (month === 10 || (month === 11 && day <= 14)) {
+      festivalTitle = `Season of Light & Deepavali Wishes ${year}`;
+      festivalBody = `May the festival of lights fill your home with warmth, health, and lasting happiness in ${year}.`;
+    } else if (month === 12 && day >= 15 && day <= 27) {
+      festivalTitle = `Merry Christmas & Season of Peace ${year}!`;
+      festivalBody = `Wishing joy, warmth, and peaceful togetherness to you and your loved ones this Christmas ${year}.`;
+    } else if (month === 12 && day >= 28) {
+      festivalTitle = `Warm Year-End Reflection · Hello ${year + 1}!`;
+      festivalBody = `Thank you for being part of PK Chat in ${year}. Wishing you a safe, hopeful, and joyful start to ${year + 1}!`;
+    }
+
+    const tip = dailyTips[dayOfYear % dailyTips.length];
+    const safety = safetyTips[dayOfYear % safetyTips.length];
+
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json({
+      dateKey,
+      year,
+      generatedAtIso: now.toISOString(),
+      autoScheduled: true,
+      source: 'cloud_schedule',
+      items: [
+        {
+          id: `fest_${dateKey}`,
+          category: 'festival_greeting',
+          badge: `Yearly Greeting · ${year}`,
+          title: festivalTitle,
+          body: festivalBody,
+          actionHint: 'Tap Share to copy and send to loved ones.',
+          validForDate: dateKey,
+          year,
+          source: 'cloud_schedule',
+        },
+        {
+          id: `tip_${dateKey}`,
+          category: 'daily_tip',
+          badge: 'Daily Tip',
+          title: tip.title,
+          body: tip.body,
+          actionHint: tip.actionHint,
+          validForDate: dateKey,
+          year,
+          source: 'cloud_schedule',
+        },
+        {
+          id: `wh_${dateKey}`,
+          category: 'weather_health',
+          badge: 'Weather & Health',
+          title: seasonalWeather.title,
+          body: seasonalWeather.body,
+          actionHint: seasonalWeather.actionHint,
+          validForDate: dateKey,
+          year,
+          source: 'cloud_schedule',
+        },
+        {
+          id: `safety_${dateKey}`,
+          category: 'digital_safety',
+          badge: 'Digital Safety',
+          title: safety.title,
+          body: safety.body,
+          actionHint: safety.actionHint,
+          validForDate: dateKey,
+          year,
+          source: 'cloud_schedule',
+        },
+      ],
     });
   });
 
@@ -4668,7 +4879,28 @@ async function startServer() {
   // Real-Time Server-Backed Cryptographic QR Profile Tokens & Verification
   // =========================================================================
   app.get('/api/qr/stream', (req, res) => {
+    const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+    if (!checkRateLimit(`qr_sse:${ip}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Too many live QR stream connections. Please retry shortly.' });
+      return;
+    }
     const uid = typeof req.query.uid === 'string' ? req.query.uid.trim().slice(0, 128) : '';
+
+    // Enforce bounded SSE client pool (stateless-safe memory cap for high concurrency)
+    const MAX_QR_SSE_CLIENTS = 2000;
+    if (qrStreamClients.size >= MAX_QR_SSE_CLIENTS) {
+      const oldestKey = qrStreamClients.keys().next().value;
+      if (oldestKey) {
+        const oldest = qrStreamClients.get(oldestKey);
+        try {
+          oldest?.res.end();
+        } catch {
+          // ignore closed socket
+        }
+        qrStreamClients.delete(oldestKey);
+      }
+    }
+
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
@@ -4680,19 +4912,22 @@ async function startServer() {
       `event: connected\ndata: ${JSON.stringify({ connected: true, uid, serverTime: new Date().toISOString() })}\n\n`
     );
 
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      qrStreamClients.delete(clientId);
+    };
+
     const heartbeat = setInterval(() => {
       try {
         res.write(`event: ping\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`);
       } catch {
-        clearInterval(heartbeat);
-        qrStreamClients.delete(clientId);
+        cleanup();
       }
     }, 25000);
+    heartbeat.unref?.();
 
-    req.on('close', () => {
-      clearInterval(heartbeat);
-      qrStreamClients.delete(clientId);
-    });
+    req.on('close', cleanup);
+    req.on('error', cleanup);
   });
 
   app.post('/api/qr/token', async (req, res) => {
@@ -5060,6 +5295,20 @@ async function startServer() {
         prunedTranslationCache += 1;
       }
     }
+    pruneExpiredMap(translationCache, 1500);
+    pruneExpiredMap(uiPackCache, 500);
+    pruneExpiredMap(rateLimitMap, 5000);
+    pruneExpiredMap(rateBreachMap, 5000);
+    if (otpChallenges.size > 2000) {
+      for (const k of Array.from(otpChallenges.keys()).slice(0, otpChallenges.size - 2000)) {
+        otpChallenges.delete(k);
+      }
+    }
+    if (lastOtpHashByPhone.size > 2000) {
+      for (const k of Array.from(lastOtpHashByPhone.keys()).slice(0, lastOtpHashByPhone.size - 2000)) {
+        lastOtpHashByPhone.delete(k);
+      }
+    }
 
     maintenanceState.lastRunAt = new Date(nowMs).toISOString();
     maintenanceState.lastTrigger = trigger;
@@ -5072,6 +5321,19 @@ async function startServer() {
   };
 
   runServerMaintenanceCycle('boot');
+
+  // Periodic 5-minute memory-bounded cache pruning for continuous high-traffic resilience
+  setInterval(() => {
+    try {
+      pruneExpiredMap(translationCache, 1500);
+      pruneExpiredMap(uiPackCache, 500);
+      pruneExpiredMap(rateLimitMap, 5000);
+      pruneExpiredMap(rateBreachMap, 5000);
+      pruneExpiredQrTokens();
+    } catch {
+      // Non-fatal
+    }
+  }, 5 * 60_000).unref();
 
   // Check every 60 seconds for Sri Lanka Time (Asia/Colombo) 12:00 AM Midnight Maintenance
   setInterval(() => {
@@ -5103,21 +5365,41 @@ async function startServer() {
     const lowSignal = String(req.query.lowSignal || '').toLowerCase() === 'true';
     const region = String(req.query.region || 'global').trim().slice(0, 64) || 'global';
     const bandwidthKbps = Number(req.query.bandwidthKbps || 0);
+    const generationRaw = String(req.query.generation || 'auto').trim().toLowerCase().slice(0, 16);
 
-    const mediaTier =
-      lowSignal || (bandwidthKbps > 0 && bandwidthKbps < 2500)
-        ? 'low_signal_resilient'
-        : bandwidthKbps >= 15000 || !bandwidthKbps
-        ? '4k_uhd'
-        : 'hd_1080p';
+    let mediaTier = 'hd_1080p';
+    let recommendedVideoMaxBitrateKbps = 2500;
+    if (
+      lowSignal ||
+      generationRaw === '2g' ||
+      generationRaw === 'slow-2g' ||
+      (bandwidthKbps > 0 && bandwidthKbps < 2500)
+    ) {
+      mediaTier = 'low_signal_resilient';
+      recommendedVideoMaxBitrateKbps = 450;
+    } else if (generationRaw === '3g') {
+      mediaTier = 'hd_720p';
+      recommendedVideoMaxBitrateKbps = 1200;
+    } else if (generationRaw === '6g' || generationRaw === '7g' || generationRaw === '8g') {
+      mediaTier = 'ultra_low_latency_nextgen';
+      recommendedVideoMaxBitrateKbps = 8000;
+    } else if (generationRaw === '5g' || bandwidthKbps >= 15000 || !bandwidthKbps) {
+      mediaTier = '4k_uhd';
+      recommendedVideoMaxBitrateKbps = 4500;
+    }
 
     res.json({
       service: 'PK CHAT Private Cloud Node Routing',
       status: 'operational',
       region,
+      detectedGeneration: generationRaw || 'auto',
+      supportedGenerations: ['2g', '3g', '4g', '5g', '6g', '7g', '8g', 'wifi'],
+      futureGenReady: true,
       mediaTier,
+      recommendedVideoMaxBitrateKbps,
+      adaptiveTransport: 'webrtc_ice_turn_auto_restart',
       lowSignalFallbackActive: mediaTier === 'low_signal_resilient',
-      fallbackTransports: ['direct_cloud_tls', 'cellular_adaptive', 'gps_offline_sim_sms'],
+      fallbackTransports: ['direct_cloud_tls', 'cellular_adaptive_5g_8g', 'turn_udp_tcp_tls', 'gps_offline_sim_sms'],
       securityStatus: globalSecurityState.status,
       timestamp: new Date().toISOString(),
     });
@@ -6811,43 +7093,90 @@ Rules:
     if (remote) hydratePushTokensPayload(remote);
   });
 
-  // 1. WebRTC ICE/TURN Relay Configuration (Mobile 4G/5G NAT + STUN Fallback)
-  app.get('/api/webrtc/ice-servers', (_req, res) => {
+  // 1. WebRTC ICE/TURN Relay Configuration (Multi-Transport UDP/TCP/TLS 4G/5G NAT + Redundant STUN)
+  app.get('/api/webrtc/ice-servers', (req, res) => {
     try {
+      const ip = String(req.ip || req.socket.remoteAddress || 'unknown');
+      if (!checkRateLimit(`ice_cfg:${ip}`, 120, 60_000)) {
+        res.status(429).json({ error: 'Too many ICE configuration requests. Please retry shortly.' });
+        return;
+      }
+
       const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
         { urls: 'stun:stun2.l.google.com:19302' },
         { urls: 'stun:stun3.l.google.com:19302' },
         { urls: 'stun:stun4.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' },
       ];
 
-      const rawTurnUrl = (process.env.TURN_URL || process.env.VITE_TURN_URL || '').trim();
-      const turnUsername = (process.env.TURN_USERNAME || process.env.VITE_TURN_USERNAME || '').trim();
-      const turnCredential = (process.env.TURN_CREDENTIAL || process.env.VITE_TURN_CREDENTIAL || '').trim();
+      const rawTurnUrl = (
+        process.env.TURN_URL ||
+        process.env.TURN_URLS ||
+        process.env.VITE_TURN_URL ||
+        ''
+      ).trim();
+      let turnUsername = (process.env.TURN_USERNAME || process.env.VITE_TURN_USERNAME || '').trim();
+      let turnCredential = (process.env.TURN_CREDENTIAL || process.env.VITE_TURN_CREDENTIAL || '').trim();
+      const turnSharedSecret = (process.env.TURN_SECRET || '').trim();
+      const ttlSeconds = turnSharedSecret ? 3600 : 300;
       let hasTurnRelay = false;
+      let turnCount = 0;
+
+      // Support Coturn REST-API ephemeral HMAC-SHA1 credentials when TURN_SECRET is configured
+      if (turnSharedSecret && !turnCredential) {
+        const expiryUnix = Math.floor(Date.now() / 1000) + ttlSeconds;
+        turnUsername = `${expiryUnix}:${turnUsername || 'pkchat'}`;
+        turnCredential = crypto
+          .createHmac('sha1', turnSharedSecret)
+          .update(turnUsername)
+          .digest('base64');
+      }
 
       if (rawTurnUrl) {
-        const urls = rawTurnUrl
-          .split(',')
-          .map((u) => u.trim())
-          .filter((u) => /^(turns?|stuns?):/i.test(u));
-        if (urls.length > 0) {
+        const expandedUrls: string[] = [];
+        const seen = new Set<string>();
+        const pushUnique = (u: string) => {
+          const clean = u.trim();
+          if (!clean || seen.has(clean)) return;
+          seen.add(clean);
+          expandedUrls.push(clean);
+        };
+
+        for (const raw of rawTurnUrl.split(',')) {
+          const u = raw.trim();
+          if (!/^(turns?|stuns?):/i.test(u)) continue;
+          pushUnique(u);
+          if (/^turn:/i.test(u) && !/[?&]transport=/i.test(u)) {
+            pushUnique(`${u}${u.includes('?') ? '&' : '?'}transport=udp`);
+            pushUnique(`${u}${u.includes('?') ? '&' : '?'}transport=tcp`);
+          } else if (/^turns:/i.test(u) && !/[?&]transport=/i.test(u)) {
+            pushUnique(`${u}${u.includes('?') ? '&' : '?'}transport=tcp`);
+          }
+        }
+
+        if (expandedUrls.length > 0) {
           const entry: { urls: string | string[]; username?: string; credential?: string } = {
-            urls: urls.length === 1 ? urls[0] : urls,
+            urls: expandedUrls.length === 1 ? expandedUrls[0] : expandedUrls,
           };
           if (turnUsername) entry.username = turnUsername;
           if (turnCredential) entry.credential = turnCredential;
           iceServers.push(entry);
-          hasTurnRelay = urls.some((u) => /^turns?:/i.test(u));
+          turnCount = expandedUrls.filter((u) => /^turns?:/i.test(u)).length;
+          hasTurnRelay = turnCount > 0;
         }
       }
 
-      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.setHeader('Cache-Control', `private, max-age=${ttlSeconds}`);
       res.json({
         iceServers,
         hasTurnRelay,
-        ttlSeconds: 300,
+        iceTransportPolicy: 'all',
+        transports: ['udp', 'tcp', 'tls'],
+        stunCount: 6,
+        turnCount,
+        ttlSeconds,
       });
     } catch (err) {
       recordServerError(
@@ -6859,8 +7188,13 @@ Rules:
         iceServers: [
           { urls: 'stun:stun.l.google.com:19302' },
           { urls: 'stun:stun1.l.google.com:19302' },
+          { urls: 'stun:stun.cloudflare.com:3478' },
         ],
         hasTurnRelay: false,
+        iceTransportPolicy: 'all',
+        transports: ['udp', 'tcp', 'tls'],
+        stunCount: 3,
+        turnCount: 0,
         ttlSeconds: 60,
       });
     }
