@@ -1281,6 +1281,28 @@ export async function publishMessageToSupabase(msg: {
     // Non-fatal
   }
 
+  // Also notify each recipient's personal inbox channel so notifications & unread counts update across all chats
+  try {
+    const recipients = (rowPayload.participant_ids || [])
+      .filter((pid) => pid && pid !== rowPayload.sender_id)
+      .slice(0, 12);
+    await Promise.allSettled(
+      recipients.map(async (recipientUid) => {
+        const safeRecipient = sanitizeSupabaseChannelKey(recipientUid);
+        if (!safeRecipient) return;
+        const inboxCh = await getOrJoinBroadcastChannel(`pkchat:inbox:${safeRecipient}`);
+        if (!inboxCh) return;
+        await inboxCh.send({
+          type: 'broadcast',
+          event: 'new-message',
+          payload: rowPayload,
+        });
+      })
+    );
+  } catch {
+    // Non-fatal
+  }
+
   let dbOk = false;
   try {
     const client = getSupabaseClient();
@@ -1334,6 +1356,45 @@ export async function fetchChatMessagesFromSupabase(
     return data
       .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
       .filter((m): m is ChatMessage => m !== null);
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchRecentUserMessagesFromSupabase(
+  uid: string,
+  limitCount = 150
+): Promise<ChatMessage[]> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || cleanUid === 'pkchat_local_user') return [];
+  const safeLimit = Math.max(1, Math.min(300, limitCount));
+  const nowIso = new Date().toISOString();
+  try {
+    const client = getSupabaseClient();
+    let { data, error } = await client
+      .from('messages')
+      .select('*')
+      .contains('participant_ids', [cleanUid])
+      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
+      .order('created_at', { ascending: false })
+      .limit(safeLimit);
+
+    if (error && (error.code === '42703' || error.code === 'PGRST204')) {
+      const retry = await client
+        .from('messages')
+        .select('*')
+        .contains('participant_ids', [cleanUid])
+        .order('created_at', { ascending: false })
+        .limit(safeLimit);
+      data = retry.data;
+      error = retry.error;
+    }
+
+    if (error || !Array.isArray(data)) return [];
+    return data
+      .map((row) => mapSupabaseRowToChatMessage(row as SupabaseMessageRow))
+      .filter((m): m is ChatMessage => m !== null)
+      .reverse();
   } catch {
     return [];
   }
@@ -1480,6 +1541,103 @@ export function subscribeChatMessagesFromSupabase(
     }
     try {
       void client.removeChannel(broadcastRoom);
+    } catch {
+      // ignore cleanup errors
+    }
+  };
+}
+
+export function subscribeAllUserMessagesFromSupabase(
+  uid: string,
+  onMessage: (message: ChatMessage) => void,
+  onReadReceipt?: (receipt: {
+    messageId: string;
+    deliveredTo: string[];
+    readBy: string[];
+  }) => void
+): () => void {
+  const cleanUid = String(uid || '').trim();
+  const safeUid = sanitizeSupabaseChannelKey(cleanUid);
+  if (!cleanUid || !safeUid || cleanUid === 'pkchat_local_user') return () => {};
+
+  const client = getSupabaseClient();
+  const inboxTopic = `pkchat:inbox:${safeUid}`;
+
+  const belongsToUser = (mapped: ChatMessage | null): mapped is ChatMessage => {
+    if (!mapped) return false;
+    if (mapped.senderId === cleanUid) return true;
+    return Array.isArray(mapped.participantIds) && mapped.participantIds.includes(cleanUid);
+  };
+
+  const handleReceiptPayload = (raw: Record<string, unknown>) => {
+    if (!onReadReceipt) return;
+    const messageId = String(raw.message_id || raw.id || '').trim();
+    if (!messageId) return;
+    const participantIds = Array.isArray(raw.participant_ids)
+      ? raw.participant_ids.filter((id): id is string => typeof id === 'string')
+      : [];
+    const senderId = String(raw.sender_id || '').trim();
+    if (participantIds.length > 0 && senderId !== cleanUid && !participantIds.includes(cleanUid)) {
+      return;
+    }
+    const deliveredTo = Array.isArray(raw.delivered_to)
+      ? raw.delivered_to.filter((id): id is string => typeof id === 'string').slice(0, 100)
+      : [];
+    const readBy = Array.isArray(raw.read_by)
+      ? raw.read_by.filter((id): id is string => typeof id === 'string').slice(0, 100)
+      : [];
+    onReadReceipt({ messageId, deliveredTo, readBy });
+  };
+
+  const pgChannel = client
+    .channel(`${inboxTopic}:pg_${Math.random().toString(36).slice(2, 7)}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'messages',
+      },
+      (payload) => {
+        const mapped = mapSupabaseRowToChatMessage((payload.new || {}) as SupabaseMessageRow);
+        if (belongsToUser(mapped)) onMessage(mapped);
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'messages',
+      },
+      (payload) => {
+        handleReceiptPayload((payload.new || {}) as Record<string, unknown>);
+      }
+    )
+    .subscribe();
+
+  const inboxRoom = client
+    .channel(inboxTopic, {
+      config: { broadcast: { self: false } },
+    })
+    .on('broadcast', { event: 'new-message' }, (payload) => {
+      const mapped = mapSupabaseRowToChatMessage((payload.payload || {}) as SupabaseMessageRow);
+      if (belongsToUser(mapped)) onMessage(mapped);
+    })
+    .on('broadcast', { event: 'message-read' }, (payload) => {
+      handleReceiptPayload((payload.payload || {}) as Record<string, unknown>);
+    })
+    .subscribe();
+
+  return () => {
+    activeBroadcastChannels.delete(inboxTopic);
+    try {
+      void client.removeChannel(pgChannel);
+    } catch {
+      // ignore cleanup errors
+    }
+    try {
+      void client.removeChannel(inboxRoom);
     } catch {
       // ignore cleanup errors
     }

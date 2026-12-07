@@ -4067,7 +4067,10 @@ export function CallsView() {
             <div className="divide-y divide-slate-100 dark:divide-[#222E35] max-h-80 overflow-y-auto">
               {callRecords.slice(0, 20).map((rec, idx) => {
                 const isOutgoing = rec.callerId === userProfile?.uid;
-                const isMissed = !isOutgoing && rec.status === 'ended' && (rec.durationSeconds || 0) === 0;
+                const isMissed =
+                  !isOutgoing &&
+                  (rec.status === 'missed' ||
+                    (rec.status === 'ended' && (rec.durationSeconds || 0) === 0));
                 const peerUid = rec.participantIds.find((id) => id !== userProfile?.uid);
                 const peerProf = peerUid ? directoryProfiles.find((p) => p.uid === peerUid) : undefined;
                 const peerPhone = sanitizeCallPhone(isOutgoing ? rec.targetPhone : rec.callerPhone);
@@ -4117,6 +4120,9 @@ export function CallsView() {
                             />
                           )}
                           <span className="truncate">
+                            {isMissed ? (
+                              <span className="font-semibold text-[#EA0038]">Missed · </span>
+                            ) : null}
                             {peerPhone ? `${peerPhone} · ` : ''}
                             {timeLabel}
                             {rec.durationSeconds > 0

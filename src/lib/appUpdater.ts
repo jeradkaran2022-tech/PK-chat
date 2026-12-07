@@ -154,24 +154,67 @@ class AppUpdateManager {
     if (this.swRegistered || typeof window === 'undefined') return;
     this.swRegistered = true;
     try {
-      const updateSW = registerSW({
-        immediate: true,
-        onNeedRefresh: () => {
-          this.swWaitingAvailable = true;
-          this.setState({
-            updateAvailable: true,
-            source: 'pwa_service_worker',
-            statusMessage: 'New PK Chat update downloaded and ready to apply.',
+      if ('serviceWorker' in navigator) {
+        void navigator.serviceWorker
+          .register('/sw.js', { scope: '/' })
+          .then((reg) => {
+            const markWaiting = () => {
+              this.swWaitingAvailable = true;
+              this.setState({
+                updateAvailable: true,
+                source: 'pwa_service_worker',
+                statusMessage: 'New PK Chat update downloaded and ready to apply.',
+              });
+            };
+            if (reg.waiting) {
+              markWaiting();
+            }
+            reg.addEventListener('updatefound', () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                  markWaiting();
+                }
+              });
+            });
+            this.swUpdateFn = async (reloadPage = true) => {
+              try {
+                if (reg.waiting) {
+                  reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+                } else {
+                  await reg.update();
+                }
+              } catch {
+                // Non-fatal
+              }
+              if (reloadPage && typeof window !== 'undefined' && window.location?.reload) {
+                window.location.reload();
+              }
+            };
+          })
+          .catch(() => {
+            // Fallback to VitePWA registration when root /sw.js is unavailable (e.g. subpath hosting)
+            try {
+              const updateSW = registerSW({
+                immediate: true,
+                onNeedRefresh: () => {
+                  this.swWaitingAvailable = true;
+                  this.setState({
+                    updateAvailable: true,
+                    source: 'pwa_service_worker',
+                    statusMessage: 'New PK Chat update downloaded and ready to apply.',
+                  });
+                },
+                onOfflineReady: () => {},
+                onRegisterError: () => {},
+              });
+              this.swUpdateFn = updateSW;
+            } catch {
+              // Ignore in restricted preview iframes
+            }
           });
-        },
-        onOfflineReady: () => {
-          // Offline cache ready silently
-        },
-        onRegisterError: (error) => {
-          console.warn('PK CHAT SW registration warning:', error);
-        },
-      });
-      this.swUpdateFn = updateSW;
+      }
     } catch {
       // Ignore in restricted preview iframes
     }

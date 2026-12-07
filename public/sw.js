@@ -1,0 +1,200 @@
+/* PK Chat Service Worker — Static/Offline Caching & Push Notification Handling */
+const PKCHAT_CACHE_NAME = 'pkchat-static-v2';
+const PRECACHE_URLS = [
+  '/',
+  '/manifest.json',
+  '/icon-192.png',
+  '/icon-512.png',
+  '/favicon-32x32.png',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches
+      .open(PKCHAT_CACHE_NAME)
+      .then((cache) =>
+        Promise.allSettled(
+          PRECACHE_URLS.map((url) =>
+            cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined)
+          )
+        )
+      )
+      .then(() => self.skipWaiting())
+      .catch(() => undefined)
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) =>
+        Promise.all(
+          keys
+            .filter((key) => key !== PKCHAT_CACHE_NAME)
+            .map((key) => caches.delete(key).catch(() => false))
+        )
+      )
+      .then(() => self.clients.claim())
+      .catch(() => undefined)
+  );
+});
+
+self.addEventListener('message', (event) => {
+  if (event && event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting().catch(() => undefined);
+  }
+});
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request;
+  if (!req || req.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+
+  // Only handle same-origin HTTP(S) requests
+  if (url.origin !== self.location.origin) return;
+
+  // Never cache API, legal web pages, Vite dev endpoints, or WebSocket upgrades
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/privacy' ||
+    url.pathname === '/delete-account' ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
+    return;
+  }
+
+  // Navigation requests: network-first with cached shell fallback for offline usability
+  if (req.mode === 'navigate') {
+    event.respondWith(
+      fetch(req)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const copy = response.clone();
+            caches
+              .open(PKCHAT_CACHE_NAME)
+              .then((cache) => cache.put(req, copy))
+              .catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() =>
+          caches
+            .match(req)
+            .then((cached) => cached || caches.match('/'))
+            .then(
+              (fallback) =>
+                fallback ||
+                new Response('PK Chat is offline. Reconnect to sync messages.', {
+                  status: 503,
+                  headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+                })
+            )
+        )
+    );
+    return;
+  }
+
+  // Static assets: stale-while-revalidate
+  const cacheableDestinations = new Set(['style', 'script', 'image', 'font', 'manifest']);
+  if (cacheableDestinations.has(req.destination)) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        const networkFetch = fetch(req)
+          .then((response) => {
+            if (response && response.ok && response.type === 'basic') {
+              const copy = response.clone();
+              caches
+                .open(PKCHAT_CACHE_NAME)
+                .then((cache) => cache.put(req, copy))
+                .catch(() => undefined);
+            }
+            return response;
+          })
+          .catch(() => cached);
+        return cached || networkFetch;
+      })
+    );
+  }
+});
+
+self.addEventListener('push', (event) => {
+  let payload = {
+    title: 'PK Chat',
+    body: 'You have a new message or call alert.',
+    tag: 'pkchat-notification',
+    url: '/',
+  };
+
+  if (event && event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        payload = {
+          title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : payload.title,
+          body: typeof parsed.body === 'string' && parsed.body.trim() ? parsed.body.trim() : payload.body,
+          tag: typeof parsed.tag === 'string' && parsed.tag.trim() ? parsed.tag.trim() : payload.tag,
+          url: typeof parsed.url === 'string' && parsed.url.startsWith('/') ? parsed.url : '/',
+        };
+      }
+    } catch {
+      try {
+        const text = event.data.text();
+        if (text && text.trim()) {
+          payload.body = text.trim().slice(0, 240);
+        }
+      } catch {
+        // Keep safe defaults
+      }
+    }
+  }
+
+  event.waitUntil(
+    self.registration
+      .showNotification(payload.title, {
+        body: payload.body,
+        icon: '/icon-192.png',
+        badge: '/icon-192.png',
+        tag: payload.tag,
+        renotify: true,
+        vibrate: [180, 90, 180],
+        data: { url: payload.url },
+      })
+      .catch(() => undefined)
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  if (event && event.notification) {
+    event.notification.close();
+  }
+  const targetUrl =
+    (event && event.notification && event.notification.data && typeof event.notification.data.url === 'string'
+      ? event.notification.data.url
+      : '/') || '/';
+
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then((clientList) => {
+        for (const client of clientList) {
+          if ('focus' in client) {
+            return client.focus();
+          }
+        }
+        if (self.clients.openWindow) {
+          return self.clients.openWindow(targetUrl);
+        }
+        return undefined;
+      })
+      .catch(() => undefined)
+  );
+});

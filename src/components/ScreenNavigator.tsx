@@ -98,6 +98,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
     consentedLocation,
     selectedCountry,
     unseenStatusCount,
+    unreadMessagesCount,
+    unseenMissedCallsCount,
+    markMissedCallsSeen,
     weatherSnapshot,
     refreshWeatherNow,
     intentionalDataOff,
@@ -857,9 +860,19 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                             : t(item.labelKey, item.fallback)}
                         </span>
                       </span>
+                      {item.id === 'chat_list' && unreadMessagesCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold">
+                          {unreadMessagesCount > 99 ? '99+' : unreadMessagesCount}
+                        </span>
+                      )}
                       {item.id === 'status_updates' && unseenStatusCount > 0 && (
                         <span className="px-1.5 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold">
                           {unseenStatusCount}
+                        </span>
+                      )}
+                      {item.id === 'audio_call' && !item.isDialPad && unseenMissedCallsCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#EA0038] text-white text-[10px] font-bold">
+                          {unseenMissedCallsCount > 99 ? '99+' : unseenMissedCallsCount}
                         </span>
                       )}
                       {item.id === 'disaster_alerts' && unreadDisasterAlertsCount > 0 && (
@@ -969,6 +982,8 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             label: t('nav.chats', 'Chats'),
             icon: MessageSquare,
             hasBadge: false,
+            badgeCount: unreadMessagesCount,
+            badgeTone: 'sky' as const,
             isActive:
               activeScreen === 'chat_list' ||
               activeScreen === 'home',
@@ -982,6 +997,8 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             label: t('nav.updates', 'Updates'),
             icon: CircleDot,
             hasBadge: unseenStatusCount > 0,
+            badgeCount: 0,
+            badgeTone: 'sky' as const,
             isActive: activeScreen === 'status_updates',
             onSelect: () => {
               setDialPadModeActive(false);
@@ -993,9 +1010,12 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             label: t('nav.calls', 'Calls'),
             icon: Phone,
             hasBadge: false,
+            badgeCount: unseenMissedCallsCount,
+            badgeTone: 'red' as const,
             isActive: activeScreen === 'audio_call' || activeScreen === 'video_call',
             onSelect: () => {
               setDialPadModeActive(false);
+              markMissedCallsSeen();
               setActiveScreen('audio_call');
               window.setTimeout(
                 () => window.dispatchEvent(new CustomEvent('pkchat-calls-mode', { detail: 'calls' })),
@@ -1017,15 +1037,24 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
               }`}
             >
               <div
-                className={`w-[64px] max-w-[92%] h-[32px] rounded-full flex items-center justify-center transition-all ${
+                className={`relative w-[64px] max-w-[92%] h-[32px] rounded-full flex items-center justify-center transition-all ${
                   tab.isActive
                     ? 'pk-sky-glass-pill text-[#0369a1] dark:text-[#38BDF8]'
                     : ''
                 }`}
               >
                 <Icon className="w-[24px] h-[24px]" />
+                {tab.badgeCount > 0 && (
+                  <span
+                    className={`absolute -top-1 right-2 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold flex items-center justify-center shadow-sm ${
+                      tab.badgeTone === 'red' ? 'bg-[#EA0038]' : 'bg-[#0284c7]'
+                    }`}
+                  >
+                    {tab.badgeCount > 99 ? '99+' : tab.badgeCount}
+                  </span>
+                )}
               </div>
-              {tab.hasBadge && (
+              {tab.hasBadge && tab.badgeCount === 0 && (
                 <span className="absolute top-1.5 right-6 w-2 h-2 rounded-full bg-[#0EA5E9] dark:bg-[#38BDF8]" />
               )}
               <span className="mt-0.5 text-[12px] truncate max-w-full px-0.5 leading-tight">{tab.label}</span>

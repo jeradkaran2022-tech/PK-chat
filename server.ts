@@ -6722,6 +6722,445 @@ Rules:
   });
 
   // Explicit JSON 404 for unknown /api/* routes so SPA fallback never masks removed endpoints
+  // =========================================================================
+  // WebRTC ICE/TURN Relay Config, Push Token Persistence, Account Deletion & Play Store Legal Pages
+  // =========================================================================
+  const SERVER_SUPABASE_PUBLIC_KEY = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    'sb_publishable__eLJklMSBFXq_jXt42hZvA_Xwb9MaGn'
+  ).trim();
+
+  async function verifySupabaseBearerUser(
+    req: express.Request
+  ): Promise<{ ok: true; uid: string; email?: string } | { ok: false; status: number; error: string }> {
+    const authHeader = String(req.headers.authorization || '').trim();
+    if (!authHeader.startsWith('Bearer ')) {
+      return { ok: false, status: 401, error: 'Missing Authorization Bearer token.' };
+    }
+    const token = authHeader.slice(7).trim();
+    if (!token || token.length > 4096) {
+      return { ok: false, status: 401, error: 'Invalid Authorization token format.' };
+    }
+    const apiKey = SERVER_SUPABASE_SERVICE_KEY || SERVER_SUPABASE_PUBLIC_KEY;
+    if (!apiKey || !SERVER_SUPABASE_URL) {
+      return { ok: false, status: 503, error: 'Authentication service is unavailable.' };
+    }
+    try {
+      const verifyRes = await fetch(`${SERVER_SUPABASE_URL}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${token}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4500),
+      });
+      if (!verifyRes.ok) {
+        return { ok: false, status: 401, error: 'Invalid or expired session token.' };
+      }
+      const userObj = (await verifyRes.json()) as { id?: unknown; email?: unknown };
+      const uid = typeof userObj?.id === 'string' ? userObj.id.trim() : '';
+      if (!uid) {
+        return { ok: false, status: 401, error: 'Unable to resolve authenticated account.' };
+      }
+      const email = typeof userObj?.email === 'string' ? userObj.email.trim().toLowerCase() : undefined;
+      return { ok: true, uid, email };
+    } catch {
+      return { ok: false, status: 503, error: 'Unable to verify session token right now.' };
+    }
+  }
+
+  interface StoredPushTokenRecord {
+    uid: string;
+    deviceId: string;
+    token: string;
+    platform: 'android' | 'ios' | 'web';
+    updatedAt: string;
+  }
+  const PUSH_TOKENS_PERSIST_PATH = path.join(PKCHAT_DATA_DIR, 'push-tokens.json');
+  const pushTokensByKey = new Map<string, StoredPushTokenRecord>();
+
+  const hydratePushTokensPayload = (parsed: { records?: StoredPushTokenRecord[] } | null) => {
+    if (!parsed || !Array.isArray(parsed.records)) return;
+    for (const rec of parsed.records) {
+      if (rec?.uid && rec?.deviceId && rec?.token) {
+        const key = `${rec.uid}:${rec.deviceId}`;
+        if (!pushTokensByKey.has(key)) {
+          pushTokensByKey.set(key, rec);
+        }
+      }
+    }
+  };
+
+  let pushTokensPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  const schedulePushTokensPersist = () => {
+    if (pushTokensPersistTimer) clearTimeout(pushTokensPersistTimer);
+    pushTokensPersistTimer = setTimeout(() => {
+      const payload = { records: Array.from(pushTokensByKey.values()).slice(-2000) };
+      writeDurableJsonAtomic(PUSH_TOKENS_PERSIST_PATH, payload);
+      saveServerStateToSupabase('push_tokens', payload);
+    }, 150);
+  };
+
+  hydratePushTokensPayload(
+    readDurableJson<{ records?: StoredPushTokenRecord[] }>(PUSH_TOKENS_PERSIST_PATH)
+  );
+  void loadServerStateFromSupabase<{ records?: StoredPushTokenRecord[] }>('push_tokens').then((remote) => {
+    if (remote) hydratePushTokensPayload(remote);
+  });
+
+  // 1. WebRTC ICE/TURN Relay Configuration (Mobile 4G/5G NAT + STUN Fallback)
+  app.get('/api/webrtc/ice-servers', (_req, res) => {
+    try {
+      const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun2.l.google.com:19302' },
+        { urls: 'stun:stun3.l.google.com:19302' },
+        { urls: 'stun:stun4.l.google.com:19302' },
+      ];
+
+      const rawTurnUrl = (process.env.TURN_URL || process.env.VITE_TURN_URL || '').trim();
+      const turnUsername = (process.env.TURN_USERNAME || process.env.VITE_TURN_USERNAME || '').trim();
+      const turnCredential = (process.env.TURN_CREDENTIAL || process.env.VITE_TURN_CREDENTIAL || '').trim();
+      let hasTurnRelay = false;
+
+      if (rawTurnUrl) {
+        const urls = rawTurnUrl
+          .split(',')
+          .map((u) => u.trim())
+          .filter((u) => /^(turns?|stuns?):/i.test(u));
+        if (urls.length > 0) {
+          const entry: { urls: string | string[]; username?: string; credential?: string } = {
+            urls: urls.length === 1 ? urls[0] : urls,
+          };
+          if (turnUsername) entry.username = turnUsername;
+          if (turnCredential) entry.credential = turnCredential;
+          iceServers.push(entry);
+          hasTurnRelay = urls.some((u) => /^turns?:/i.test(u));
+        }
+      }
+
+      res.setHeader('Cache-Control', 'private, max-age=300');
+      res.json({
+        iceServers,
+        hasTurnRelay,
+        ttlSeconds: 300,
+      });
+    } catch (err) {
+      recordServerError(
+        '/api/webrtc/ice-servers',
+        500,
+        err instanceof Error ? err.message : 'Unable to build ICE server config'
+      );
+      res.status(200).json({
+        iceServers: [
+          { urls: 'stun:stun.l.google.com:19302' },
+          { urls: 'stun:stun1.l.google.com:19302' },
+        ],
+        hasTurnRelay: false,
+        ttlSeconds: 60,
+      });
+    }
+  });
+
+  // 2. Push Notification Device Token Registration (Durable across restarts)
+  app.post('/api/push/register-token', async (req, res) => {
+    try {
+      const clientKey = `push_reg:${req.ip || 'unknown'}`;
+      if (!checkRateLimit(clientKey, 30, 60_000)) {
+        res.status(429).json({ error: 'Too many push token registration requests.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawUid = typeof body.uid === 'string' ? body.uid.trim().slice(0, 128) : '';
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim().slice(0, 128) : '';
+      const token = typeof body.token === 'string' ? body.token.trim().slice(0, 512) : '';
+      const rawPlatform = typeof body.platform === 'string' ? body.platform.trim().toLowerCase() : 'web';
+      const platform: StoredPushTokenRecord['platform'] =
+        rawPlatform === 'android' || rawPlatform === 'ios' ? rawPlatform : 'web';
+
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(rawUid) || !deviceId || !token) {
+        res.status(400).json({ error: 'Valid uid, deviceId, and push token are required.' });
+        return;
+      }
+
+      if (req.headers.authorization) {
+        const verified = await verifySupabaseBearerUser(req);
+        if (!verified.ok) {
+          res.status(verified.status).json({ error: verified.error });
+          return;
+        }
+        if (verified.uid !== rawUid) {
+          res.status(403).json({ error: 'Authenticated user does not match push token owner.' });
+          return;
+        }
+      }
+
+      const record: StoredPushTokenRecord = {
+        uid: rawUid,
+        deviceId,
+        token,
+        platform,
+        updatedAt: new Date().toISOString(),
+      };
+      pushTokensByKey.set(`${rawUid}:${deviceId}`, record);
+      schedulePushTokensPersist();
+
+      res.json({
+        registered: true,
+        platform,
+        updatedAt: record.updatedAt,
+      });
+    } catch (err) {
+      recordServerError(
+        '/api/push/register-token',
+        500,
+        err instanceof Error ? err.message : 'Push token registration failed'
+      );
+      res.status(500).json({ error: 'Unable to register device push token right now.' });
+    }
+  });
+
+  // 3. Authenticated Permanent Account & Data Deletion (Google Play Store Compliance)
+  const handleAuthenticatedAccountDeletion = async (req: express.Request, res: express.Response) => {
+    try {
+      const clientKey = `acct_del:${req.ip || 'unknown'}`;
+      if (!checkRateLimit(clientKey, 10, 60_000)) {
+        res.status(429).json({ error: 'Too many account deletion requests. Please wait a minute.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.confirmDelete !== true) {
+        res.status(400).json({ error: 'Explicit account deletion confirmation is required.' });
+        return;
+      }
+
+      const verified = await verifySupabaseBearerUser(req);
+      if (!verified.ok) {
+        res.status(verified.status).json({ error: verified.error });
+        return;
+      }
+      const uid = verified.uid;
+
+      // Remove server-held durable records owned by this user
+      let pushRemoved = false;
+      for (const [key, rec] of pushTokensByKey.entries()) {
+        if (rec.uid === uid) {
+          pushTokensByKey.delete(key);
+          pushRemoved = true;
+        }
+      }
+      if (pushRemoved) schedulePushTokensPersist();
+
+      const activeQrId = activeQrTokenIdByUid.get(uid);
+      if (activeQrId) {
+        qrTokensById.delete(activeQrId);
+        activeQrTokenIdByUid.delete(uid);
+        scheduleQrPersist();
+      }
+      if (businessProfilesByUid.delete(uid) || privateAdvertiserContactsByUid.delete(uid)) {
+        persistAdsRegistry();
+      }
+
+      let profileDataDeleted = false;
+      let authUserDeleted = false;
+
+      if (SERVER_SUPABASE_SERVICE_KEY && SERVER_SUPABASE_URL) {
+        const serviceHeaders = {
+          apikey: SERVER_SUPABASE_SERVICE_KEY,
+          Authorization: `Bearer ${SERVER_SUPABASE_SERVICE_KEY}`,
+        };
+        const cleanupTargets = [
+          `statuses?user_id=eq.${encodeURIComponent(uid)}`,
+          `live_locations?user_id=eq.${encodeURIComponent(uid)}`,
+          `sos_alerts?user_id=eq.${encodeURIComponent(uid)}`,
+          `scheduled_messages?sender_id=eq.${encodeURIComponent(uid)}`,
+          `profiles?id=eq.${encodeURIComponent(uid)}`,
+        ];
+        await Promise.allSettled(
+          cleanupTargets.map((target) =>
+            fetch(`${SERVER_SUPABASE_URL}/rest/v1/${target}`, {
+              method: 'DELETE',
+              headers: serviceHeaders,
+              signal: AbortSignal.timeout(4500),
+            })
+          )
+        );
+        profileDataDeleted = true;
+
+        try {
+          const authDelRes = await fetch(
+            `${SERVER_SUPABASE_URL}/auth/v1/admin/users/${encodeURIComponent(uid)}`,
+            {
+              method: 'DELETE',
+              headers: serviceHeaders,
+              signal: AbortSignal.timeout(5000),
+            }
+          );
+          authUserDeleted = authDelRes.ok || authDelRes.status === 404;
+        } catch {
+          authUserDeleted = false;
+        }
+      }
+
+      res.json({
+        ok: true,
+        uid,
+        profileDataDeleted,
+        authUserDeleted,
+        deletedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      recordServerError(
+        req.originalUrl || '/api/account/delete',
+        500,
+        err instanceof Error ? err.message : 'Account deletion error'
+      );
+      res.status(500).json({ error: 'Unable to complete server account deletion right now.' });
+    }
+  };
+
+  app.post('/api/account/delete', handleAuthenticatedAccountDeletion);
+  app.post('/api/auth/delete-account', handleAuthenticatedAccountDeletion);
+
+  // 4. Google Play Store Public Privacy Policy & Account Deletion Pages (Web + JSON API)
+  const PRIVACY_POLICY_SUMMARY = {
+    appName: 'PK Chat (com.pkset.app)',
+    updatedAt: '2026-12-07',
+    contactEmail: 'support@pkset.app',
+    dataCollected: [
+      'Account identity (email address, phone number, display name, and live verified profile photo)',
+      'Messages, voice notes, shared media, and status updates delivered to chosen recipients',
+      'Optional GPS location only when you actively share Live Location or trigger Emergency SOS to your personal contacts',
+      'Device push notification token for incoming call and message alerts',
+    ],
+    securityAndModeration: [
+      'Transport encryption (HTTPS/WSS) and database row-level security (RLS)',
+      'Zero tolerance for explicit or illegal content with instant reporting and blocking',
+      'Personal SOS contacts are user-configured (up to 3 contacts); no third-party data selling',
+    ],
+    accountDeletionPath: 'Open PK Chat -> Settings -> Delete Account (or visit /delete-account)',
+  };
+
+  const DELETE_ACCOUNT_SUMMARY = {
+    appName: 'PK Chat (com.pkset.app)',
+    inAppSteps: [
+      'Open PK Chat and sign in to your account.',
+      'Open Settings from the top menu.',
+      'Scroll to Delete Account and tap Delete Account.',
+      'Type DELETE and confirm to permanently remove your profile, statuses, live locations, SOS contacts, local device storage, and authentication record.',
+    ],
+    dataRemoved: [
+      'Supabase Auth account record (when service role deletion is enabled)',
+      'User profile, verified photo reference, statuses, live location shares, SOS alerts, scheduled messages, and registered push tokens',
+      'All local browser/device PK Chat session and cache keys',
+    ],
+    supportEmail: 'support@pkset.app',
+  };
+
+  const renderLegalHtmlPage = (title: string, subtitle: string, bodyHtml: string) => `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${title} — PK Chat</title>
+  <style>
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: linear-gradient(135deg, #dcebff, #eef6ff); color: #0f172a; min-height: 100vh; padding: 24px 16px; }
+    .card { max-width: 720px; margin: 0 auto; background: rgba(255,255,255,0.88); border: 1px solid #93c5fd; border-radius: 24px; padding: 28px; box-shadow: 0 18px 40px rgba(11,87,208,0.12); }
+    h1 { margin: 0 0 8px; color: #0B57D0; font-size: 26px; }
+    h2 { margin: 22px 0 8px; color: #0369a1; font-size: 16px; }
+    p, li { line-height: 1.6; font-size: 14px; color: #334155; }
+    ul, ol { padding-left: 20px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-size: 12px; font-weight: 700; margin-bottom: 12px; }
+    a { color: #0B57D0; font-weight: 600; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .footer { margin-top: 24px; padding-top: 16px; border-top: 1px solid #cbd5e1; font-size: 12px; color: #64748b; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge">PK Chat · com.pkset.app</span>
+    <h1>${title}</h1>
+    <p>${subtitle}</p>
+    ${bodyHtml}
+    <div class="footer">
+      <span><a href="/">Open PK Chat</a> · <a href="/privacy">Privacy Policy</a> · <a href="/delete-account">Delete Account</a></span>
+      <span>Contact: support@pkset.app</span>
+    </div>
+  </main>
+</body>
+</html>`;
+
+  app.get('/api/legal/privacy', (_req, res) => {
+    res.json(PRIVACY_POLICY_SUMMARY);
+  });
+
+  app.get('/api/legal/delete-account', (_req, res) => {
+    res.json(DELETE_ACCOUNT_SUMMARY);
+  });
+
+  app.get('/privacy', (req, res) => {
+    if (req.headers.accept?.includes('application/json') && !req.headers.accept?.includes('text/html')) {
+      res.json(PRIVACY_POLICY_SUMMARY);
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(
+      renderLegalHtmlPage(
+        'PK Chat Privacy Policy',
+        'How PK Chat (com.pkset.app) collects, protects, and deletes your personal data.',
+        `<h2>Data We Collect</h2>
+         <ul>
+           <li>Account identity: email address, phone number, display name, and live verified account photo.</li>
+           <li>Communications: messages, voice notes, shared media, and status updates sent to your chosen contacts.</li>
+           <li>Location (Optional): GPS coordinates are accessed only when you actively share Live Location or send an Emergency SOS to your up to 3 personal SOS contacts.</li>
+           <li>Device notifications: push token solely for delivering incoming call and message alerts.</li>
+         </ul>
+         <h2>Security &amp; Data Protection</h2>
+         <ul>
+           <li>All traffic uses HTTPS/WSS encryption and strict database row-level security (RLS).</li>
+           <li>We never sell personal data or phone numbers to third parties.</li>
+           <li>Zero tolerance for explicit or abusive content, with instant in-app reporting and blocking.</li>
+         </ul>
+         <h2>Account &amp; Data Deletion</h2>
+         <p>You can permanently delete your account and associated data anytime inside <strong>PK Chat &rarr; Settings &rarr; Delete Account</strong>, or see full steps on our <a href="/delete-account">Account Deletion page</a>.</p>`
+      )
+    );
+  });
+
+  app.get('/delete-account', (req, res) => {
+    if (req.headers.accept?.includes('application/json') && !req.headers.accept?.includes('text/html')) {
+      res.json(DELETE_ACCOUNT_SUMMARY);
+      return;
+    }
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(
+      renderLegalHtmlPage(
+        'Delete Your PK Chat Account',
+        'Permanent account and personal data removal instructions for PK Chat (com.pkset.app).',
+        `<h2>How to Delete Your Account In-App</h2>
+         <ol>
+           <li>Open <strong>PK Chat</strong> and sign in to your account.</li>
+           <li>Open <strong>Settings</strong> from the top menu.</li>
+           <li>Scroll to the <strong>Delete Account</strong> section and tap <strong>Delete Account</strong>.</li>
+           <li>Type <strong>DELETE</strong> and confirm to immediately delete your account and personal records.</li>
+         </ol>
+         <h2>Data Permanently Removed</h2>
+         <ul>
+           <li>Your authentication account record, profile details, and verified account photo reference.</li>
+           <li>Your status updates, active live location shares, SOS alert history, scheduled messages, and push tokens.</li>
+           <li>All local PK Chat session data stored on your device.</li>
+         </ul>
+         <p>If you cannot access the app, email <strong>support@pkset.app</strong> from your registered email address with the subject <em>Delete PK Chat Account</em>.</p>`
+      )
+    );
+  });
+
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API route not found.' });
   });

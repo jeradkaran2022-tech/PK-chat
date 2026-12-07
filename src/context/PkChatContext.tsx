@@ -35,6 +35,7 @@ import {
   fetchPhoneProfileFromSupabase,
   fetchProfileFromSupabase,
   fetchRecentCallsFromSupabase,
+  fetchRecentUserMessagesFromSupabase,
   fetchStatusLikesFromSupabase,
   lookupPhoneProfileInSupabase,
   markMessageReadInSupabase,
@@ -46,6 +47,7 @@ import {
   saveSosAlertToSupabase,
   saveStatusLikeToSupabase,
   sendEmailOtpWithSupabase,
+  subscribeAllUserMessagesFromSupabase,
   subscribeChatMessagesFromSupabase,
   subscribeStatusLikesFromSupabase,
   subscribeStatusesFromSupabase,
@@ -384,6 +386,7 @@ interface PkChatContextValue {
     phoneNumber?: string;
     avatarUrl?: string;
     enterChatsImmediately?: boolean;
+    mode?: 'new_user' | 'old_user';
   }) => Promise<{ ok: boolean; error?: string; isReturningUser?: boolean }>;
   startTrialWithLanguage: (params: {
     languageCode: string;
@@ -521,9 +524,12 @@ interface PkChatContextValue {
   setTypingStatus: (chatId: string, isTyping: boolean) => Promise<void>;
   offlineOutboxCount: number;
   flushOfflineOutbox: () => Promise<number>;
+  unreadMessagesCount: number;
 
   // Calls
   callRecords: CallRecord[];
+  unseenMissedCallsCount: number;
+  markMissedCallsSeen: () => void;
   activeCall: CallRecord | null;
   setActiveCallId: (callId: string | null) => void;
   startCall: (params: {
@@ -1036,6 +1042,51 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
   const messagesInitializedRef = useRef(false);
+  const activeChatIdRef = useRef<string | null>(activeChatId);
+  const activeScreenRef = useRef<ScreenId>(activeScreen);
+  const [lastViewedCallsAtMs, setLastViewedCallsAtMs] = useState<number>(0);
+
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
+
+  useEffect(() => {
+    activeScreenRef.current = activeScreen;
+  }, [activeScreen]);
+
+  const currentCallsSeenKey = useMemo(() => {
+    const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || firebaseUser?.uid || 'local';
+    return `pkchat_calls_seen_at_${uid}`;
+  }, [firebaseUser?.uid, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const stored = Number(localStorage.getItem(currentCallsSeenKey) || '0');
+        setLastViewedCallsAtMs(Number.isFinite(stored) && stored > 0 ? stored : 0);
+      }
+    } catch {
+      setLastViewedCallsAtMs(0);
+    }
+  }, [currentCallsSeenKey]);
+
+  const markMissedCallsSeen = useCallback(() => {
+    const now = Date.now();
+    setLastViewedCallsAtMs(now);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(currentCallsSeenKey, String(now));
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [currentCallsSeenKey]);
+
+  useEffect(() => {
+    if (activeScreen === 'audio_call' || activeScreen === 'video_call') {
+      markMissedCallsSeen();
+    }
+  }, [activeScreen, markMissedCallsSeen]);
 
   const retryConnection = useCallback(async () => {
     const ok = await testFirestoreConnection();
@@ -2108,6 +2159,147 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     };
   }, [userAccount?.phoneNumber, userAccount?.uid, userProfile?.uid]);
 
+  // Global Supabase Realtime message listener across ALL user chats (notifications + unread counts + live previews)
+  useEffect(() => {
+    const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || '';
+    if (!uid || uid === 'pkchat_local_user') return;
+    let cancelled = false;
+
+    const triggerIncomingMessageAlert = (incomingMsg: ChatMessage) => {
+      if (!incomingMsg.messageId) return;
+      if (knownMessageIdsRef.current.has(incomingMsg.messageId)) return;
+      knownMessageIdsRef.current.add(incomingMsg.messageId);
+
+      if (incomingMsg.deleted || !incomingMsg.senderId || incomingMsg.senderId === uid) return;
+
+      const sirenMeta = parseSosSirenChatPayload(incomingMsg.originalText || '');
+      if (sirenMeta && !seenSirenIdsRef.current.has(sirenMeta.alertId)) {
+        seenSirenIdsRef.current.add(sirenMeta.alertId);
+        setIncomingSosSiren({
+          alertId: sirenMeta.alertId,
+          senderUid: incomingMsg.senderId,
+          senderName: sirenMeta.senderName || incomingMsg.senderName || 'Emergency Contact',
+          latitude: sirenMeta.latitude,
+          longitude: sirenMeta.longitude,
+          accuracyMeters: sirenMeta.accuracyMeters,
+          recipientUids: [uid],
+          recipientPhones: [],
+          createdAtMs: Date.now(),
+          mode: 'urgent_siren',
+        });
+        startUrgentSosSiren();
+        return;
+      }
+
+      const isActivelyViewingThread =
+        activeChatIdRef.current === incomingMsg.chatId &&
+        (activeScreenRef.current === 'individual_chat' || activeScreenRef.current === 'group_chat') &&
+        (typeof document === 'undefined' || !document.hidden);
+
+      if (!isActivelyViewingThread) {
+        playNotificationTone(incomingMsg.chatType === 'group' ? 'group_message' : 'direct_message');
+        try {
+          if (
+            typeof window !== 'undefined' &&
+            'Notification' in window &&
+            Notification.permission === 'granted'
+          ) {
+            const previewBody =
+              incomingMsg.messageType === 'voice'
+                ? 'Voice message'
+                : incomingMsg.messageType === 'image'
+                ? 'Photo'
+                : incomingMsg.messageType === 'video'
+                ? 'Video'
+                : incomingMsg.messageType === 'document'
+                ? incomingMsg.mediaName || 'Document'
+                : (incomingMsg.originalText || 'New message').slice(0, 120);
+            const notif = new Notification(incomingMsg.senderName || 'PK Chat', {
+              body: previewBody,
+              icon: '/icon-192.png',
+              badge: '/icon-192.png',
+              tag: `pkchat-msg-${incomingMsg.chatId}`,
+            });
+            notif.onclick = () => {
+              try {
+                window.focus();
+                setActiveChatId(incomingMsg.chatId);
+                setActiveChatType(incomingMsg.chatType === 'group' ? 'group' : 'direct');
+                setActiveScreenState(incomingMsg.chatType === 'group' ? 'group_chat' : 'individual_chat');
+                notif.close();
+              } catch {
+                // ignore focus errors
+              }
+            };
+          }
+        } catch {
+          // Non-fatal in environments restricting Notification constructor
+        }
+      }
+    };
+
+    void fetchRecentUserMessagesFromSupabase(uid, 150).then((remoteMsgs) => {
+      if (cancelled || remoteMsgs.length === 0) return;
+      remoteMsgs.forEach((m) => {
+        if (m.messageId) knownMessageIdsRef.current.add(m.messageId);
+      });
+      setMessages((prev) => {
+        const byId = new Map<string, ChatMessage>();
+        prev.forEach((m) => byId.set(m.messageId, m));
+        remoteMsgs.forEach((m) => byId.set(m.messageId, m));
+        return Array.from(byId.values());
+      });
+    });
+
+    const unsubAllChats = subscribeAllUserMessagesFromSupabase(
+      uid,
+      (incomingMsg) => {
+        triggerIncomingMessageAlert(incomingMsg);
+        setMessages((prev) =>
+          prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
+        );
+        if (incomingMsg.chatType === 'direct' && incomingMsg.chatId) {
+          setDirectChats((prev) =>
+            prev.map((chat) =>
+              chat.chatId === incomingMsg.chatId
+                ? {
+                    ...chat,
+                    lastMessage: (incomingMsg.originalText || incomingMsg.mediaName || 'Message').slice(0, 120),
+                    lastSenderId: incomingMsg.senderId,
+                    updatedAt: incomingMsg.createdAt,
+                  }
+                : chat
+            )
+          );
+        }
+      },
+      (receipt) => {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.messageId === receipt.messageId
+              ? {
+                  ...m,
+                  deliveredTo: Array.from(
+                    new Set([...(m.deliveredTo || []), ...receipt.deliveredTo])
+                  ),
+                  readBy: Array.from(new Set([...(m.readBy || []), ...receipt.readBy])),
+                }
+              : m
+          )
+        );
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      try {
+        unsubAllChats();
+      } catch {
+        // ignore cleanup error
+      }
+    };
+  }, [supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+
   // Active chat Supabase Realtime + DB message sync (merged cleanly with localStorage)
   useEffect(() => {
     if (!activeChatId) return;
@@ -2115,6 +2307,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
     void fetchChatMessagesFromSupabase(activeChatId, 100).then((remoteMsgs) => {
       if (cancelled || remoteMsgs.length === 0) return;
+      remoteMsgs.forEach((m) => {
+        if (m.messageId) knownMessageIdsRef.current.add(m.messageId);
+      });
       setMessages((prev) => {
         const byId = new Map<string, ChatMessage>();
         prev.forEach((m) => byId.set(m.messageId, m));
@@ -2126,6 +2321,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     const unsubChat = subscribeChatMessagesFromSupabase(
       activeChatId,
       (incomingMsg) => {
+        if (incomingMsg.messageId) {
+          knownMessageIdsRef.current.add(incomingMsg.messageId);
+        }
         setMessages((prev) =>
           prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
         );
@@ -3722,6 +3920,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       phoneNumber?: string;
       avatarUrl?: string;
       enterChatsImmediately?: boolean;
+      mode?: 'new_user' | 'old_user';
     }): Promise<{ ok: boolean; error?: string; isReturningUser?: boolean }> => {
       setOtpError(null);
       setOtpErrorCode(null);
@@ -3792,6 +3991,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       const isReturningUser = Boolean(seqAlreadyDone || existingRemote?.phoneNumber);
       const shouldEnterChatsNow = Boolean(
         params.enterChatsImmediately === true ||
+          params.mode === 'old_user' ||
           (params.enterChatsImmediately !== false && !inActiveOnboardingWizard && seqAlreadyDone)
       );
 
@@ -3946,7 +4146,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
       // 1. Server-verified permanent account & data deletion (verifies Supabase JWT on server)
       if (accessToken && !isStaticHostedWithoutApi()) {
-        const res = await fetch(resolveApiUrl('/api/auth/delete-account'), {
+        const res = await fetch(resolveApiUrl('/api/account/delete'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -7985,6 +8185,38 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     return activeVisibleMessages;
   }, [activeChatId, activeVisibleMessages, qaBotActive, userProfile?.uid]);
 
+  const unreadMessagesCount = useMemo(() => {
+    const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || firebaseUser?.uid || '';
+    if (!uid) return 0;
+    const hiddenSet = new Set(deletedForMeIds);
+    let count = 0;
+    for (const m of activeVisibleMessages) {
+      if (m.deleted || hiddenSet.has(m.messageId)) continue;
+      if (!m.senderId || m.senderId === uid) continue;
+      if (Array.isArray(m.readBy) && m.readBy.includes(uid)) continue;
+      count += 1;
+    }
+    return count;
+  }, [activeVisibleMessages, deletedForMeIds, firebaseUser?.uid, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+
+  const unseenMissedCallsCount = useMemo(() => {
+    const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || firebaseUser?.uid || '';
+    if (!uid) return 0;
+    let count = 0;
+    for (const rec of callRecords) {
+      const isOutgoing = rec.callerId === uid;
+      const isMissed =
+        !isOutgoing &&
+        (rec.status === 'missed' || (rec.status === 'ended' && (rec.durationSeconds || 0) === 0));
+      if (!isMissed) continue;
+      const createdMs = toEpochMs(rec.createdAt);
+      if (createdMs === 0 || createdMs > lastViewedCallsAtMs) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [callRecords, firebaseUser?.uid, lastViewedCallsAtMs, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+
   const value: PkChatContextValue = {
     authReady,
     firebaseUser,
@@ -8074,7 +8306,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     setTypingStatus,
     offlineOutboxCount: offlineQueuedRecords.length,
     flushOfflineOutbox,
+    unreadMessagesCount,
     callRecords,
+    unseenMissedCallsCount,
+    markMissedCallsSeen,
     activeCall,
     setActiveCallId,
     startCall,
