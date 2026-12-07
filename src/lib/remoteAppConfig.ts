@@ -44,7 +44,6 @@ const DEFAULT_REMOTE_CONFIG: AndroidRemoteConfig = {
   turnUsername: '',
   turnCredential: '',
   featureFlags: {
-    pkLiveClassEnabled: true,
     webrtcCallsEnabled: true,
     scheduledWishesEnabled: true,
     sponsoredAdsEnabled: true,

@@ -32,8 +32,6 @@ const INTENTIONAL_DATA_OFF_KEY = 'pk_intentional_data_off';
 const DATA_PACKAGE_MODE_KEY = 'pk_data_package_mode';
 const PK_CHAT_DND_KEY = 'pk_chat_dnd_enabled';
 const PK_CHAT_DND_UNTIL_KEY = 'pk_chat_dnd_until_ms';
-const PK_LIVE_CLASS_DND_KEY = 'pk_live_class_dnd_enabled';
-const LEGACY_ZOOM_CLASS_DND_KEY = 'pk_zoom_class_dnd_enabled';
 const CACHED_GPS_KEY = 'pk_last_accurate_gps_v1';
 
 function readStorage(key: string): string | null {
@@ -128,42 +126,16 @@ export function setPkChatDndOvernight(hourMorning: number = 7): number {
   return untilMs;
 }
 
-export function isPkLiveClassDndEnabled(): boolean {
-  return (
-    readStorage(PK_LIVE_CLASS_DND_KEY) === 'true' ||
-    readStorage(LEGACY_ZOOM_CLASS_DND_KEY) === 'true'
-  );
-}
-
-export function setPkLiveClassDndEnabled(enabled: boolean): boolean {
-  writeStorage(LEGACY_ZOOM_CLASS_DND_KEY, enabled ? 'true' : 'false');
-  writeStorage(PK_LIVE_CLASS_DND_KEY, enabled ? 'true' : 'false');
-  return enabled;
-}
-
-export function isZoomClassDndEnabled(): boolean {
-  return isPkLiveClassDndEnabled();
-}
-
-export function setZoomClassDndEnabled(enabled: boolean): boolean {
-  return setPkLiveClassDndEnabled(enabled);
-}
-
 /**
  * Determines whether incoming ringtone or notification sound should be silenced.
- * Emergency 1-second long-press SOS Sirens ALWAYS override both DND modes.
+ * Emergency 1-second long-press SOS Sirens ALWAYS override DND mode.
  */
 export function shouldSuppressIncomingAudio(params: {
-  isLiveClassCall?: boolean;
-  isZoomClassCall?: boolean;
   isSosOverride?: boolean;
 }): boolean {
   if (params.isSosOverride) return false;
   if (isIntentionalDataOff()) return true;
-  if (params.isLiveClassCall || params.isZoomClassCall) {
-    return isPkChatDndEnabled();
-  }
-  return isPkChatDndEnabled() || isPkLiveClassDndEnabled();
+  return isPkChatDndEnabled();
 }
 
 export type OutgoingCallConnectionLabel = 'Offline' | 'Calling...' | 'Ringing...';

@@ -17,14 +17,12 @@ import { AppLockOverlay } from './components/AppLockOverlay';
 import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { SecurityShieldOverlay } from './components/SecurityShieldOverlay';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ClassWhiteboardView } from './components/ClassWhiteboardView';
 import { PKChatMirrorApp } from './components/PKChatMirrorApp';
 import { IncomingCallOverlay } from './components/IncomingCallOverlay';
 import { AppI18nProvider } from './lib/i18n';
 import { BRAND_LOGO_URL, PK_WORLD_PEACE_WALLPAPER_URL } from './data/constants';
 import { initRemoteAppConfigSync } from './lib/remoteAppConfig';
 import { initRuntimeSelfHealShield } from './lib/runtimeSelfHealShield';
-import { parseClassRoomFromInput } from './lib/classTranslation';
 
 const ONBOARDING_SCREENS = new Set([
   'splash',
@@ -48,7 +46,6 @@ function LocalizedAppShell() {
 function PkChatRouter() {
   const {
     activeScreen,
-    setActiveScreen,
     authReady,
     firebaseUser,
     supabaseUser,
@@ -60,46 +57,6 @@ function PkChatRouter() {
     startTrialWithLanguage,
   } = usePkChat();
   const hasActiveSession = Boolean(firebaseUser || supabaseUser || isLocalPreviewSession);
-
-  // Deep-link support for shared PK Chat Live Room links (?liveRoom=<code> or /class/<code>)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const fromUrl = parseClassRoomFromInput(window.location.href);
-    if (fromUrl) {
-      try {
-        window.sessionStorage.setItem('pk_pending_live_room_v1', fromUrl);
-      } catch {
-        // Ignore storage restriction
-      }
-    }
-    if (!hasActiveSession || !userProfile || !userAccountLoaded) return;
-    let pendingRoom: string | null = fromUrl;
-    if (!pendingRoom) {
-      try {
-        pendingRoom = window.sessionStorage.getItem('pk_pending_live_room_v1');
-      } catch {
-        pendingRoom = null;
-      }
-    }
-    if (!pendingRoom) return;
-    try {
-      window.sessionStorage.removeItem('pk_pending_live_room_v1');
-      if (window.location.search.includes('liveRoom=') || window.location.search.includes('classRoom=')) {
-        const cleanUrl = `${window.location.origin}${window.location.pathname}`;
-        window.history.replaceState({}, '', cleanUrl);
-      }
-    } catch {
-      // Ignore history restriction
-    }
-    setActiveScreen('class_room');
-    window.setTimeout(() => {
-      window.dispatchEvent(
-        new CustomEvent('pkchat-open-class-room', {
-          detail: { roomId: pendingRoom, autoOpen: true },
-        })
-      );
-    }, 120);
-  }, [hasActiveSession, setActiveScreen, userAccountLoaded, userProfile]);
 
   // WhatsApp-style native launch screen while persisted Supabase Auth session resolves
   // Prevents flashing onboarding screens for signed-in returning users on Android TWA/PWA
@@ -198,8 +155,6 @@ function PkChatRouter() {
       case 'sos_emergency':
       case 'disaster_alerts':
         return <SafetyAndDisasterView />;
-      case 'class_room':
-        return <ClassWhiteboardView />;
       case 'mirror_preview':
         return <PKChatMirrorApp />;
       case 'admin_dashboard':

@@ -11,13 +11,12 @@
  *   - 2-second isolated 3D animations (rain, sunrise, good night, plane) on send & receive
  *   - 130+ language real-time translation (including Tamil / Tanglish)
  *   - Audio & Video call loopback (auto-answer with real synthesized HD canvas video + chime audio)
- *   - One-tap PK Chat Live Room creation & link sharing test
  */
 
 import { ChatMessage, ContactRecord, DirectChat, UserProfile } from '../types/pkchat';
 
-/** Master build-time switch — set to `false` before Google Play Store release. */
-export const ENABLE_QA_BOT = true;
+/** Master build-time switch — disabled (`false`) for production release. */
+export const ENABLE_QA_BOT = false;
 
 export const QA_BOT_UID = 'pk_qa_bot_test';
 export const QA_BOT_CHAT_ID = 'chat_pk_qa_bot_test';
@@ -180,12 +179,6 @@ export function generateQaBotReplyText(input: {
     return {
       text: 'வணக்கம்! (Tanglish/Tamil detected) — PK QA Bot message & 130+ language translation verified!',
       languageCode: 'ta',
-    };
-  }
-  if (lower.includes('/live') || lower.includes('live room') || lower.includes('live class')) {
-    return {
-      text: '🎥 Open the PK Live tab and tap "Create Room" to test instant room launch & one-tap copyable Room Link!',
-      languageCode: 'en',
     };
   }
 

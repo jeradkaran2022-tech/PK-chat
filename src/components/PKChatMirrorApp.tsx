@@ -124,9 +124,9 @@ export const PKChatMirrorApp: React.FC = () => {
       },
       {
         id: '5',
-        name: 'PK Live Class Study Group',
-        avatar: makeLocalAvatar('PK Live', '#0284C7', '#1E3A8A'),
-        lastMessage: 'Today 7:00 PM Live Session · Multi-Language Notes Ready',
+        name: 'PK Chat Study Group',
+        avatar: makeLocalAvatar('PK Group', '#0284C7', '#1E3A8A'),
+        lastMessage: 'Today 7:00 PM Group Call · Multi-Language Notes Ready',
         time: '11:15 AM',
         badgeText: 'Group',
         category: 'Groups',

@@ -664,7 +664,7 @@ export function evaluateClassSafetyContent(rawText: string): ClassSafetyScanResu
         safe: false,
         blackoutRequired: true,
         matchedCategory: rule.category,
-        reason: `🛡️ PK Live Class Safety Shield detected ${rule.label} and immediately blanked the classroom screen.`,
+        reason: `🛡️ PK Chat Safety Shield detected ${rule.label} and blocked this content immediately.`,
         confidence: 0.98,
       };
     }
@@ -745,7 +745,7 @@ export function analyzeVideoFrameForUnsafeContent(frame: {
       safe: false,
       blackoutRequired: true,
       matchedCategory: 'nudity',
-      reason: '🛡️ PK Live Class Vision Safety Shield detected inappropriate visual exposure and blacked out the classroom immediately.',
+      reason: '🛡️ PK Chat Vision Safety Shield detected inappropriate visual exposure and blocked this media immediately.',
       confidence: Number(skinRatio.toFixed(2)),
     };
   }

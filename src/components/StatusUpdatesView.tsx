@@ -1018,7 +1018,7 @@ export function StatusUpdatesView() {
             type="button"
             onClick={() => openPrivacyModal()}
             title={`Status privacy: ${formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}`}
-            className="h-9 px-3 rounded-full pk-marble-surface hover:brightness-105 text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 transition-all"
+            className="min-h-[40px] px-3.5 rounded-full pk-marble-surface hover:brightness-105 text-[#0284C7] dark:text-[#38BDF8] text-xs font-semibold flex items-center gap-1.5 transition-all"
           >
             <Lock className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">{formatPrivacyBadgeLabel(statusPrivacyDefault, statusAllowedDefault)}</span>
@@ -1083,18 +1083,18 @@ export function StatusUpdatesView() {
               onClick={() => openComposer('image')}
               title="Add Photo Status"
               aria-label="Add Photo Status"
-              className="w-9 h-9 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
+              className="w-10 h-10 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
             >
-              <Camera className="w-4 h-4" />
+              <Camera className="w-[18px] h-[18px]" />
             </button>
             <button
               type="button"
               onClick={() => openComposer('text')}
               title="Add Text Status"
               aria-label="Add Text Status"
-              className="w-9 h-9 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
+              className="w-10 h-10 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center transition-colors"
             >
-              <Pencil className="w-4 h-4" />
+              <Pencil className="w-[18px] h-[18px]" />
             </button>
           </div>
         </div>
@@ -1354,7 +1354,6 @@ export function StatusUpdatesView() {
         userLanguage={userProfile?.preferredLanguageName || 'English'}
         userPhone={userAccount?.phoneNumber || firebaseUser?.phoneNumber || undefined}
         userEmail={userAccount?.email || firebaseUser?.email || undefined}
-        onLaunchLiveClass={() => setActiveScreen('class_room')}
       />
 
       {/* WhatsApp Floating Action Buttons (Bottom-Right 16px: 44x44 Frosted Sky Pencil + 16px Gap + 56x56 Sky-Blue Glass Camera) */}

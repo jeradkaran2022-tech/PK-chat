@@ -1,7 +1,6 @@
 /**
  * Shared WebRTC ICE / TURN configuration, ICE gathering helper,
- * and trickle ICE candidate types used by both 1-to-1 PK Chat calls (CallsView)
- * and multi-peer PK Live Class rooms (PkLiveClassRoom).
+ * and trickle ICE candidate types used by PK Chat audio & video calls (CallsView).
  */
 
 import { getRemoteTurnConfig } from './remoteAppConfig';

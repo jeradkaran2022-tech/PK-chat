@@ -9,7 +9,6 @@ export const BASE_UI_STRINGS = {
   'nav.updates': 'Updates',
   'nav.contacts': 'Contacts',
   'nav.calls': 'Calls',
-  'nav.class': 'PK Live Class',
   'nav.sos': 'SOS',
   'nav.alerts': 'Alerts',
   'nav.language': 'Language',

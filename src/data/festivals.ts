@@ -7,6 +7,7 @@ export type ChatAnimationType =
   | 'taj'
   | 'birthday'
   | 'fireworks'
+  | 'christmas'
   | 'anniversary'
   | 'wedding'
   | 'takecare'
@@ -41,6 +42,17 @@ export interface Celebration3DCard {
 }
 
 export const FESTIVAL_3D_CARDS: Celebration3DCard[] = [
+  {
+    id: 'fest_christmas',
+    category: 'global',
+    emoji: '🎄',
+    title: 'Merry Christmas 🎄',
+    shortLabel: 'Christmas',
+    effectTa: 'கிறிஸ்துமஸ் பனி & ஒளி விழா',
+    animation: 'christmas',
+    text: '🎄❄️✨ Merry Christmas! Wishing you and your family peace, warmth, and joyful blessings!',
+    gradient: 'from-emerald-700 via-sky-700 to-red-700',
+  },
   {
     id: 'fest_global_newyear',
     category: 'global',
@@ -313,6 +325,15 @@ export const CHAT_ANIMATION_META: Record<
     effectKind: 'fall',
     particleSymbol: '❄️',
   },
+  christmas: {
+    emoji: '🎄',
+    title: 'Merry Christmas! 🎄❄️',
+    subtitle: 'Peace, warmth & joyful festive lights',
+    gradient: 'from-emerald-700 via-sky-700 to-red-700 text-white',
+    floaters: ['🎄', '❄️', '🎅', '✨'],
+    effectKind: 'celebration_lights',
+    particleSymbol: '❄️',
+  },
 };
 
 export function detectChatKeywordAnimation(text: string): ChatAnimationType {
@@ -382,6 +403,16 @@ export function detectChatKeywordAnimation(text: string): ChatAnimationType {
   }
   if (lower.includes('miss') || text.includes('மிஸ் யூ') || text.includes('நினைவு')) {
     return 'miss';
+  }
+  if (
+    lower.includes('christmas') ||
+    lower.includes('xmas') ||
+    lower.includes('santa') ||
+    text.includes('கிறிஸ்துமஸ்') ||
+    text.includes('🎄') ||
+    text.includes('🎅')
+  ) {
+    return 'christmas';
   }
   if (lower.includes('cold') || text.includes('குளிர்') || text.includes('பனி')) {
     return 'snow';

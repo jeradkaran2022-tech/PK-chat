@@ -1175,7 +1175,7 @@ export function playRingtonePreview(
 export function startRingingLoop(
   preset?: RingtonePresetId,
   channel: 'direct_call' | 'group_call' = 'direct_call',
-  options?: { isZoomClassCall?: boolean; isSosOverride?: boolean }
+  options?: { isSosOverride?: boolean }
 ): void {
   // Always stop any prior incoming/outgoing call audio immediately so music never overlaps
   stopOutgoingRingbackLoop();
@@ -1183,7 +1183,6 @@ export function startRingingLoop(
 
   if (
     shouldSuppressIncomingAudio({
-      isZoomClassCall: options?.isZoomClassCall,
       isSosOverride: options?.isSosOverride,
     })
   ) {
@@ -1527,7 +1526,7 @@ function playSosSirenPulse(): void {
 }
 
 /**
- * Starts Urgent SOS Emergency Siren — ALWAYS bypasses PK Chat DND, PK Live Class DND, and Master Mute.
+ * Starts Urgent SOS Emergency Siren — ALWAYS bypasses PK Chat DND and Master Mute.
  */
 export function startUrgentSosSiren(): void {
   stopUrgentSosSiren();
@@ -1568,7 +1567,7 @@ export function stopUrgentSosSiren(): void {
 export function playNotificationTone(
   presetOrChannel?: NotificationTonePresetId | 'direct_message' | 'group_message',
   explicitChannel?: 'direct_message' | 'group_message',
-  options?: { allowDuringPreview?: boolean; isZoomClassCall?: boolean; isSosOverride?: boolean }
+  options?: { allowDuringPreview?: boolean; isSosOverride?: boolean }
 ): boolean {
   let channel: 'direct_message' | 'group_message' = explicitChannel || 'direct_message';
   let requestedPreset: NotificationTonePresetId | undefined;
@@ -1579,11 +1578,10 @@ export function playNotificationTone(
     requestedPreset = presetOrChannel;
   }
 
-  // Respect PK Chat / PK Live Class DND unless explicitly previewing in Settings or SOS override
+  // Respect PK Chat DND unless explicitly previewing in Settings or SOS override
   if (
     !options?.allowDuringPreview &&
     shouldSuppressIncomingAudio({
-      isZoomClassCall: options?.isZoomClassCall,
       isSosOverride: options?.isSosOverride,
     })
   ) {

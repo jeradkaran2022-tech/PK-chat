@@ -87,7 +87,6 @@ interface SponsoredMarketplaceSectionProps {
   userLanguage: string;
   userPhone?: string;
   userEmail?: string;
-  onLaunchLiveClass?: () => void;
 }
 
 export function SponsoredMarketplaceSection({
@@ -98,7 +97,6 @@ export function SponsoredMarketplaceSection({
   userLanguage,
   userPhone,
   userEmail,
-  onLaunchLiveClass,
 }: SponsoredMarketplaceSectionProps) {
   const [userMode, setUserMode] = useState<PkChatUserMode>(() => getActiveUserMode(uid));
   const [pricingConfig, setPricingConfig] = useState<RemoteAdPricingConfig | null>(null);
@@ -1156,16 +1154,6 @@ export function SponsoredMarketplaceSection({
                     <PhoneCall className="w-3.5 h-3.5" />
                     <span>Call Now / Request Item</span>
                   </button>
-                  {ad.enableLiveClass && onLaunchLiveClass && (
-                    <button
-                      type="button"
-                      onClick={onLaunchLiveClass}
-                      className="py-2 px-2.5 rounded-xl bg-sky-100 hover:bg-sky-200 text-[#0369a1] text-xs font-semibold flex items-center gap-1"
-                      title="Join Business PK Live Class"
-                    >
-                      <Video className="w-3.5 h-3.5" />
-                    </button>
-                  )}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-[#7dd3fc]/40">
@@ -1313,14 +1301,6 @@ export function SponsoredMarketplaceSection({
                         onChange={(e) => setEnableDirectCall(e.target.checked)}
                       />
                       <span>Enable 1-to-1 Call Relay</span>
-                    </label>
-                    <label className="flex items-center gap-1.5 font-semibold text-slate-700">
-                      <input
-                        type="checkbox"
-                        checked={enableLiveClass}
-                        onChange={(e) => setEnableLiveClass(e.target.checked)}
-                      />
-                      <span>Enable PK Live Class</span>
                     </label>
                   </div>
                   <button

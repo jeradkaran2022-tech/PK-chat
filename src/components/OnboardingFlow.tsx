@@ -395,11 +395,15 @@ export function OnboardingFlow() {
   const handleConfirmSinglePhoto = async (capture: LiveIrisCaptureResult) => {
     setLocalError(null);
     setLocalSuccess(null);
+    if (!capture.dataUrl || capture.bypassedForTesting) {
+      setLocalError('Live camera photo capture is required to verify your PK Chat account.');
+      return;
+    }
     setAuthBusy(true);
     try {
       setVerifiedPhotoCapture(capture);
       let descriptor: FacePhotoDescriptor | null = null;
-      if (capture.dataUrl && !capture.bypassedForTesting) {
+      if (capture.dataUrl) {
         setAvatarUrl(capture.dataUrl);
         descriptor = await extractFacePhotoDescriptor(capture.dataUrl, capture.capturedAtIso);
         setVerifiedFaceDescriptor(descriptor);
@@ -446,9 +450,7 @@ export function OnboardingFlow() {
       }
 
       setLocalSuccess(
-        capture.bypassedForTesting
-          ? 'Camera skipped (Testing Mode). Enter your phone number below to enter PK Chat.'
-          : 'Verified photo saved securely! Now enter your phone number to open PK Chat.'
+        'Verified photo saved securely! Now enter your phone number to open PK Chat.'
       );
       setNewUserStep(4);
     } finally {
@@ -1074,13 +1076,12 @@ export function OnboardingFlow() {
                   title="Capture Your Verified Account Photo"
                   subtitle="Take your live photo ONCE. This photo is saved securely as your verified account face reference so you can sign in instantly on any phone via Old User."
                   autoStart
+                  allowTestingSkip={false}
                   capturedPreviewUrl={verifiedPhotoCapture?.dataUrl || ''}
                   confirmLabel="Save Photo & Continue to Phone"
-                  skipLabel="Skip Camera & Continue to Phone (Testing)"
                   busy={authBusy}
                   onCaptured={(res) => setVerifiedPhotoCapture(res)}
                   onConfirm={(res) => void handleConfirmSinglePhoto(res)}
-                  onSkipForTesting={(res) => void handleConfirmSinglePhoto(res)}
                 />
               </div>
             )}
@@ -1416,10 +1417,9 @@ export function OnboardingFlow() {
             title="Live Profile Photo Capture"
             subtitle="Capture your live profile photo directly via device camera. Gallery uploads are disabled."
             autoStart={!avatarUrl}
+            allowTestingSkip={false}
             capturedPreviewUrl={avatarUrl}
-            skipLabel="Skip Camera Photo (Testing)"
             onCaptured={(res) => setAvatarUrl(res.dataUrl)}
-            onSkipForTesting={() => setLocalError(null)}
           />
 
           <div className="flex items-center gap-3">

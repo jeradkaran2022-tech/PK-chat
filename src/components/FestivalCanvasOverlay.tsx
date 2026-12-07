@@ -59,6 +59,21 @@ export function FestivalCanvasOverlay({
   const [tajBorderIdx, setTajBorderIdx] = useState(0);
   const [replyBusy, setReplyBusy] = useState(false);
 
+  // Non-blocking safeguard: Escape key or gentle auto-dismiss ensures normal chat/navigation is never trapped
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    const autoCloseTimer = window.setTimeout(() => {
+      onClose();
+    }, 6500);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.clearTimeout(autoCloseTimer);
+    };
+  }, [onClose]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -144,17 +159,17 @@ export function FestivalCanvasOverlay({
       const palette =
         effectKind === 'lamps'
           ? ['#ffab00', '#ffd54f', '#ff6d00', '#fff8e1']
-          : ['#ff0000', '#00e676', '#ffeb3b', '#ffffff'];
-      const dots: LightDotParticle[] = Array.from({ length: 58 }, () => ({
+          : ['#ef4444', '#22c55e', '#facc15', '#38bdf8', '#ffffff'];
+      const dots: LightDotParticle[] = Array.from({ length: 68 }, () => ({
         x: Math.random() * canvas.width,
         y: Math.random() * canvas.height,
-        radius: Math.random() * 4 + 2,
-        speed: effectKind === 'lamps' ? -(Math.random() * 1.6 + 0.6) : Math.random() * 2 + 1,
+        radius: Math.random() * 3.8 + 1.8,
+        speed: effectKind === 'lamps' ? -(Math.random() * 1.6 + 0.6) : Math.random() * 1.9 + 0.85,
         color: palette[Math.floor(Math.random() * palette.length)],
       }));
 
       const renderLights = () => {
-        ctx.fillStyle = 'rgba(11, 20, 26, 0.28)';
+        ctx.fillStyle = 'rgba(11, 20, 26, 0.24)';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         for (const d of dots) {
@@ -163,6 +178,9 @@ export function FestivalCanvasOverlay({
           ctx.arc(d.x, d.y, d.radius, 0, Math.PI * 2);
           ctx.fill();
           d.y += d.speed;
+          if (effectKind === 'celebration_lights') {
+            d.x += Math.sin(d.y * 0.025) * 0.45;
+          }
           if (d.speed > 0 && d.y > canvas.height + 15) {
             d.y = -12;
             d.x = Math.random() * canvas.width;
@@ -248,7 +266,10 @@ export function FestivalCanvasOverlay({
       role="dialog"
       aria-modal="true"
       aria-label="PK Chat 3D Festival Animation"
-      className="fixed inset-0 z-50 bg-[#020617]/92 backdrop-blur-2xl flex items-center justify-center p-5 text-center"
+      onClick={(ev) => {
+        if (ev.target === ev.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-50 bg-[#020617]/82 backdrop-blur-xl flex items-center justify-center p-5 text-center"
     >
       <canvas
         ref={canvasRef}
@@ -259,7 +280,7 @@ export function FestivalCanvasOverlay({
         className={`relative z-10 max-w-md w-full rounded-[28px] ${
           effectKind === 'love_taj'
             ? 'bg-[#111111]/90 backdrop-blur-2xl'
-            : 'bg-[#0a192f]/80 backdrop-blur-2xl'
+            : 'bg-[#0a192f]/85 backdrop-blur-2xl'
         } border ${borderAccentClass} p-7 space-y-4`}
       >
         {effectKind === 'love_taj' && (
@@ -343,9 +364,9 @@ export function FestivalCanvasOverlay({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/20 border border-white/20 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
+            className="flex-1 py-2.5 px-4 rounded-xl bg-white/12 hover:bg-white/22 border border-white/25 text-white text-xs sm:text-sm font-bold transition-colors whitespace-nowrap"
           >
-            மூடு (Close)
+            Close
           </button>
         </div>
       </div>

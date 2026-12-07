@@ -208,7 +208,7 @@ export function SettingsFeatureModal({
   );
   const [newEventTitle, setNewEventTitle] = useState('');
   const [newEventDate, setNewEventDate] = useState('');
-  const [newEventLoc, setNewEventLoc] = useState('PK Live Class Room');
+  const [newEventLoc, setNewEventLoc] = useState('PK Chat Group Call');
 
   // 7. Starred
   const [starredItems, setStarredItems] = useState<SavedStarredItem[]>(() =>
@@ -805,7 +805,7 @@ export function SettingsFeatureModal({
                       id: `ev_${Date.now()}`,
                       title: newEventTitle.trim(),
                       dateTime: newEventDate || new Date().toLocaleDateString(),
-                      location: newEventLoc.trim() || 'PK Live Class',
+                      location: newEventLoc.trim() || 'PK Chat',
                       rsvpGoing: true,
                     },
                     ...events,
@@ -819,13 +819,13 @@ export function SettingsFeatureModal({
               >
                 <div className="flex items-center gap-2 font-bold text-[#0284C7] dark:text-[#38BDF8]">
                   <Calendar className="w-4 h-4" />
-                  <span>Schedule a PK Chat / Live Class Event</span>
+                  <span>Schedule a PK Chat Event</span>
                 </div>
                 <input
                   type="text"
                   value={newEventTitle}
                   onChange={(e) => setNewEventTitle(e.target.value)}
-                  placeholder="Event title (e.g., Live Math Revision Session)"
+                  placeholder="Event title (e.g., Team Sync Call)"
                   className="w-full px-3 py-2 rounded-xl bg-white/85 dark:bg-slate-900 border border-[#7dd3fc]/70 dark:border-slate-700 text-xs"
                 />
                 <div className="grid sm:grid-cols-2 gap-2">
@@ -839,7 +839,7 @@ export function SettingsFeatureModal({
                     type="text"
                     value={newEventLoc}
                     onChange={(e) => setNewEventLoc(e.target.value)}
-                    placeholder="Location or Room Code"
+                    placeholder="Location or Call Link"
                     className="px-3 py-2 rounded-xl bg-white/85 dark:bg-slate-900 border border-[#7dd3fc]/70 dark:border-slate-700 text-xs"
                   />
                 </div>
@@ -853,7 +853,7 @@ export function SettingsFeatureModal({
 
               {events.length === 0 ? (
                 <p className="text-center text-xs text-slate-500 py-4">
-                  No upcoming events yet. Create an event for your group or PK Live Class.
+                  No upcoming events yet. Create an event for your group or contacts.
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -983,22 +983,12 @@ export function SettingsFeatureModal({
               <div className="p-4 rounded-2xl pk-marble-surface flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <p className="text-xs font-bold text-[#0284C7] dark:text-[#38BDF8]">
-                    PK Live Class &amp; Communities
+                    PK Chat Communities
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    Host thousands of students in PK Live Class or organize topic groups below.
+                    Organize announcement groups and topic communities below.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onNavigateScreen('class_room');
-                  }}
-                  className="px-3.5 py-2 rounded-xl pk-sky-glass-btn text-xs font-bold shrink-0"
-                >
-                  Open PK Live Class
-                </button>
               </div>
 
               <form
@@ -1375,7 +1365,6 @@ export function SettingsFeatureModal({
                 >
                   <option value="Feature Feedback">Feature Feedback</option>
                   <option value="Call / Audio Quality">Call &amp; Audio Quality</option>
-                  <option value="PK Live Class">PK Live Class</option>
                   <option value="Translation Feedback">Translation Quality</option>
                   <option value="Bug Report">Report a Problem</option>
                 </select>

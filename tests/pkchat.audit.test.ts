@@ -212,10 +212,6 @@ import {
 } from '../src/lib/appearanceTheme';
 import { WORLD_LANGUAGES_CATALOG } from '../src/data/worldLanguages';
 import {
-  evaluateSameLanguagePassThrough,
-  parseClassRoomFromInput,
-} from '../src/lib/classTranslation';
-import {
   evaluateOutgoingCallState,
   formatSosOnTheWayMessage,
   formatSosSirenChatPayload,
@@ -223,14 +219,11 @@ import {
   getPkChatDndUntilMs,
   isIntentionalDataOff,
   isPkChatDndEnabled,
-  isPkLiveClassDndEnabled,
   parseSosSirenChatPayload,
   setDataPackageMode,
   setIntentionalDataOff,
   setPkChatDndEnabled,
   setPkChatDndOvernight,
-  setPkLiveClassDndEnabled,
-  setZoomClassDndEnabled,
   shouldSuppressIncomingAudio,
 } from '../src/lib/connectivityAndDnd';
 import {
@@ -1066,22 +1059,9 @@ async function main() {
     assert.ok((runJson.runsCompleted || 0) >= 1);
   });
 
-  await runCase('classTranslation & worldLanguages: provides 130+ languages, Same-Language Pass-Through, and meeting URL parsing', () => {
+  await runCase('worldLanguages: provides 130+ supported languages', () => {
     const supportedCount = WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).length;
     assert.ok(supportedCount >= 130, `Expected >= 130 supported languages, got ${supportedCount}`);
-
-    const sameTamil = evaluateSameLanguagePassThrough('ta', 'ta-LK', WORLD_LANGUAGES_CATALOG);
-    assert.equal(sameTamil.isPassThrough, true);
-    assert.equal(sameTamil.estimatedLatencyMs, 0);
-    assert.equal(sameTamil.mode, 'direct_pass_through');
-
-    const crossLang = evaluateSameLanguagePassThrough('ta', 'en-US', WORLD_LANGUAGES_CATALOG);
-    assert.equal(crossLang.isPassThrough, false);
-    assert.equal(crossLang.mode, 'live_translate');
-
-    assert.equal(parseClassRoomFromInput('https://pkchat.app/class/Physics-101'), 'physics-101');
-    assert.equal(parseClassRoomFromInput('pkchat://class/bio-202'), 'bio-202');
-    assert.equal(parseClassRoomFromInput('https://localhost:3000/?classRoom=chem-303'), 'chem-303');
   });
 
   await runCase('HTTP /api/class/* creates meeting links, syncs whiteboard strokes, and enforces 0ms Pass-Through', async () => {
@@ -1384,38 +1364,22 @@ async function main() {
     assert.equal(normalRinging.allowZeroDataFallback, false);
   });
 
-  await runCase('Dual DND Isolation (PK Chat DND + Zoom Class DND) & 1s SOS Siren Mandatory Override', () => {
+  await runCase('PK Chat DND & 1s SOS Siren Mandatory Override', () => {
     setIntentionalDataOff(false);
     setPkChatDndEnabled(false);
-    setZoomClassDndEnabled(false);
-    assert.equal(shouldSuppressIncomingAudio({ isZoomClassCall: false }), false);
-    assert.equal(shouldSuppressIncomingAudio({ isZoomClassCall: true }), false);
+    assert.equal(shouldSuppressIncomingAudio({}), false);
 
-    // Zoom Class DND mutes regular PK Chat notifications/calls, while keeping Zoom Class open
-    setZoomClassDndEnabled(true);
-    assert.equal(shouldSuppressIncomingAudio({ isZoomClassCall: false }), true);
-    assert.equal(shouldSuppressIncomingAudio({ isZoomClassCall: true }), false);
-
-    // PK Chat DND silences both regular PK Chat and Zoom Class calls
+    // PK Chat DND silences regular PK Chat calls & notifications
     setPkChatDndEnabled(true);
-    assert.equal(shouldSuppressIncomingAudio({ isZoomClassCall: false }), true);
-    assert.equal(shouldSuppressIncomingAudio({ isZoomClassCall: true }), true);
+    assert.equal(shouldSuppressIncomingAudio({}), true);
 
-    // 1-second Long-Press SOS Urgent Siren MUST ALWAYS override both DND modes & Intentional Data Off
+    // 1-second Long-Press SOS Urgent Siren MUST ALWAYS override DND & Intentional Data Off
     setIntentionalDataOff(true);
-    assert.equal(
-      shouldSuppressIncomingAudio({ isZoomClassCall: false, isSosOverride: true }),
-      false
-    );
-    assert.equal(
-      shouldSuppressIncomingAudio({ isZoomClassCall: true, isSosOverride: true }),
-      false
-    );
+    assert.equal(shouldSuppressIncomingAudio({ isSosOverride: true }), false);
 
     // Reset DND & Data-Off state
     setIntentionalDataOff(false);
     setPkChatDndEnabled(false);
-    setZoomClassDndEnabled(false);
   });
 
   await runCase('SOS Siren Payload Codec, Data Package Modes, & Headless Ringback/Speaker Controls', () => {
@@ -1490,26 +1454,19 @@ async function main() {
     assert.equal(getRemindersList('user_rem_1').length, 0);
   });
 
-  await runCase('PK Live Class DND, Overnight 7 AM DND & World-Peace Default Wallpaper Audit', () => {
+  await runCase('Overnight 7 AM DND & World-Peace Default Wallpaper Audit', () => {
     setPkChatDndEnabled(false);
-    setPkLiveClassDndEnabled(false);
     assert.equal(isPkChatDndEnabled(), false);
-    assert.equal(isPkLiveClassDndEnabled(), false);
 
     const untilMs = setPkChatDndOvernight(7);
     assert.ok(untilMs > Date.now());
     assert.equal(getPkChatDndUntilMs(), untilMs);
     assert.equal(isPkChatDndEnabled(), true);
-    assert.equal(shouldSuppressIncomingAudio({ isLiveClassCall: true }), true);
+    assert.equal(shouldSuppressIncomingAudio({}), true);
+    assert.equal(shouldSuppressIncomingAudio({ isSosOverride: true }), false);
 
     setPkChatDndEnabled(false);
     assert.equal(getPkChatDndUntilMs(), null);
-    setPkLiveClassDndEnabled(true);
-    assert.equal(isPkLiveClassDndEnabled(), true);
-    assert.equal(shouldSuppressIncomingAudio({ isLiveClassCall: false }), true);
-    assert.equal(shouldSuppressIncomingAudio({ isLiveClassCall: true }), false);
-    assert.equal(shouldSuppressIncomingAudio({ isLiveClassCall: false, isSosOverride: true }), false);
-    setPkLiveClassDndEnabled(false);
 
     assert.equal(PK_WORLD_PEACE_WALLPAPER_ID, 'wp_world_peace');
     const constantsSrc = readFileSync('src/data/constants.ts', 'utf8');

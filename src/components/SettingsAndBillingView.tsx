@@ -1382,7 +1382,7 @@ export function SettingsAndBillingView() {
     };
 
     const handleInviteFriend = async () => {
-      const shareText = `Join me on PK Chat (com.pkset.app) for real-time translated chats, crystal-clear calls, and PK Chat Live! ${window.location.origin}`;
+      const shareText = `Join me on PK Chat (com.pkset.app) for real-time translated chats and crystal-clear calls! ${window.location.origin}`;
       try {
         if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
           await navigator.share({
@@ -1493,7 +1493,7 @@ export function SettingsAndBillingView() {
           {
             key: 'communities',
             title: 'Communities',
-            subtitle: 'Manage announcement communities & PK Live Class',
+            subtitle: 'Manage announcement communities & groups',
             icon: Users,
             onClick: () => setActiveFeaturePanel('communities'),
           },
@@ -1916,14 +1916,6 @@ export function SettingsAndBillingView() {
                       >
                         <MessageSquare className="w-3.5 h-3.5" />
                         <span>Open QA Bot Chat</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveScreen('class_room')}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/92 dark:bg-slate-800 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-semibold text-[#0284c7] dark:text-[#38bdf8] hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
-                      >
-                        <Radio className="w-3.5 h-3.5" />
-                        <span>Test PK Chat Live Room</span>
                       </button>
                     </div>
                   )}
@@ -2506,7 +2498,7 @@ export function SettingsAndBillingView() {
                   <PhoneCall className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8]" />
                   <div>
                     <p className="font-bold text-slate-900 dark:text-white">
-                      Settings · Notifications &amp; Ringtones (Unified for PK Chat &amp; PK Live Class)
+                      Settings · Notifications &amp; Ringtones
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       Distinctive PK Chat continuous incoming call melodies &amp; crisp signature chimes
@@ -3297,7 +3289,7 @@ export function SettingsAndBillingView() {
                       My Remember Alerts ({rememberItems.filter((r) => r.status !== 'done').length} Active)
                     </p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Quick message, call, PK Live Class &amp; personal reminders with 10m snooze support.
+                      Quick message, call &amp; personal reminders with 10m snooze support.
                     </p>
                   </div>
                 </div>
@@ -3318,7 +3310,7 @@ export function SettingsAndBillingView() {
               </div>
               {rememberItems.length === 0 ? (
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 py-2">
-                  No Remember alerts yet. Tap "+ New Remember" or tap Remember on any chat message, call, or PK Live Class.
+                  No Remember alerts yet. Tap "+ New Remember" or tap Remember on any chat message or call.
                 </p>
               ) : (
                 <div className="space-y-2 max-h-56 overflow-y-auto">
@@ -4621,7 +4613,7 @@ function BillingAndUserModeSection({
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-1">
-              Chat, Calls, PK Live Class, Offline Compass, SOS &amp; 130+ Language Translation · {trialDays}-day (3-month) free trial, then ${annualPrice}/year ({GOOGLE_PLAY_BILLING_CONFIG.generalSubscription.sku}).
+              Chat, Calls, Offline Compass, SOS &amp; 130+ Language Translation · {trialDays}-day (3-month) free trial, then ${annualPrice}/year ({GOOGLE_PLAY_BILLING_CONFIG.generalSubscription.sku}).
             </p>
           </button>
 

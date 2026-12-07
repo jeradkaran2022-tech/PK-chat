@@ -172,8 +172,7 @@ export const ALL_SCREENS_META: Array<{ id: ScreenId; number: number; title: stri
   { id: 'admin_dashboard', number: 24, title: 'Admin Dashboard', group: 'Administration' },
   { id: 'help_support', number: 25, title: 'Help & Support', group: 'Account' },
   { id: 'status_updates', number: 26, title: 'Updates & Status', group: 'Messaging' },
-  { id: 'class_room', number: 27, title: 'PK Live Class & Whiteboard', group: 'Education' },
-  { id: 'mirror_preview', number: 28, title: 'Mobile Mirror View', group: 'Messaging' },
+  { id: 'mirror_preview', number: 27, title: 'Mobile Mirror View', group: 'Messaging' },
 ];
 
 export interface IntegrationChecklistItem {

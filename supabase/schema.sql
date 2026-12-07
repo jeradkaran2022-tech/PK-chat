@@ -1199,3 +1199,16 @@ begin
   end if;
 end
 $$;
+
+-- ============================================================================
+-- 11. Durable Server State Store (Service-Role Only — Restart/Redeploy Safe)
+-- ============================================================================
+create table if not exists public.pkchat_server_state (
+  state_key text primary key,
+  payload jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.pkchat_server_state enable row level security;
+-- No anon or authenticated policies: accessible strictly via server-side SUPABASE_SERVICE_ROLE_KEY.
+

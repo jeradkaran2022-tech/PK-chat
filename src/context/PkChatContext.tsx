@@ -270,7 +270,6 @@ import {
   autoDeleteCountryEmergencyData,
   clearLegacySosPreseedCaches,
 } from '../lib/countryEmergencyCleanup';
-import { parseClassRoomFromInput } from '../lib/classTranslation';
 import {
   analyzeImageDataUrlForExplicitContent,
   detectExplicitSexualContent,
@@ -1064,9 +1063,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           setOtpError(null);
           setOtpErrorCode(null);
           setOtpStatusMessage('Google Sign-In completed! Loading PK Chat...');
-          const deepClassRoom =
-            typeof window !== 'undefined' ? parseClassRoomFromInput(window.location.href) : null;
-          setActiveScreenState(deepClassRoom ? 'class_room' : 'home');
+          setActiveScreenState('home');
         }
       })
       .catch((err) => {
@@ -1124,9 +1121,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         (seqDone || hasCompleteCloudAccount || (isGoogleOrEmailUser && !inActive3StepFlow)) &&
         (activeScreen === 'splash' || activeScreen === 'welcome' || activeScreen === 'phone_register')
       ) {
-        const deepClassRoom =
-          typeof window !== 'undefined' ? parseClassRoomFromInput(window.location.href) : null;
-        setActiveScreenState(deepClassRoom ? 'class_room' : 'home');
+        setActiveScreenState('home');
       }
     } catch {
       // Storage check skipped safely in restricted iframe previews
@@ -1397,17 +1392,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (seqAlreadyCompleted) {
-          const deepClassRoom =
-            typeof window !== 'undefined' ? parseClassRoomFromInput(window.location.href) : null;
           setActiveScreenState((prev) =>
             prev === 'splash' ||
             prev === 'welcome' ||
             prev === 'phone_register' ||
             prev === 'profile_create' ||
             prev === 'language_select'
-              ? deepClassRoom
-                ? 'class_room'
-                : 'home'
+              ? 'home'
               : prev
           );
         }
@@ -1677,9 +1668,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           } catch {
             // ignore storage errors
           }
-          const deepClassRoom =
-            typeof window !== 'undefined' ? parseClassRoomFromInput(window.location.href) : null;
-          setActiveScreenState(deepClassRoom ? 'class_room' : 'home');
+          setActiveScreenState('home');
         }
       } else {
         setUserAccountLoaded(true);
@@ -3908,7 +3897,6 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       window.localStorage.setItem('pkchat_logged_out_v1', '1');
       window.sessionStorage.removeItem('pk_onboarding_3step_active');
       window.sessionStorage.removeItem('pk_old_user_iris_active');
-      window.sessionStorage.removeItem('pk_pending_live_room_v1');
     } catch {
       // Non-fatal
     }

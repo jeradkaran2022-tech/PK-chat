@@ -3,6 +3,7 @@ import type { ConsentedLocation, EmergencyContact } from '../types/pkchat';
 import { getCachedGpsFix, getFastAccurateGps, saveCachedGpsFix } from '../lib/connectivityAndDnd';
 import { tryReadAndroidBridgeGps } from '../lib/offlineSmsSos';
 import { isVipFounderFreeNumber } from '../lib/subscriptionBilling';
+import { isPreseededNonUserSosNumber } from '../lib/countryEmergencyCleanup';
 import {
   saveSosAlertToSupabase,
   updateSosAlertInSupabase,
@@ -56,24 +57,6 @@ export interface UseCompassAndSosParams {
   }) => Promise<void> | void;
 }
 
-const COUNTRY_PUBLIC_EMERGENCY_NUMBERS: Record<string, string> = {
-  LK: '119',
-  IN: '112',
-  US: '911',
-  CA: '911',
-  GB: '999',
-  AU: '000',
-  SG: '999',
-  MY: '999',
-  AE: '999',
-  SA: '999',
-  QA: '999',
-  KW: '112',
-  JP: '110',
-  DE: '112',
-  FR: '112',
-};
-
 export function normalizeHeadingDegrees(rawDeg: number): number {
   if (!Number.isFinite(rawDeg)) return 0;
   return Math.round(((rawDeg % 360) + 360) % 360) % 360;
@@ -104,31 +87,31 @@ export function isExpiresAtExpired(
 }
 
 /**
- * Sanitizes an emergency call target and strictly enforces that VIP founder
- * numbers are NEVER used or forced for SOS emergency calls.
+ * Sanitizes a personal emergency contact target and strictly enforces that VIP founder
+ * numbers and preseeded public/non-user numbers (such as 119/1998) are NEVER used for SOS.
  */
 export function sanitizeSosEmergencyPhone(phone?: string | null): string | null {
   if (!phone) return null;
   const trimmed = String(phone).trim();
   if (!trimmed) return null;
-  if (isVipFounderFreeNumber(trimmed)) {
+  if (isVipFounderFreeNumber(trimmed) || isPreseededNonUserSosNumber(trimmed)) {
     return null;
   }
   const dialable = trimmed.replace(/[^0-9+*#]/g, '');
   if (dialable.length < 3) return null;
-  if (isVipFounderFreeNumber(dialable)) {
+  if (isVipFounderFreeNumber(dialable) || isPreseededNonUserSosNumber(dialable)) {
     return null;
   }
   return dialable;
 }
 
 /**
- * Picks the highest-priority user-configured emergency contact (excluding any VIP founder number),
- * or falls back to the standard local public emergency number (e.g. 119 for LK, 112 default).
+ * Picks the highest-priority user-configured personal emergency contact (up to 3, excluding
+ * VIP founder numbers and any preseeded non-user numbers). Never falls back to hardcoded 119/1998.
  */
 export function resolveSosEmergencyDialNumber(
   emergencyContacts: EmergencyContact[] = [],
-  countryCode = 'LK',
+  _countryCode?: string,
   preferredNumber?: string
 ): string | null {
   const safePreferred = sanitizeSosEmergencyPhone(preferredNumber);
@@ -140,9 +123,7 @@ export function resolveSosEmergencyDialNumber(
     if (safeContactPhone) return safeContactPhone;
   }
 
-  const normalizedCode = String(countryCode || 'LK').trim().toUpperCase();
-  const publicFallback = COUNTRY_PUBLIC_EMERGENCY_NUMBERS[normalizedCode] || '112';
-  return sanitizeSosEmergencyPhone(publicFallback);
+  return null;
 }
 
 /**

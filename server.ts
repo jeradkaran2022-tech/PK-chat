@@ -31,17 +31,7 @@ import {
   preScreenAdContentSafety,
 } from './src/lib/businessAdsEngine';
 import {
-  buildClassMeetingUrl,
-  evaluateSameLanguagePassThrough,
-  sanitizeClassRoomId,
-  type ClassParticipant,
-  type ClassRoomState,
-  type ClassSubtitleEntry,
-  type WhiteboardStroke,
-} from './src/lib/classTranslation';
-import {
   detectExplicitSexualContent,
-  evaluateClassSafetyContent,
   inspectAttachmentForMalware,
   inspectMagicBytesBuffer,
   isVerifiedOfficialDisasterAgency,
@@ -64,6 +54,101 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const serverStartTime = Date.now();
+
+// Durable server state directory (persists across restarts; mirrored to Supabase when service key is configured)
+const PKCHAT_DATA_DIR = path.resolve(
+  process.env.PKCHAT_DATA_DIR || path.join(process.cwd(), '.pkchat-data')
+);
+const SERVER_SUPABASE_URL = (
+  process.env.SUPABASE_URL ||
+  process.env.VITE_SUPABASE_URL ||
+  'https://qhyicdzlwtfhpaeglxfs.supabase.co'
+).replace(/\/+$/, '');
+const SERVER_SUPABASE_SERVICE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+function ensureDurableDataDir() {
+  try {
+    fs.mkdirSync(PKCHAT_DATA_DIR, { recursive: true });
+  } catch {
+    // Non-fatal on read-only containers
+  }
+}
+ensureDurableDataDir();
+
+function readDurableJson<T>(primaryPath: string, legacyPath?: string): T | null {
+  for (const candidate of [primaryPath, legacyPath].filter((p): p is string => Boolean(p))) {
+    try {
+      if (!fs.existsSync(candidate)) continue;
+      const raw = fs.readFileSync(candidate, 'utf8');
+      if (!raw.trim()) continue;
+      return JSON.parse(raw) as T;
+    } catch {
+      // Try next fallback or start cleanly
+    }
+  }
+  return null;
+}
+
+function writeDurableJsonAtomic(targetPath: string, payload: unknown) {
+  try {
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    const tmpPath = `${targetPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+  } catch {
+    // Non-fatal on read-only containers
+  }
+}
+
+function saveServerStateToSupabase(stateKey: string, payload: unknown): void {
+  if (!SERVER_SUPABASE_SERVICE_KEY || !SERVER_SUPABASE_URL) return;
+  void (async () => {
+    try {
+      await fetch(`${SERVER_SUPABASE_URL}/rest/v1/pkchat_server_state?on_conflict=state_key`, {
+        method: 'POST',
+        headers: {
+          apikey: SERVER_SUPABASE_SERVICE_KEY,
+          Authorization: `Bearer ${SERVER_SUPABASE_SERVICE_KEY}`,
+          'Content-Type': 'application/json',
+          Prefer: 'resolution=merge-duplicates,return=minimal',
+        },
+        body: JSON.stringify({
+          state_key: stateKey,
+          payload,
+          updated_at: new Date().toISOString(),
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+    } catch {
+      // Non-fatal: local durable disk snapshot remains authoritative
+    }
+  })();
+}
+
+async function loadServerStateFromSupabase<T>(stateKey: string): Promise<T | null> {
+  if (!SERVER_SUPABASE_SERVICE_KEY || !SERVER_SUPABASE_URL) return null;
+  try {
+    const res = await fetch(
+      `${SERVER_SUPABASE_URL}/rest/v1/pkchat_server_state?state_key=eq.${encodeURIComponent(stateKey)}&select=payload&limit=1`,
+      {
+        headers: {
+          apikey: SERVER_SUPABASE_SERVICE_KEY,
+          Authorization: `Bearer ${SERVER_SUPABASE_SERVICE_KEY}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(4000),
+      }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) as Array<{ payload?: T }>;
+    if (Array.isArray(rows) && rows[0]?.payload !== undefined) {
+      return rows[0].payload;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -489,56 +574,64 @@ interface ServerQrTokenRecord {
 const qrTokensById = new Map<string, ServerQrTokenRecord>();
 const activeQrTokenIdByUid = new Map<string, string>();
 const qrStreamClients = new Map<string, { res: express.Response; uid: string }>();
-const QR_PERSIST_PATH = path.resolve(process.cwd(), '.pkchat-qr-registry.json');
+const LEGACY_QR_PERSIST_PATH = path.resolve(process.cwd(), '.pkchat-qr-registry.json');
+const QR_PERSIST_PATH = path.join(PKCHAT_DATA_DIR, 'qr-registry.json');
+
+interface PersistedQrRegistry {
+  records?: ServerQrTokenRecord[];
+  activeByUid?: Record<string, string>;
+}
+
+function hydrateQrRegistryPayload(parsed: PersistedQrRegistry | null) {
+  if (!parsed) return;
+  const now = Date.now();
+  if (Array.isArray(parsed.records)) {
+    for (const rec of parsed.records) {
+      if (rec && rec.tokenId && rec.profile?.uid && rec.expiresAtMs > now && !qrTokensById.has(rec.tokenId)) {
+        qrTokensById.set(rec.tokenId, rec);
+      }
+    }
+  }
+  if (parsed.activeByUid && typeof parsed.activeByUid === 'object') {
+    for (const [uid, tokenId] of Object.entries(parsed.activeByUid)) {
+      if (typeof tokenId === 'string' && qrTokensById.has(tokenId) && !activeQrTokenIdByUid.has(uid)) {
+        activeQrTokenIdByUid.set(uid, tokenId);
+      }
+    }
+  }
+}
 
 function loadQrRegistryFromDisk() {
-  try {
-    if (!fs.existsSync(QR_PERSIST_PATH)) return;
-    const raw = fs.readFileSync(QR_PERSIST_PATH, 'utf8');
-    if (!raw.trim()) return;
-    const parsed = JSON.parse(raw) as {
-      records?: ServerQrTokenRecord[];
-      activeByUid?: Record<string, string>;
-    };
-    const now = Date.now();
-    if (Array.isArray(parsed.records)) {
-      for (const rec of parsed.records) {
-        if (rec && rec.tokenId && rec.profile?.uid && rec.expiresAtMs > now) {
-          qrTokensById.set(rec.tokenId, rec);
-        }
-      }
-    }
-    if (parsed.activeByUid && typeof parsed.activeByUid === 'object') {
-      for (const [uid, tokenId] of Object.entries(parsed.activeByUid)) {
-        if (typeof tokenId === 'string' && qrTokensById.has(tokenId)) {
-          activeQrTokenIdByUid.set(uid, tokenId);
-        }
-      }
-    }
-  } catch {
-    // Non-fatal: start fresh if persisted registry is unreadable
-  }
+  const parsed = readDurableJson<PersistedQrRegistry>(QR_PERSIST_PATH, LEGACY_QR_PERSIST_PATH);
+  hydrateQrRegistryPayload(parsed);
 }
 
 let qrPersistTimer: ReturnType<typeof setTimeout> | null = null;
 function scheduleQrPersist() {
   if (qrPersistTimer) clearTimeout(qrPersistTimer);
   qrPersistTimer = setTimeout(() => {
-    try {
-      const payload = {
-        records: Array.from(qrTokensById.values()),
-        activeByUid: Object.fromEntries(activeQrTokenIdByUid.entries()),
-      };
-      const tmpPath = `${QR_PERSIST_PATH}.tmp`;
-      fs.writeFileSync(tmpPath, JSON.stringify(payload), 'utf8');
-      fs.renameSync(tmpPath, QR_PERSIST_PATH);
-    } catch {
-      // ignore disk write failures on read-only containers
+    const now = Date.now();
+    const activeRecords = Array.from(qrTokensById.values()).filter((rec) => rec.expiresAtMs > now);
+    const activeSet = new Set(activeRecords.map((r) => r.tokenId));
+    const activeByUid: Record<string, string> = {};
+    for (const [uid, tokenId] of activeQrTokenIdByUid.entries()) {
+      if (activeSet.has(tokenId)) activeByUid[uid] = tokenId;
     }
+    const payload: PersistedQrRegistry = {
+      records: activeRecords,
+      activeByUid,
+    };
+    writeDurableJsonAtomic(QR_PERSIST_PATH, payload);
+    saveServerStateToSupabase('qr_registry', payload);
   }, 60);
 }
 
 loadQrRegistryFromDisk();
+void loadServerStateFromSupabase<PersistedQrRegistry>('qr_registry').then((remote) => {
+  if (remote) {
+    hydrateQrRegistryPayload(remote);
+  }
+});
 
 function signQrToken(tokenId: string, uid: string, issuedAtMs: number): string {
   return crypto
@@ -1957,17 +2050,17 @@ async function startServer() {
 
       // Automatic Same-Language Pass-Through Detection: bypass translation latency when source & target match
       if (typeof sourceLanguage === 'string' && sourceLanguage.trim()) {
-        const passCheck = evaluateSameLanguagePassThrough(
-          sourceLanguage,
-          resolvedTarget.code,
-          dynamicLanguageCatalog
-        );
-        if (passCheck.isPassThrough) {
+        const srcBase = sourceLanguage.trim().toLowerCase().split(/[-_]/)[0];
+        const tgtBase = resolvedTarget.code.trim().toLowerCase().split(/[-_]/)[0];
+        if (srcBase && srcBase !== 'auto' && srcBase === tgtBase) {
+          const srcLangMeta = dynamicLanguageCatalog.find(
+            (l) => l.code.toLowerCase().split(/[-_]/)[0] === srcBase
+          );
           res.json({
             supported: true,
             passThrough: true,
-            detectedLanguageCode: passCheck.speakerBaseCode,
-            detectedLanguageName: passCheck.speakerLanguageName,
+            detectedLanguageCode: srcBase,
+            detectedLanguageName: srcLangMeta?.name || resolvedTarget.name,
             translatedText: text,
             confidenceScore: 1.0,
             confidenceLevel: 'high',
@@ -2954,6 +3047,50 @@ async function startServer() {
   let masterCoreStrictManualHold = false;
   let rejectedUnofficialAlertsCount = 0;
   const masterCoreAlertVault = new Map<string, MasterCoreVaultAlert>();
+  const DISASTER_VAULT_PERSIST_PATH = path.join(PKCHAT_DATA_DIR, 'disaster-vault.json');
+
+  interface PersistedDisasterVault {
+    strictManualHold?: boolean;
+    rejectedUnofficialAlertsCount?: number;
+    alerts?: MasterCoreVaultAlert[];
+  }
+
+  const hydrateDisasterVaultPayload = (parsed: PersistedDisasterVault | null) => {
+    if (!parsed) return;
+    if (typeof parsed.strictManualHold === 'boolean') {
+      masterCoreStrictManualHold = parsed.strictManualHold;
+    }
+    if (typeof parsed.rejectedUnofficialAlertsCount === 'number' && Number.isFinite(parsed.rejectedUnofficialAlertsCount)) {
+      rejectedUnofficialAlertsCount = Math.max(rejectedUnofficialAlertsCount, parsed.rejectedUnofficialAlertsCount);
+    }
+    if (Array.isArray(parsed.alerts)) {
+      const nowMs = Date.now();
+      for (const item of parsed.alerts) {
+        if (!item?.alertId || masterCoreAlertVault.has(item.alertId)) continue;
+        if (item.expiresAt && Date.parse(item.expiresAt) <= nowMs) continue;
+        masterCoreAlertVault.set(item.alertId, item);
+      }
+    }
+  };
+
+  let disasterVaultPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleDisasterVaultPersist = () => {
+    if (disasterVaultPersistTimer) clearTimeout(disasterVaultPersistTimer);
+    disasterVaultPersistTimer = setTimeout(() => {
+      const payload: PersistedDisasterVault = {
+        strictManualHold: masterCoreStrictManualHold,
+        rejectedUnofficialAlertsCount,
+        alerts: Array.from(masterCoreAlertVault.values()).slice(-250),
+      };
+      writeDurableJsonAtomic(DISASTER_VAULT_PERSIST_PATH, payload);
+      saveServerStateToSupabase('disaster_vault', payload);
+    }, 250);
+  };
+
+  hydrateDisasterVaultPayload(readDurableJson<PersistedDisasterVault>(DISASTER_VAULT_PERSIST_PATH));
+  void loadServerStateFromSupabase<PersistedDisasterVault>('disaster_vault').then((remote) => {
+    if (remote) hydrateDisasterVaultPayload(remote);
+  });
 
   function signMasterCoreAlertSeal(alertId: string, officialSource: string, issuedAt: string): string {
     return crypto
@@ -3031,6 +3168,7 @@ async function startServer() {
         clearedBy: `${MASTER_ADMIN_CORE_ID}_GOV_FILTER_REJECTED`,
       };
       masterCoreAlertVault.set(cleanAlertId, blockedRecord);
+      scheduleDisasterVaultPersist();
       return blockedRecord;
     }
 
@@ -3077,6 +3215,7 @@ async function startServer() {
       if (oldestKey) masterCoreAlertVault.delete(oldestKey);
     }
     masterCoreAlertVault.set(cleanAlertId, record);
+    scheduleDisasterVaultPersist();
     return record;
   }
 
@@ -3427,6 +3566,7 @@ async function startServer() {
         toStatus: globalSecurityState.status,
         detail: `Master Admin Core strict manual clearance hold set to ${strictManualHold}.`,
       });
+      scheduleDisasterVaultPersist();
     }
     res.json({
       adminCoreId: MASTER_ADMIN_CORE_ID,
@@ -3435,65 +3575,95 @@ async function startServer() {
   });
 
   app.post('/api/disasters/master-core/intercept', async (req, res) => {
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    // Custom submitted alert payload is ALWAYS quarantined in Master Admin Core first (never auto-dispatched)
-    if (typeof body.title === 'string' && body.title.trim()) {
-      const hazardRaw = typeof body.hazardType === 'string' ? body.hazardType : 'severe_weather';
-      const validHazards = ['earthquake', 'tsunami', 'flood', 'severe_weather', 'cyclone', 'landslide', 'wildfire'];
-      const hazardType = (validHazards.includes(hazardRaw) ? hazardRaw : 'severe_weather') as MasterCoreVaultAlert['hazardType'];
-      const sevRaw = typeof body.severity === 'string' ? body.severity : 'warning';
-      const validSev = ['advisory', 'watch', 'warning', 'extreme'];
-      const severity = (validSev.includes(sevRaw) ? sevRaw : 'warning') as MasterCoreVaultAlert['severity'];
+    try {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      // Custom submitted alert payload is ALWAYS quarantined in Master Admin Core first (never auto-dispatched)
+      if (typeof body.title === 'string' && body.title.trim()) {
+        const rawHazard = typeof body.hazardType === 'string' ? body.hazardType.trim().toLowerCase() : 'severe_weather';
+        const normalizedHazard = rawHazard === 'hospital' ? 'medical_emergency' : rawHazard;
+        const validHazards: MasterCoreVaultAlert['hazardType'][] = [
+          'earthquake',
+          'tsunami',
+          'flood',
+          'severe_weather',
+          'cyclone',
+          'landslide',
+          'wildfire',
+          'virus_outbreak',
+          'medical_emergency',
+          'health_alert',
+          'nasa_alert',
+          'government_emergency',
+        ];
+        const hazardType: MasterCoreVaultAlert['hazardType'] = validHazards.includes(
+          normalizedHazard as MasterCoreVaultAlert['hazardType']
+        )
+          ? (normalizedHazard as MasterCoreVaultAlert['hazardType'])
+          : 'severe_weather';
+        const sevRaw = typeof body.severity === 'string' ? body.severity : 'warning';
+        const validSev = ['advisory', 'watch', 'warning', 'extreme'];
+        const severity = (validSev.includes(sevRaw) ? sevRaw : 'warning') as MasterCoreVaultAlert['severity'];
 
-      const quarantined = routeAlertToMasterAdminCore(
-        {
-          alertId:
-            typeof body.alertId === 'string' && body.alertId.trim()
-              ? body.alertId.trim()
-              : `core_q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          hazardType,
-          title: body.title,
-          officialSource: typeof body.officialSource === 'string' ? body.officialSource : 'External Sensor Relay',
-          sourceUrl: typeof body.sourceUrl === 'string' ? body.sourceUrl : '',
-          location: typeof body.location === 'string' ? body.location : 'Global Watch Sector',
-          country: typeof body.country === 'string' ? body.country : undefined,
-          regionCode: typeof body.regionCode === 'string' ? body.regionCode : 'GLOBAL',
-          latitude: typeof body.latitude === 'number' ? body.latitude : undefined,
-          longitude: typeof body.longitude === 'number' ? body.longitude : undefined,
-          severity,
-          issuedAt: nowIso(),
-          status: 'active',
-        },
-        { forceHoldInVault: true }
-      );
+        const quarantined = routeAlertToMasterAdminCore(
+          {
+            alertId:
+              typeof body.alertId === 'string' && body.alertId.trim()
+                ? body.alertId.trim()
+                : `core_q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            hazardType,
+            title: body.title,
+            officialSource: typeof body.officialSource === 'string' ? body.officialSource : 'External Sensor Relay',
+            sourceUrl: typeof body.sourceUrl === 'string' ? body.sourceUrl : '',
+            location: typeof body.location === 'string' ? body.location : 'Global Watch Sector',
+            country: typeof body.country === 'string' ? body.country : undefined,
+            regionCode: typeof body.regionCode === 'string' ? body.regionCode : 'GLOBAL',
+            latitude: typeof body.latitude === 'number' ? body.latitude : undefined,
+            longitude: typeof body.longitude === 'number' ? body.longitude : undefined,
+            shelterAdvice: typeof body.shelterAdvice === 'string' ? body.shelterAdvice : undefined,
+            evacuationInstructions:
+              typeof body.evacuationInstructions === 'string' ? body.evacuationInstructions : undefined,
+            severity,
+            issuedAt: nowIso(),
+            status: 'active',
+          },
+          { forceHoldInVault: true }
+        );
 
+        res.json({
+          routedToAdminCoreFirst: true,
+          adminCoreId: MASTER_ADMIN_CORE_ID,
+          alert: quarantined,
+        });
+        return;
+      }
+
+      // Live feed interception requires owner auth if requesting forceHoldInVault=true override
+      const forceHold = Boolean(body.holdForManualClearance);
+      if (forceHold) {
+        const authCheck = await verifyAdminFirebaseToken(req);
+        if (!authCheck.ok) {
+          res.status(authCheck.status).json({ error: authCheck.error });
+          return;
+        }
+      }
+      const { routedRecords, feedErrors } = await ingestGlobalDisasterFeedsIntoMasterCore({
+        forceHoldInVault: forceHold,
+      });
       res.json({
         routedToAdminCoreFirst: true,
         adminCoreId: MASTER_ADMIN_CORE_ID,
-        alert: quarantined,
+        interceptedCount: routedRecords.length,
+        lockedCount: routedRecords.filter((r) => r.routingStage === 'LOCKED_IN_ADMIN_CORE').length,
+        feedErrors,
       });
-      return;
+    } catch (err) {
+      recordServerError(
+        '/api/disasters/master-core/intercept',
+        500,
+        err instanceof Error ? err.message : 'Unexpected alert intercept error'
+      );
+      res.status(500).json({ error: 'Unable to process safety alert interception safely.' });
     }
-
-    // Live feed interception requires owner auth if requesting forceHoldInVault=true override
-    const forceHold = Boolean(body.holdForManualClearance);
-    if (forceHold) {
-      const authCheck = await verifyAdminFirebaseToken(req);
-      if (!authCheck.ok) {
-        res.status(authCheck.status).json({ error: authCheck.error });
-        return;
-      }
-    }
-    const { routedRecords, feedErrors } = await ingestGlobalDisasterFeedsIntoMasterCore({
-      forceHoldInVault: forceHold,
-    });
-    res.json({
-      routedToAdminCoreFirst: true,
-      adminCoreId: MASTER_ADMIN_CORE_ID,
-      interceptedCount: routedRecords.length,
-      lockedCount: routedRecords.filter((r) => r.routingStage === 'LOCKED_IN_ADMIN_CORE').length,
-      feedErrors,
-    });
   });
 
   app.post('/api/disasters/master-core/dispatch', async (req, res) => {
@@ -3535,6 +3705,7 @@ async function startServer() {
       clearedBy: authCheck.email || MASTER_ADMIN_CORE_ID,
     };
     masterCoreAlertVault.set(cleanId, dispatched);
+    scheduleDisasterVaultPersist();
     appendAuditLog({
       actorId: authCheck.email || 'owner',
       action: 'MASTER_CORE_DISASTER_DISPATCHED',
@@ -3566,69 +3737,105 @@ async function startServer() {
       clearedBy: authCheck.email || MASTER_ADMIN_CORE_ID,
     };
     masterCoreAlertVault.set(cleanId, blocked);
+    scheduleDisasterVaultPersist();
     res.json({ blocked: true, adminCoreId: MASTER_ADMIN_CORE_ID, alert: blocked });
   });
 
-  // 7b. Official Public Disaster Feeds Proxy (USGS Earthquakes, NOAA NWS & NASA EONET) — Always Routed via Master Admin Core First
+  // 7b. Official Public Disaster, Hospital & Epidemic Feeds Proxy (USGS, NOAA, NASA EONET & WHO) — Always Routed via Master Admin Core First
   app.get('/api/disasters/official', async (req, res) => {
-    const userLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
-    const userLng = req.query.lng !== undefined ? Number(req.query.lng) : NaN;
-    const userCountry = typeof req.query.country === 'string' ? req.query.country.trim().toLowerCase() : '';
-    const userRegion = typeof req.query.region === 'string' ? req.query.region.trim().toUpperCase() : '';
+    try {
+      const userLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
+      const userLng = req.query.lng !== undefined ? Number(req.query.lng) : NaN;
+      const userCountry = typeof req.query.country === 'string' ? req.query.country.trim().toLowerCase() : '';
+      const userRegion = typeof req.query.region === 'string' ? req.query.region.trim().toUpperCase() : '';
 
-    const { feedErrors } = await ingestGlobalDisasterFeedsIntoMasterCore();
-
-    // Only alerts explicitly cleared/dispatched by JERAD_PRASANTH_MASTER_CORE are released to regional users
-    const nowMs = Date.now();
-    const dispatchedVaultRecords = Array.from(masterCoreAlertVault.values()).filter((rec) => {
-      if (rec.routingStage !== 'VERIFIED_DISPATCHED' || !rec.isVerifiedByAdmin) return false;
-      if (rec.expiresAt && Date.parse(rec.expiresAt) <= nowMs) return false;
-      if (rec.regionCode !== 'GLOBAL' && userRegion && rec.regionCode !== userRegion) {
-        if (!userCountry || (rec.country || '').toLowerCase() !== userCountry) return false;
+      let feedErrors: string[] = [];
+      try {
+        const ingestResult = await ingestGlobalDisasterFeedsIntoMasterCore();
+        feedErrors = ingestResult.feedErrors;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'External official alert feeds temporarily unreachable';
+        feedErrors = [msg];
+        recordServerError('/api/disasters/official', 502, msg);
       }
-      return true;
-    });
 
-    const alerts = dispatchedVaultRecords.map((rec) => formatVaultRecordForClient(rec, userLat, userLng));
+      // Only alerts explicitly cleared/dispatched by JERAD_PRASANTH_MASTER_CORE are released to regional users
+      const nowMs = Date.now();
+      const dispatchedVaultRecords = Array.from(masterCoreAlertVault.values()).filter((rec) => {
+        if (rec.routingStage !== 'VERIFIED_DISPATCHED' || !rec.isVerifiedByAdmin) return false;
+        if (rec.expiresAt && Date.parse(rec.expiresAt) <= nowMs) return false;
+        if (rec.regionCode !== 'GLOBAL' && userRegion && rec.regionCode !== userRegion) {
+          if (!userCountry || (rec.country || '').toLowerCase() !== userCountry) return false;
+        }
+        return true;
+      });
 
-    // Rank area matches first when user coordinates or country provided
-    alerts.sort((a, b) => {
-      const aCountryMatch =
-        userCountry &&
-        (a.location.toLowerCase().includes(userCountry) || (a.country || '').toLowerCase().includes(userCountry));
-      const bCountryMatch =
-        userCountry &&
-        (b.location.toLowerCase().includes(userCountry) || (b.country || '').toLowerCase().includes(userCountry));
-      if (aCountryMatch !== bCountryMatch) return aCountryMatch ? -1 : 1;
-      const aDist = a.distanceKm ?? Number.MAX_SAFE_INTEGER;
-      const bDist = b.distanceKm ?? Number.MAX_SAFE_INTEGER;
-      if (aDist !== bDist) return aDist - bDist;
-      return Date.parse(b.issuedAt) - Date.parse(a.issuedAt);
-    });
+      const alerts = dispatchedVaultRecords.map((rec) => formatVaultRecordForClient(rec, userLat, userLng));
 
-    const lockedCount = Array.from(masterCoreAlertVault.values()).filter(
-      (r) => r.routingStage === 'LOCKED_IN_ADMIN_CORE'
-    ).length;
+      // Rank area matches first when user coordinates or country provided
+      alerts.sort((a, b) => {
+        const aCountryMatch =
+          userCountry &&
+          (a.location.toLowerCase().includes(userCountry) || (a.country || '').toLowerCase().includes(userCountry));
+        const bCountryMatch =
+          userCountry &&
+          (b.location.toLowerCase().includes(userCountry) || (b.country || '').toLowerCase().includes(userCountry));
+        if (aCountryMatch !== bCountryMatch) return aCountryMatch ? -1 : 1;
+        const aDist = a.distanceKm ?? Number.MAX_SAFE_INTEGER;
+        const bDist = b.distanceKm ?? Number.MAX_SAFE_INTEGER;
+        if (aDist !== bDist) return aDist - bDist;
+        return Date.parse(b.issuedAt) - Date.parse(a.issuedAt);
+      });
 
-    res.json({
-      alerts,
-      verifiedGovOnly: true,
-      rejectedUnofficialSourcesCount: rejectedUnofficialAlertsCount,
-      sourcesChecked: [
-        'USGS Earthquake Hazards Program',
-        'NOAA National Weather Service',
-        'NASA EONET Earth Observatory',
-        'WHO Disease Outbreak News',
-      ],
-      masterCoreRouting: {
-        adminCoreId: MASTER_ADMIN_CORE_ID,
-        interceptedFirst: true,
-        strictManualHold: masterCoreStrictManualHold,
-        vaultLockedCount: lockedCount,
-      },
-      feedErrors,
-      fetchedAt: new Date().toISOString(),
-    });
+      const lockedCount = Array.from(masterCoreAlertVault.values()).filter(
+        (r) => r.routingStage === 'LOCKED_IN_ADMIN_CORE'
+      ).length;
+
+      res.json({
+        alerts,
+        verifiedGovOnly: true,
+        rejectedUnofficialSourcesCount: rejectedUnofficialAlertsCount,
+        sourcesChecked: [
+          'USGS Earthquake Hazards Program',
+          'NOAA National Weather Service',
+          'NASA EONET Earth Observatory',
+          'WHO Disease Outbreak News',
+        ],
+        masterCoreRouting: {
+          adminCoreId: MASTER_ADMIN_CORE_ID,
+          interceptedFirst: true,
+          strictManualHold: masterCoreStrictManualHold,
+          vaultLockedCount: lockedCount,
+        },
+        feedErrors,
+        fetchedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      recordServerError(
+        '/api/disasters/official',
+        500,
+        err instanceof Error ? err.message : 'Official alerts feed handler error'
+      );
+      res.status(200).json({
+        alerts: [],
+        verifiedGovOnly: true,
+        rejectedUnofficialSourcesCount: rejectedUnofficialAlertsCount,
+        sourcesChecked: [
+          'USGS Earthquake Hazards Program',
+          'NOAA National Weather Service',
+          'NASA EONET Earth Observatory',
+          'WHO Disease Outbreak News',
+        ],
+        masterCoreRouting: {
+          adminCoreId: MASTER_ADMIN_CORE_ID,
+          interceptedFirst: true,
+          strictManualHold: masterCoreStrictManualHold,
+          vaultLockedCount: 0,
+        },
+        feedErrors: ['Safety alert feed temporarily unavailable; cached alerts will resume shortly.'],
+        fetchedAt: new Date().toISOString(),
+      });
+    }
   });
 
   app.post('/api/disasters/verify-source', (req, res) => {
@@ -4939,12 +5146,21 @@ async function startServer() {
   // =========================================================================
   // Resumable Chunked Large Media Relay (Up to 2 GB / 4-Hour Video Support)
   // =========================================================================
-  const MEDIA_RELAY_DIR = path.join(os.tmpdir(), 'pkchat-media-relay');
+  const MEDIA_RELAY_DIR = path.resolve(
+    process.env.PKCHAT_MEDIA_DIR || path.join(PKCHAT_DATA_DIR, 'media-relay')
+  );
+  const MEDIA_REGISTRY_PATH = path.join(PKCHAT_DATA_DIR, 'media-registry.json');
   try {
     fs.mkdirSync(MEDIA_RELAY_DIR, { recursive: true });
   } catch {
     // Directory creation checked again when initializing upload sessions
   }
+
+  const isInsideMediaRelayDir = (candidatePath: string): boolean => {
+    if (!candidatePath || typeof candidatePath !== 'string') return false;
+    const resolved = path.resolve(candidatePath);
+    return resolved.startsWith(MEDIA_RELAY_DIR + path.sep);
+  };
 
   const MEDIA_CHUNK_SIZE_BYTES = 2 * 1024 * 1024;
   const MEDIA_RETENTION_MS = 4 * 60 * 60_000;
@@ -4975,8 +5191,66 @@ async function startServer() {
     createdAtMs: number;
   }
 
+  interface PersistedMediaRegistry {
+    sessions?: MediaUploadSession[];
+    completed?: CompletedMediaRecord[];
+  }
+
   const mediaUploadSessions = new Map<string, MediaUploadSession>();
   const completedMediaById = new Map<string, CompletedMediaRecord>();
+
+  let mediaRegistryPersistTimer: ReturnType<typeof setTimeout> | null = null;
+  const scheduleMediaRegistryPersist = () => {
+    if (mediaRegistryPersistTimer) clearTimeout(mediaRegistryPersistTimer);
+    mediaRegistryPersistTimer = setTimeout(() => {
+      const payload: PersistedMediaRegistry = {
+        sessions: Array.from(mediaUploadSessions.values()),
+        completed: Array.from(completedMediaById.values()),
+      };
+      writeDurableJsonAtomic(MEDIA_REGISTRY_PATH, payload);
+      saveServerStateToSupabase('media_registry', payload);
+    }, 250);
+  };
+
+  const hydrateMediaRegistryPayload = (parsed: PersistedMediaRegistry | null) => {
+    if (!parsed) return;
+    const now = Date.now();
+    if (Array.isArray(parsed.sessions)) {
+      for (const sess of parsed.sessions) {
+        if (
+          !sess?.uploadId ||
+          !sess.filePath ||
+          mediaUploadSessions.has(sess.uploadId) ||
+          now - sess.updatedAtMs > MEDIA_RETENTION_MS ||
+          !isInsideMediaRelayDir(sess.filePath) ||
+          !fs.existsSync(sess.filePath)
+        ) {
+          continue;
+        }
+        mediaUploadSessions.set(sess.uploadId, sess);
+      }
+    }
+    if (Array.isArray(parsed.completed)) {
+      for (const rec of parsed.completed) {
+        if (
+          !rec?.mediaId ||
+          !rec.filePath ||
+          completedMediaById.has(rec.mediaId) ||
+          now - rec.createdAtMs > MEDIA_RETENTION_MS ||
+          !isInsideMediaRelayDir(rec.filePath) ||
+          !fs.existsSync(rec.filePath)
+        ) {
+          continue;
+        }
+        completedMediaById.set(rec.mediaId, rec);
+      }
+    }
+  };
+
+  hydrateMediaRegistryPayload(readDurableJson<PersistedMediaRegistry>(MEDIA_REGISTRY_PATH));
+  void loadServerStateFromSupabase<PersistedMediaRegistry>('media_registry').then((remote) => {
+    if (remote) hydrateMediaRegistryPayload(remote);
+  });
 
   const signMediaUploadToken = (uploadId: string, uid: string): string =>
     crypto
@@ -4993,17 +5267,24 @@ async function startServer() {
 
   const cleanupExpiredMediaRelayFiles = () => {
     const now = Date.now();
+    let changed = false;
     for (const [id, sess] of mediaUploadSessions.entries()) {
       if (now - sess.updatedAtMs > MEDIA_RETENTION_MS) {
         mediaUploadSessions.delete(id);
-        fs.promises.unlink(sess.filePath).catch(() => {});
+        changed = true;
+        if (isInsideMediaRelayDir(sess.filePath)) {
+          fs.promises.unlink(sess.filePath).catch(() => {});
+        }
       }
     }
     let totalBytes = 0;
     for (const [id, rec] of completedMediaById.entries()) {
       if (now - rec.createdAtMs > MEDIA_RETENTION_MS) {
         completedMediaById.delete(id);
-        fs.promises.unlink(rec.filePath).catch(() => {});
+        changed = true;
+        if (isInsideMediaRelayDir(rec.filePath)) {
+          fs.promises.unlink(rec.filePath).catch(() => {});
+        }
       } else {
         totalBytes += rec.sizeBytes;
       }
@@ -5012,9 +5293,15 @@ async function startServer() {
       for (const [id, rec] of completedMediaById.entries()) {
         if (totalBytes <= MEDIA_MAX_STORAGE_CAP_BYTES) break;
         completedMediaById.delete(id);
+        changed = true;
         totalBytes -= rec.sizeBytes;
-        fs.promises.unlink(rec.filePath).catch(() => {});
+        if (isInsideMediaRelayDir(rec.filePath)) {
+          fs.promises.unlink(rec.filePath).catch(() => {});
+        }
       }
+    }
+    if (changed) {
+      scheduleMediaRegistryPersist();
     }
   };
 
@@ -5104,6 +5391,7 @@ async function startServer() {
       createdAtMs: nowMs,
       updatedAtMs: nowMs,
     });
+    scheduleMediaRegistryPersist();
 
     res.json({
       uploadId,
@@ -5180,12 +5468,20 @@ async function startServer() {
         );
         if (!deepScan.safe) {
           mediaUploadSessions.delete(uploadId);
-          fs.promises.unlink(session.filePath).catch(() => {});
+          scheduleMediaRegistryPersist();
+          if (isInsideMediaRelayDir(session.filePath)) {
+            fs.promises.unlink(session.filePath).catch(() => {});
+          }
           res.status(400).json({
             error: deepScan.blockedReason || 'Blocked by Cyber Shield Magic-Byte inspection.',
           });
           return;
         }
+      }
+
+      if (!isInsideMediaRelayDir(session.filePath)) {
+        res.status(400).json({ error: 'Invalid media relay file path.' });
+        return;
       }
 
       let handle: fs.promises.FileHandle | null = null;
@@ -5194,6 +5490,7 @@ async function startServer() {
         await handle.write(buf, 0, buf.length, offset);
         session.bytesReceived += buf.length;
         session.updatedAtMs = Date.now();
+        scheduleMediaRegistryPersist();
         res.json({
           ok: true,
           bytesReceived: session.bytesReceived,
@@ -5230,6 +5527,10 @@ async function startServer() {
     const mediaId = `med_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
     const ext = path.extname(session.fileName).replace(/[^a-zA-Z0-9.]/g, '').slice(0, 12);
     const finalPath = path.join(MEDIA_RELAY_DIR, `${mediaId}${ext}`);
+    if (!isInsideMediaRelayDir(session.filePath) || !isInsideMediaRelayDir(finalPath)) {
+      res.status(400).json({ error: 'Invalid media storage path.' });
+      return;
+    }
     try {
       await fs.promises.rename(session.filePath, finalPath);
     } catch {
@@ -5248,6 +5549,7 @@ async function startServer() {
       filePath: finalPath,
       createdAtMs: Date.now(),
     });
+    scheduleMediaRegistryPersist();
 
     res.json({
       mediaId,
@@ -5269,7 +5571,10 @@ async function startServer() {
       return;
     }
     mediaUploadSessions.delete(session.uploadId);
-    fs.promises.unlink(session.filePath).catch(() => {});
+    scheduleMediaRegistryPersist();
+    if (isInsideMediaRelayDir(session.filePath)) {
+      fs.promises.unlink(session.filePath).catch(() => {});
+    }
     res.json({ ok: true });
   });
 
@@ -5280,7 +5585,7 @@ async function startServer() {
       return;
     }
     const rec = completedMediaById.get(mediaId);
-    if (!rec) {
+    if (!rec || !isInsideMediaRelayDir(rec.filePath)) {
       res.status(404).json({ error: 'Media file not found or expired from relay cache.' });
       return;
     }
@@ -5289,6 +5594,7 @@ async function startServer() {
       stats = await fs.promises.stat(rec.filePath);
     } catch {
       completedMediaById.delete(mediaId);
+      scheduleMediaRegistryPersist();
       res.status(404).json({ error: 'Media file unavailable on disk.' });
       return;
     }
@@ -5334,628 +5640,10 @@ async function startServer() {
   });
 
   // =========================================================================
-  // Dual-Mode PK Live Class Education & Whiteboard + Pass-Through Sync
-  // =========================================================================
-  const classRoomsById = new Map<string, ClassRoomState>();
-  const classHostTokensByRoomId = new Map<string, string>();
-  const classSseClients = new Map<string, Set<express.Response>>();
-
-  const broadcastClassEvent = (roomId: string, eventName: string, data: unknown) => {
-    const clients = classSseClients.get(roomId);
-    if (!clients || clients.size === 0) return;
-    const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const clientRes of clients) {
-      try {
-        clientRes.write(payload);
-      } catch {
-        // Closed client streams will clean up on 'close'
-      }
-    }
-  };
-
-  const isClassRoomExpired = (room: ClassRoomState): boolean =>
-    typeof room.expiresAtMs === 'number' && room.expiresAtMs <= Date.now();
-
-  const isAuthorizedClassHost = (req: express.Request, room: ClassRoomState): boolean => {
-    const headerToken =
-      typeof req.headers['x-class-host-token'] === 'string'
-        ? req.headers['x-class-host-token'].trim()
-        : '';
-    const bodyToken =
-      typeof (req.body as { hostAccessToken?: unknown } | undefined)?.hostAccessToken === 'string'
-        ? ((req.body as { hostAccessToken: string }).hostAccessToken || '').trim()
-        : '';
-    const candidate = headerToken || bodyToken;
-    const expected = classHostTokensByRoomId.get(room.roomId);
-    if (!candidate || !expected) return false;
-    const a = Buffer.from(candidate, 'utf8');
-    const b = Buffer.from(expected, 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  };
-
-  const ensureClassRoom = (
-    rawRoomId?: string | null,
-    opts?: {
-      title?: string;
-      hostUid?: string;
-      hostName?: string;
-      teacherLanguage?: string;
-      ttlMs?: number;
-    }
-  ): { room: ClassRoomState; createdNow: boolean; hostAccessToken: string } => {
-    const roomId = sanitizeClassRoomId(rawRoomId);
-    const existing = classRoomsById.get(roomId);
-    if (existing) {
-      const token = classHostTokensByRoomId.get(roomId) || crypto.randomBytes(16).toString('hex');
-      classHostTokensByRoomId.set(roomId, token);
-      return { room: existing, createdNow: false, hostAccessToken: token };
-    }
-
-    const nowMs = Date.now();
-    const nowIsoStr = new Date(nowMs).toISOString();
-    const ttlMs =
-      typeof opts?.ttlMs === 'number' && Number.isFinite(opts.ttlMs)
-        ? Math.max(10, Math.min(24 * 60 * 60_000, opts.ttlMs))
-        : 4 * 60 * 60_000;
-    const expiresAtMs = nowMs + ttlMs;
-    const hostUid = (opts?.hostUid || 'host_teacher').trim().slice(0, 128) || 'host_teacher';
-    const hostName = (opts?.hostName || 'Instructor').trim().slice(0, 80) || 'Instructor';
-    const teacherLang = (opts?.teacherLanguage || 'en').trim().slice(0, 16) || 'en';
-    const hostAccessToken = crypto.randomBytes(16).toString('hex');
-    const created: ClassRoomState = {
-      roomId,
-      title: (opts?.title || 'PK Chat Live Class & Whiteboard').trim().slice(0, 120),
-      meetingUrl: buildClassMeetingUrl(roomId),
-      deepLinkUri: `pkchat://class/${roomId}`,
-      hostUid,
-      hostName,
-      teacherLanguage: teacherLang,
-      mediaTier: '4k_uhd',
-      expiresAtMs,
-      expiresAt: new Date(expiresAtMs).toISOString(),
-      isLocked: false,
-      screenShareProtected: true,
-      participants: [
-        {
-          uid: hostUid,
-          name: hostName,
-          role: 'teacher',
-          preferredLanguage: teacherLang,
-          handRaised: false,
-          joinedAt: nowIsoStr,
-        },
-      ],
-      strokes: [],
-      subtitles: [],
-      createdAt: nowIsoStr,
-      updatedAt: nowIsoStr,
-    };
-    if (classRoomsById.size > 300) {
-      const oldestKey = classRoomsById.keys().next().value;
-      if (oldestKey) {
-        classRoomsById.delete(oldestKey);
-        classHostTokensByRoomId.delete(oldestKey);
-      }
-    }
-    classRoomsById.set(roomId, created);
-    classHostTokensByRoomId.set(roomId, hostAccessToken);
-    return { room: created, createdNow: true, hostAccessToken };
-  };
-
-  app.post('/api/class/pass-through-check', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const teacherLanguage = String(body.teacherLanguage || 'en');
-    const studentLanguage = String(body.studentLanguage || 'en');
-    const decision = evaluateSameLanguagePassThrough(
-      teacherLanguage,
-      studentLanguage,
-      dynamicLanguageCatalog
-    );
-    res.json({
-      ...decision,
-      supportedLanguagesCount: dynamicLanguageCatalog.filter((l) => l.supported).length,
-    });
-  });
-
-  app.post('/api/class/create', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const customSlug = typeof body.roomId === 'string' && body.roomId.trim()
-      ? sanitizeClassRoomId(body.roomId)
-      : `pkc-${crypto.randomBytes(3).toString('hex')}`;
-    const ttlMs =
-      typeof body.ttlMs === 'number'
-        ? body.ttlMs
-        : typeof body.durationMinutes === 'number'
-          ? body.durationMinutes * 60_000
-          : undefined;
-
-    if (classRoomsById.has(customSlug)) {
-      const existing = classRoomsById.get(customSlug)!;
-      if (isClassRoomExpired(existing)) {
-        classRoomsById.delete(customSlug);
-        classHostTokensByRoomId.delete(customSlug);
-      }
-    }
-
-    const { room, hostAccessToken } = ensureClassRoom(customSlug, {
-      title: typeof body.title === 'string' ? body.title : 'PK Chat Online Class',
-      hostUid: typeof body.hostUid === 'string' ? body.hostUid : 'host_teacher',
-      hostName: typeof body.hostName === 'string' ? body.hostName : 'Teacher',
-      teacherLanguage: typeof body.teacherLanguage === 'string' ? body.teacherLanguage : 'ta',
-      ttlMs,
-    });
-
-    res.json({
-      roomId: room.roomId,
-      meetingUrl: room.meetingUrl,
-      deepLinkUri: room.deepLinkUri,
-      webJoinUrl: `/?classRoom=${encodeURIComponent(room.roomId)}`,
-      hostAccessToken,
-      expiresAt: room.expiresAt,
-      room,
-    });
-  });
-
-  app.get('/api/class/:roomId', (req, res) => {
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired. Create a new room.' });
-      return;
-    }
-    res.json({
-      room,
-      supportedLanguagesCount: dynamicLanguageCatalog.filter((l) => l.supported).length,
-    });
-  });
-
-  app.post('/api/class/:roomId/join', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const role: ClassParticipant['role'] = body.role === 'teacher' ? 'teacher' : 'student';
-    const uid = String(body.uid || `guest_${crypto.randomBytes(3).toString('hex')}`).trim().slice(0, 128);
-    const name = String(body.name || 'Student').trim().slice(0, 80) || 'Student';
-    const preferredLanguage = String(body.preferredLanguage || 'en').trim().slice(0, 16) || 'en';
-
-    const { room, createdNow, hostAccessToken } = ensureClassRoom(req.params.roomId, {
-      hostUid: role === 'teacher' ? uid : 'host_teacher',
-      hostName: role === 'teacher' ? name : 'Instructor',
-      teacherLanguage: role === 'teacher' ? preferredLanguage : 'en',
-    });
-
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired. Create a new room.' });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const isHostCaller = createdNow || uid === room.hostUid || isAuthorizedClassHost(req, room);
-
-    if (role === 'teacher') {
-      if (!isHostCaller) {
-        res.status(403).json({
-          error: 'Only the class host may claim Teacher role inside an active room.',
-        });
-        return;
-      }
-      room.teacherLanguage = preferredLanguage;
-      room.hostName = name;
-    }
-
-    const idx = room.participants.findIndex((p) => p.uid === uid);
-    const participant: ClassParticipant = {
-      uid,
-      name,
-      role,
-      preferredLanguage,
-      handRaised: idx >= 0 ? room.participants[idx].handRaised : false,
-      joinedAt: idx >= 0 ? room.participants[idx].joinedAt : nowIso,
-    };
-    if (idx >= 0) {
-      room.participants[idx] = participant;
-    } else {
-      room.participants.push(participant);
-    }
-    room.updatedAt = nowIso;
-
-    const passThrough = evaluateSameLanguagePassThrough(
-      room.teacherLanguage,
-      preferredLanguage,
-      dynamicLanguageCatalog
-    );
-    broadcastClassEvent(room.roomId, 'participant_joined', {
-      participant,
-      teacherLanguage: room.teacherLanguage,
-      participantCount: room.participants.length,
-    });
-    res.json({
-      room,
-      participant,
-      passThrough,
-      ...(createdNow && role === 'teacher' ? { hostAccessToken } : {}),
-    });
-  });
-
-  app.post('/api/class/:roomId/leave', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const uid = String(body.uid || '').trim();
-    const room = classRoomsById.get(sanitizeClassRoomId(req.params.roomId));
-    if (!room) {
-      res.json({ ok: true, participants: [] });
-      return;
-    }
-    if (uid) {
-      room.participants = room.participants.filter((p) => p.uid !== uid);
-      room.updatedAt = new Date().toISOString();
-      broadcastClassEvent(room.roomId, 'participant_left', {
-        uid,
-        participants: room.participants,
-        participantCount: room.participants.length,
-      });
-    }
-    res.json({ ok: true, participants: room.participants });
-  });
-
-  app.post('/api/class/:roomId/hand', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    const uid = String(body.uid || '').trim();
-    const handRaised = Boolean(body.handRaised);
-    const target = room.participants.find((p) => p.uid === uid);
-    if (target) {
-      target.handRaised = handRaised;
-    }
-    room.updatedAt = new Date().toISOString();
-    broadcastClassEvent(room.roomId, 'hand_raised', { uid, handRaised, participants: room.participants });
-    res.json({ ok: true, handRaised, participants: room.participants });
-  });
-
-  app.post('/api/class/:roomId/lock', (req, res) => {
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    if (!isAuthorizedClassHost(req, room)) {
-      res.status(403).json({ error: 'Only the host can lock or unlock the classroom whiteboard.' });
-      return;
-    }
-    room.isLocked = Boolean((req.body as { locked?: unknown } | undefined)?.locked);
-    room.updatedAt = new Date().toISOString();
-    broadcastClassEvent(room.roomId, 'class_lock_changed', { isLocked: room.isLocked });
-    res.json({ ok: true, isLocked: room.isLocked, room });
-  });
-
-  app.post('/api/class/:roomId/host-action', (req, res) => {
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    if (!isAuthorizedClassHost(req, room)) {
-      res.status(403).json({ error: 'Only the class host can manage participants or end the class.' });
-      return;
-    }
-    const body = (req.body || {}) as Record<string, unknown>;
-    const action = String(body.action || '').trim();
-    const targetUid = String(body.targetUid || '').trim();
-    const nowIso = new Date().toISOString();
-
-    if (action === 'mute_all') {
-      room.participants = room.participants.map((p) =>
-        p.uid === room.hostUid || p.role === 'teacher' ? p : { ...p, muted: true }
-      );
-      room.updatedAt = nowIso;
-      broadcastClassEvent(room.roomId, 'host_mute_updated', {
-        targetUid: null,
-        muteAll: true,
-        muted: true,
-        participants: room.participants,
-      });
-      res.json({ ok: true, action, participants: room.participants });
-      return;
-    }
-
-    if (action === 'unmute_all') {
-      room.participants = room.participants.map((p) => ({ ...p, muted: false }));
-      room.updatedAt = nowIso;
-      broadcastClassEvent(room.roomId, 'host_mute_updated', {
-        targetUid: null,
-        muteAll: true,
-        muted: false,
-        participants: room.participants,
-      });
-      res.json({ ok: true, action, participants: room.participants });
-      return;
-    }
-
-    if (action === 'mute_participant' || action === 'unmute_participant') {
-      const nextMuted = action === 'mute_participant';
-      room.participants = room.participants.map((p) =>
-        p.uid === targetUid ? { ...p, muted: nextMuted } : p
-      );
-      room.updatedAt = nowIso;
-      broadcastClassEvent(room.roomId, 'host_mute_updated', {
-        targetUid,
-        muteAll: false,
-        muted: nextMuted,
-        participants: room.participants,
-      });
-      res.json({ ok: true, action, targetUid, muted: nextMuted, participants: room.participants });
-      return;
-    }
-
-    if (action === 'lower_all_hands' || action === 'lower_hand') {
-      room.participants = room.participants.map((p) =>
-        action === 'lower_all_hands' || p.uid === targetUid ? { ...p, handRaised: false } : p
-      );
-      room.updatedAt = nowIso;
-      broadcastClassEvent(room.roomId, 'hand_raised', {
-        uid: action === 'lower_all_hands' ? null : targetUid,
-        handRaised: false,
-        participants: room.participants,
-      });
-      res.json({ ok: true, action, targetUid, participants: room.participants });
-      return;
-    }
-
-    if (action === 'remove_participant') {
-      room.participants = room.participants.filter((p) => p.uid !== targetUid);
-      room.updatedAt = nowIso;
-      broadcastClassEvent(room.roomId, 'participant_left', {
-        uid: targetUid,
-        participants: room.participants,
-        participantCount: room.participants.length,
-      });
-      broadcastClassEvent(room.roomId, 'participant_removed', {
-        uid: targetUid,
-        participants: room.participants,
-      });
-      res.json({ ok: true, action, targetUid, participants: room.participants });
-      return;
-    }
-
-    if (action === 'end_class') {
-      room.participants = [];
-      room.isLocked = false;
-      room.updatedAt = nowIso;
-      broadcastClassEvent(room.roomId, 'class_ended', {
-        roomId: room.roomId,
-        endedBy: room.hostName,
-        endedAt: nowIso,
-      });
-      res.json({ ok: true, action, roomId: room.roomId, endedAt: nowIso });
-      return;
-    }
-
-    res.status(400).json({ error: 'Unsupported host action.' });
-  });
-
-  app.post('/api/class/:roomId/stroke', (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    if (room.isLocked && !isAuthorizedClassHost(req, room)) {
-      res.status(403).json({ error: 'Whiteboard drawing is locked by the class host.' });
-      return;
-    }
-    const rawPoints = Array.isArray(body.points) ? body.points : [];
-    const points = rawPoints
-      .filter((pt): pt is { x: number; y: number } => Boolean(pt && typeof pt.x === 'number' && typeof pt.y === 'number'))
-      .slice(0, 600);
-
-    if (points.length === 0) {
-      res.status(400).json({ error: 'At least one whiteboard coordinate point is required.' });
-      return;
-    }
-
-    const tool =
-      body.tool === 'highlighter' || body.tool === 'eraser' ? body.tool : 'pen';
-    const stroke: WhiteboardStroke = {
-      strokeId: `stk_${crypto.randomBytes(5).toString('hex')}`,
-      authorUid: String(body.authorUid || 'participant').slice(0, 128),
-      authorName: String(body.authorName || 'Presenter').slice(0, 80),
-      tool,
-      color: String(body.color || '#0F172A').slice(0, 24),
-      width: Math.max(1, Math.min(36, Number(body.width || 4))),
-      points,
-      createdAt: new Date().toISOString(),
-    };
-
-    room.strokes.push(stroke);
-    if (room.strokes.length > 500) {
-      room.strokes = room.strokes.slice(-500);
-    }
-    room.updatedAt = stroke.createdAt;
-    broadcastClassEvent(room.roomId, 'whiteboard_stroke', stroke);
-    res.json({ stroke, totalStrokes: room.strokes.length });
-  });
-
-  app.post('/api/class/:roomId/whiteboard/undo', (req, res) => {
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    if (!isAuthorizedClassHost(req, room)) {
-      res.status(403).json({ error: 'Host authorization required to undo whiteboard strokes.' });
-      return;
-    }
-    const removed = room.strokes.pop() || null;
-    room.updatedAt = new Date().toISOString();
-    broadcastClassEvent(room.roomId, 'whiteboard_undo', {
-      removedStrokeId: removed?.strokeId || null,
-      strokes: room.strokes,
-    });
-    res.json({ ok: true, removedStrokeId: removed?.strokeId || null, strokes: room.strokes });
-  });
-
-  app.post('/api/class/:roomId/whiteboard/clear', (req, res) => {
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    if (!isAuthorizedClassHost(req, room)) {
-      res.status(403).json({ error: 'Host authorization required to clear the classroom whiteboard.' });
-      return;
-    }
-    room.strokes = [];
-    room.updatedAt = new Date().toISOString();
-    broadcastClassEvent(room.roomId, 'whiteboard_cleared', { clearedAt: room.updatedAt });
-    res.json({ ok: true, strokes: [] });
-  });
-
-  app.post('/api/class/:roomId/subtitle', async (req, res) => {
-    const body = (req.body || {}) as Record<string, unknown>;
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    const rawInputText = String(body.text || '').trim().slice(0, 2000);
-    if (!rawInputText) {
-      res.status(400).json({ error: 'Subtitle text is required.' });
-      return;
-    }
-    const safetyGuard = evaluateClassSafetyContent(rawInputText);
-    if (!safetyGuard.safe) {
-      broadcastClassEvent(room.roomId, 'class_safety_blackout', {
-        reason: safetyGuard.reason,
-        matchedCategory: safetyGuard.matchedCategory,
-        triggeredAt: new Date().toISOString(),
-      });
-      res.status(403).json({
-        blackoutTriggered: true,
-        error: safetyGuard.reason,
-      });
-      return;
-    }
-    const firewall = sanitizeVoiceAndSubtitleText(rawInputText);
-    if (!firewall.safe || !firewall.sanitized) {
-      res.status(400).json({ error: firewall.blockedReason || 'Blocked by Live Subtitle Firewall.' });
-      return;
-    }
-    const text = firewall.sanitized;
-
-    const speakerUid = String(body.speakerUid || room.hostUid).slice(0, 128);
-    const speakerName = String(body.speakerName || room.hostName).slice(0, 80);
-    const speakerLanguageCode = String(body.speakerLanguageCode || room.teacherLanguage || 'en').trim();
-    const listenerLanguageCode = String(body.listenerLanguageCode || speakerLanguageCode).trim();
-
-    const passDecision = evaluateSameLanguagePassThrough(
-      speakerLanguageCode,
-      listenerLanguageCode,
-      dynamicLanguageCatalog
-    );
-
-    let translatedText = text;
-    if (!passDecision.isPassThrough && process.env.GEMINI_API_KEY) {
-      const cacheKey = `cls::${listenerLanguageCode.toLowerCase()}::${speakerLanguageCode.toLowerCase()}::${text}`;
-      const hit = translationCache.get(cacheKey);
-      if (hit && hit.expiresAt > Date.now() && typeof hit.payload.translatedText === 'string') {
-        translatedText = hit.payload.translatedText;
-      } else {
-        try {
-          const { text: rawOut } = await translateWithModelResilience(
-            `Translate this live classroom sentence cleanly from ${passDecision.speakerLanguageName} into ${passDecision.listenerLanguageName}. Preserve numbers and educational terms accurately.\nSentence: ${text}`,
-            {
-              systemInstruction: 'Return only JSON {"translatedText":"..."}.',
-              responseMimeType: 'application/json',
-              responseSchema: {
-                type: Type.OBJECT,
-                properties: { translatedText: { type: Type.STRING } },
-                required: ['translatedText'],
-              },
-            }
-          );
-          const parsed = JSON.parse(rawOut.trim()) as { translatedText?: string };
-          if (parsed.translatedText?.trim()) {
-            translatedText = parsed.translatedText.trim();
-            pruneExpiredMap(translationCache, 1500);
-            translationCache.set(cacheKey, {
-              payload: { translatedText },
-              expiresAt: Date.now() + 60 * 60 * 1000,
-            });
-          }
-        } catch {
-          translatedText = text;
-        }
-      }
-    }
-
-    const subtitle: ClassSubtitleEntry = {
-      id: `sub_${crypto.randomBytes(5).toString('hex')}`,
-      speakerUid,
-      speakerName,
-      speakerLanguageCode,
-      listenerLanguageCode,
-      originalText: text,
-      translatedText,
-      isPassThrough: passDecision.isPassThrough,
-      lipSyncLatencyMs: passDecision.estimatedLatencyMs,
-      createdAt: new Date().toISOString(),
-    };
-
-    room.subtitles.push(subtitle);
-    if (room.subtitles.length > 50) {
-      room.subtitles = room.subtitles.slice(-50);
-    }
-    room.updatedAt = subtitle.createdAt;
-
-    broadcastClassEvent(room.roomId, 'class_subtitle', subtitle);
-    res.json({ subtitle, passThrough: passDecision });
-  });
-
-  app.get('/api/class/:roomId/stream', (req, res) => {
-    const { room } = ensureClassRoom(req.params.roomId);
-    if (isClassRoomExpired(room)) {
-      res.status(410).json({ error: 'This time-limited class link has expired.' });
-      return;
-    }
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
-
-    let bucket = classSseClients.get(room.roomId);
-    if (!bucket) {
-      bucket = new Set();
-      classSseClients.set(room.roomId, bucket);
-    }
-    bucket.add(res);
-
-    res.write(
-      `event: class_snapshot\ndata: ${JSON.stringify({ room })}\n\n`
-    );
-
-    const pingId = setInterval(() => {
-      try {
-        res.write(': keepalive\n\n');
-      } catch {
-        // Ignore write error on closing socket
-      }
-    }, 25_000);
-
-    req.on('close', () => {
-      clearInterval(pingId);
-      const current = classSseClients.get(room.roomId);
-      current?.delete(res);
-      if (current && current.size === 0) {
-        classSseClients.delete(room.roomId);
-      }
-    });
-  });
-
-  // =========================================================================
   // Sponsored Public Status & Business Ad System (Play Store Policy Compliant)
   // =========================================================================
-  const ADS_REGISTRY_PATH = path.join(os.tmpdir(), 'pkchat-ads-registry.json');
+  const LEGACY_ADS_REGISTRY_PATH = path.join(os.tmpdir(), 'pkchat-ads-registry.json');
+  const ADS_REGISTRY_PATH = path.join(PKCHAT_DATA_DIR, 'ads-registry.json');
   const UNDER_REVIEW_REPORT_THRESHOLD = 3;
 
   interface PrivateAdvertiserContacts {
@@ -5973,6 +5661,19 @@ async function startServer() {
     category: AdReportCategory;
     reason: string;
     createdAt: string;
+  }
+
+  interface PersistedAdsRegistry {
+    remoteAdConfig?: RemoteAdPricingConfig;
+    businessProfiles?: BusinessAdCardProfile[];
+    privateAdvertiserContacts?: PrivateAdvertiserContacts[];
+    sponsoredAds?: SponsoredPublicAd[];
+    adFulfillmentRequests?: AdFulfillmentRequest[];
+    adReports?: Array<[string, AdReportRecord[]]>;
+    violationWarnings?: Array<[string, AdViolationWarningNotice[]]>;
+    unlimitedPasses?: Array<
+      AdvertiserUnlimitedPassStatus & { uid: string; billingTokenMasked: string }
+    >;
   }
 
   let remoteAdConfig: RemoteAdPricingConfig = {
@@ -6002,76 +5703,84 @@ async function startServer() {
   >();
 
   const persistAdsRegistry = () => {
-    try {
-      const payload = {
-        remoteAdConfig,
-        businessProfiles: Array.from(businessProfilesByUid.values()),
-        sponsoredAds: Array.from(sponsoredAdsById.values()),
-        adFulfillmentRequests: Array.from(adFulfillmentRequestsById.values()),
-        adReports: Array.from(adReportsByAdId.entries()),
-        violationWarnings: Array.from(violationWarningsByUid.entries()),
-        unlimitedPasses: Array.from(unlimitedPassesByUid.values()),
+    const payload: PersistedAdsRegistry = {
+      remoteAdConfig,
+      businessProfiles: Array.from(businessProfilesByUid.values()),
+      privateAdvertiserContacts: Array.from(privateAdvertiserContactsByUid.values()),
+      sponsoredAds: Array.from(sponsoredAdsById.values()),
+      adFulfillmentRequests: Array.from(adFulfillmentRequestsById.values()),
+      adReports: Array.from(adReportsByAdId.entries()),
+      violationWarnings: Array.from(violationWarningsByUid.entries()),
+      unlimitedPasses: Array.from(unlimitedPassesByUid.values()),
+    };
+    writeDurableJsonAtomic(ADS_REGISTRY_PATH, payload);
+    saveServerStateToSupabase('ads_registry', payload);
+  };
+
+  const hydrateAdsRegistryPayload = (raw: PersistedAdsRegistry | null) => {
+    if (!raw) return;
+    if (raw.remoteAdConfig) {
+      remoteAdConfig = {
+        ...remoteAdConfig,
+        ...raw.remoteAdConfig,
+        // Always upgrade legacy 30-day cached value up to 90-day (3-month) free trial
+        freeTrialDays: Math.max(
+          STANDARD_FREE_TRIAL_DAYS,
+          Number(raw.remoteAdConfig.freeTrialDays || STANDARD_FREE_TRIAL_DAYS)
+        ),
+        unlimitedAdPriceUsd:
+          Number(raw.remoteAdConfig.unlimitedAdPriceUsd) || UNLIMITED_ADS_ANNUAL_PRICE_USD,
+        unlimitedAdDurationDays:
+          Number(raw.remoteAdConfig.unlimitedAdDurationDays) || UNLIMITED_ADS_DURATION_DAYS,
+        unlimitedAdSku:
+          raw.remoteAdConfig.unlimitedAdSku || GOOGLE_PLAY_BILLING_CONFIG.unlimitedPackage.sku,
       };
-      fs.writeFileSync(ADS_REGISTRY_PATH, JSON.stringify(payload), 'utf8');
-    } catch {
-      // Non-fatal in ephemeral environments
+    }
+    for (const prof of raw.businessProfiles || []) {
+      if (prof?.ownerUid && !businessProfilesByUid.has(prof.ownerUid)) {
+        businessProfilesByUid.set(prof.ownerUid, prof);
+      }
+    }
+    for (const priv of raw.privateAdvertiserContacts || []) {
+      if (priv?.ownerUid && !privateAdvertiserContactsByUid.has(priv.ownerUid)) {
+        privateAdvertiserContactsByUid.set(priv.ownerUid, priv);
+      }
+    }
+    for (const ad of raw.sponsoredAds || []) {
+      if (ad?.adId && !sponsoredAdsById.has(ad.adId)) {
+        sponsoredAdsById.set(ad.adId, ad);
+      }
+    }
+    for (const reqItem of raw.adFulfillmentRequests || []) {
+      if (reqItem?.requestId && !adFulfillmentRequestsById.has(reqItem.requestId)) {
+        adFulfillmentRequestsById.set(reqItem.requestId, reqItem);
+      }
+    }
+    for (const [adId, reps] of raw.adReports || []) {
+      if (adId && Array.isArray(reps) && !adReportsByAdId.has(adId)) {
+        adReportsByAdId.set(adId, reps);
+      }
+    }
+    for (const [uid, warns] of raw.violationWarnings || []) {
+      if (uid && Array.isArray(warns) && !violationWarningsByUid.has(uid)) {
+        violationWarningsByUid.set(uid, warns);
+      }
+    }
+    for (const pass of raw.unlimitedPasses || []) {
+      if (pass?.uid && !unlimitedPassesByUid.has(pass.uid)) {
+        unlimitedPassesByUid.set(pass.uid, pass);
+      }
     }
   };
 
   const hydrateAdsRegistry = () => {
-    try {
-      if (!fs.existsSync(ADS_REGISTRY_PATH)) return;
-      const raw = JSON.parse(fs.readFileSync(ADS_REGISTRY_PATH, 'utf8')) as {
-        remoteAdConfig?: RemoteAdPricingConfig;
-        businessProfiles?: BusinessAdCardProfile[];
-        sponsoredAds?: SponsoredPublicAd[];
-        adFulfillmentRequests?: AdFulfillmentRequest[];
-        adReports?: Array<[string, AdReportRecord[]]>;
-        violationWarnings?: Array<[string, AdViolationWarningNotice[]]>;
-        unlimitedPasses?: Array<
-          AdvertiserUnlimitedPassStatus & { uid: string; billingTokenMasked: string }
-        >;
-      };
-      if (raw.remoteAdConfig) {
-        remoteAdConfig = {
-          ...remoteAdConfig,
-          ...raw.remoteAdConfig,
-          // Always upgrade legacy 30-day cached value up to 90-day (3-month) free trial
-          freeTrialDays: Math.max(
-            STANDARD_FREE_TRIAL_DAYS,
-            Number(raw.remoteAdConfig.freeTrialDays || STANDARD_FREE_TRIAL_DAYS)
-          ),
-          unlimitedAdPriceUsd:
-            Number(raw.remoteAdConfig.unlimitedAdPriceUsd) || UNLIMITED_ADS_ANNUAL_PRICE_USD,
-          unlimitedAdDurationDays:
-            Number(raw.remoteAdConfig.unlimitedAdDurationDays) || UNLIMITED_ADS_DURATION_DAYS,
-          unlimitedAdSku:
-            raw.remoteAdConfig.unlimitedAdSku || GOOGLE_PLAY_BILLING_CONFIG.unlimitedPackage.sku,
-        };
-      }
-      for (const prof of raw.businessProfiles || []) {
-        if (prof?.ownerUid) businessProfilesByUid.set(prof.ownerUid, prof);
-      }
-      for (const ad of raw.sponsoredAds || []) {
-        if (ad?.adId) sponsoredAdsById.set(ad.adId, ad);
-      }
-      for (const reqItem of raw.adFulfillmentRequests || []) {
-        if (reqItem?.requestId) adFulfillmentRequestsById.set(reqItem.requestId, reqItem);
-      }
-      for (const [adId, reps] of raw.adReports || []) {
-        if (adId && Array.isArray(reps)) adReportsByAdId.set(adId, reps);
-      }
-      for (const [uid, warns] of raw.violationWarnings || []) {
-        if (uid && Array.isArray(warns)) violationWarningsByUid.set(uid, warns);
-      }
-      for (const pass of raw.unlimitedPasses || []) {
-        if (pass?.uid) unlimitedPassesByUid.set(pass.uid, pass);
-      }
-    } catch {
-      // Ignore corrupt tmp cache and start cleanly
-    }
+    const raw = readDurableJson<PersistedAdsRegistry>(ADS_REGISTRY_PATH, LEGACY_ADS_REGISTRY_PATH);
+    hydrateAdsRegistryPayload(raw);
   };
   hydrateAdsRegistry();
+  void loadServerStateFromSupabase<PersistedAdsRegistry>('ads_registry').then((remote) => {
+    if (remote) hydrateAdsRegistryPayload(remote);
+  });
 
   const getUnlimitedPassForSeller = (
     sellerUid: string,
@@ -7094,10 +6803,24 @@ Rules:
     });
   }
 
+  // Final safe Express error handler (never leaks stack traces to clients)
+  app.use((err: unknown, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    const message = err instanceof Error ? err.message : 'Unexpected server error';
+    recordServerError(req.originalUrl || req.url || '/unknown', 500, message);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal server error.' });
+    }
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`PK CHAT cloud server listening on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  const message = reason instanceof Error ? reason.message : String(reason || 'Unhandled promise rejection');
+  recordServerError('process:unhandledRejection', 500, message);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start PK CHAT server:', err);

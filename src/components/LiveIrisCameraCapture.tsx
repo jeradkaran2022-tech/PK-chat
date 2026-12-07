@@ -4,7 +4,6 @@ import {
   Camera,
   CheckCircle2,
   Eye,
-  FastForward,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -18,13 +17,10 @@ import {
 import { analyzeImageDataUrlForExplicitContent } from '../lib/securityShield';
 
 /**
- * Temporary Chromebook / low-clarity camera testing switch.
- * Set `VITE_STRICT_LIVE_CAMERA_VERIFICATION=true` (or change fallback to `false`)
- * after testing to enforce mandatory live Eye/Iris camera capture again.
+ * Production release enforcement: testing camera bypass is disabled so live
+ * Eye/Iris camera verification is always required for end users.
  */
-export const ALLOW_TESTING_CAMERA_BYPASS =
-  (import.meta as unknown as { env?: Record<string, string | undefined> }).env
-    ?.VITE_STRICT_LIVE_CAMERA_VERIFICATION !== 'true';
+export const ALLOW_TESTING_CAMERA_BYPASS = false;
 
 export interface LiveIrisCaptureResult {
   dataUrl: string;
@@ -54,11 +50,8 @@ export function LiveIrisCameraCapture({
   capturedPreviewUrl = '',
   confirmLabel = 'Confirm Live Eye/Iris Capture',
   busy = false,
-  allowTestingSkip = ALLOW_TESTING_CAMERA_BYPASS,
-  skipLabel = 'Skip Camera Verification (Testing Mode)',
   onCaptured,
   onConfirm,
-  onSkipForTesting,
 }: LiveIrisCameraCaptureProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -299,18 +292,6 @@ export function LiveIrisCameraCapture({
     void startCamera(nextFacing);
   };
 
-  const handleSkipForTesting = () => {
-    if (!allowTestingSkip || !onSkipForTesting || busy) return;
-    stopCameraStream();
-    setCameraError(null);
-    onSkipForTesting({
-      dataUrl: '',
-      cameraFacing: activeFacing,
-      capturedAtIso: new Date().toISOString(),
-      bypassedForTesting: true,
-    });
-  };
-
   return (
     <div className="space-y-3.5">
       <div className="flex items-start justify-between gap-2">
@@ -485,17 +466,6 @@ export function LiveIrisCameraCapture({
                 Open Camera Settings
               </button>
             )}
-            {allowTestingSkip && onSkipForTesting && (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={handleSkipForTesting}
-                className="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-55 text-white text-[11px] font-bold inline-flex items-center gap-1"
-              >
-                <FastForward className="w-3.5 h-3.5" />
-                <span>Skip for Testing</span>
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -558,24 +528,6 @@ export function LiveIrisCameraCapture({
           >
             <RotateCcw className="w-4 h-4" />
             <span>Retake Live</span>
-          </button>
-        </div>
-      )}
-
-      {/* Non-Destructive Testing Bypass (Easy to disable via ALLOW_TESTING_CAMERA_BYPASS) */}
-      {allowTestingSkip && onSkipForTesting && (
-        <div className="pt-1 border-t border-[#bfdbfe]/70 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <p className="text-[11px] text-slate-500 leading-snug">
-            Testing on Chromebook or low-clarity camera? Skip live capture now without blocking verification.
-          </p>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={handleSkipForTesting}
-            className="shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#eef6ff] hover:bg-[#dbeafe] border border-[#93c5fd] disabled:opacity-55 text-[#0B57D0] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-          >
-            <FastForward className="w-3.5 h-3.5" />
-            <span>{busy ? 'Continuing...' : skipLabel}</span>
           </button>
         </div>
       )}

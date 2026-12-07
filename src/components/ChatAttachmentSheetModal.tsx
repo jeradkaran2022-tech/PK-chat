@@ -95,10 +95,10 @@ const DEFAULT_CATALOG_ITEMS: CatalogItem[] = [
     description: 'Direct voice or video consultation over PK Chat.',
   },
   {
-    id: 'cat_pk_class',
-    title: 'PK Live Class Pass',
+    id: 'cat_pk_group',
+    title: 'Group Consultation Pass',
     price: 'USD 15.00',
-    description: 'Access to interactive live sessions with real-time translation.',
+    description: 'Access to interactive group calls with real-time translation.',
   },
 ];
 
@@ -442,7 +442,7 @@ export function ChatAttachmentSheetModal({
           timeStyle: 'short',
         })
       : 'Upcoming';
-    const cleanLocation = eventLocation.trim() || 'PK Chat / PK Live Class';
+    const cleanLocation = eventLocation.trim() || 'PK Chat';
 
     // Sync with Settings -> Events
     const existingEvents = readLocalJson<SavedEventItem[]>(`${storagePrefix}events`, []);
@@ -928,7 +928,7 @@ export function ChatAttachmentSheetModal({
                     maxLength={120}
                     value={eventLocation}
                     onChange={(e) => setEventLocation(e.target.value)}
-                    placeholder="e.g. PK Live Class Room or Address"
+                    placeholder="e.g. PK Chat Call or Address"
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-white dark:bg-[#202C33] border border-sky-200 dark:border-slate-700"
                   />
                 </div>

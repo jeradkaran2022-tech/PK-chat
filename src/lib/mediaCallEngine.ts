@@ -213,7 +213,7 @@ export async function acquireCrystalClearMediaStream(
 /**
  * Strictly disables, stops, and releases all tracks on a MediaStream and detaches
  * any bound <video>/<audio> elements so camera/mic hardware is immediately freed
- * for subsequent calls or PK Live Class rooms.
+ * for subsequent audio and video calls.
  */
 export function stopAndReleaseMediaStream(
   stream: MediaStream | null | undefined,

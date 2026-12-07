@@ -238,7 +238,9 @@ export function SafetyAndDisasterView() {
     }
   };
 
-  const [hazardFilter, setHazardFilter] = useState<'all' | 'earthquake' | 'tsunami' | 'flood' | 'severe_weather'>('all');
+  const [hazardFilter, setHazardFilter] = useState<
+    'all' | 'earthquake' | 'tsunami' | 'flood' | 'severe_weather' | 'virus_outbreak' | 'medical_emergency'
+  >('all');
   const [refreshingDisasters, setRefreshingDisasters] = useState(false);
   const [safetyError, setSafetyError] = useState<string | null>(null);
 
@@ -1149,19 +1151,25 @@ export function SafetyAndDisasterView() {
               <p className="text-sm text-slate-700 dark:text-slate-300">
                 This will notify your {emergencyContacts.length} saved Personal / Family SOS contact(s) inside PK CHAT and start 5-hour live GPS tracking if enabled.
               </p>
-              <label className="flex items-center gap-2.5 p-3 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={alsoDialEmergencyCall}
-                  onChange={(e) => setAlsoDialEmergencyCall(e.target.checked)}
-                  className="rounded text-rose-600"
-                />
-                <span>
-                  Start emergency call to{' '}
-                  <strong className="font-mono">{primaryEmergencyDialNumber || '119'}</strong>{' '}
-                  after saving location to Supabase <code className="font-mono">sos_alerts</code>
-                </span>
-              </label>
+              {primaryEmergencyDialNumber ? (
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={alsoDialEmergencyCall}
+                    onChange={(e) => setAlsoDialEmergencyCall(e.target.checked)}
+                    className="rounded text-rose-600"
+                  />
+                  <span>
+                    Start emergency call to your Priority 1 personal contact{' '}
+                    <strong className="font-mono">{primaryEmergencyDialNumber}</strong>{' '}
+                    after saving live GPS to Supabase <code className="font-mono">sos_alerts</code>
+                  </span>
+                </label>
+              ) : (
+                <div className="p-3 rounded-xl bg-sky-50/80 dark:bg-slate-800/70 border border-sky-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
+                  Add up to 3 personal SOS contacts in the SOS Chain to enable one-tap emergency calling and offline SIM SMS fallback.
+                </div>
+              )}
               {emergencyContacts.length > 0 && (
                 <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#dff1ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                   <input
@@ -1207,22 +1215,37 @@ export function SafetyAndDisasterView() {
     );
   }
 
-  // Screen 18: Official Disaster Alerts Screen
-  const visibleDisasters = disasterAlerts.filter(
-    (d) => hazardFilter === 'all' || d.hazardType === hazardFilter
-  );
+  // Screen 18: Official Disaster, Hospital & Epidemic (Corona) Alerts Screen
+  const visibleDisasters = disasterAlerts.filter((d) => {
+    if (hazardFilter === 'all') return true;
+    const textBlob = `${d.title || ''} ${d.shelterAdvice || ''} ${d.officialSource || ''}`.toLowerCase();
+    if (hazardFilter === 'virus_outbreak') {
+      return (
+        d.hazardType === 'virus_outbreak' ||
+        /\b(virus|corona|covid|pandemic|epidemic|outbreak|dengue|influenza|flu|mpox|ebola|sars|mers)\b/i.test(textBlob)
+      );
+    }
+    if (hazardFilter === 'medical_emergency') {
+      return (
+        d.hazardType === 'medical_emergency' ||
+        d.hazardType === 'health_alert' ||
+        /\b(hospital|medical|health|who\b|cdc\b|clinical|quarantine|vaccine)\b/i.test(textBlob)
+      );
+    }
+    return d.hazardType === hazardFilter;
+  });
 
   return (
     <div className="p-4 lg:p-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-            {t('alerts.title', 'Verified Official Disaster Alerts')}
+            {t('alerts.title', 'Verified Official Disaster, Hospital & Epidemic Alerts')}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {t(
               'alerts.subtitle',
-              'Live feeds from USGS Earthquakes, NOAA NWS, and NASA EONET — verified via PK Chat Master Core before regional dispatch.'
+              'Live feeds from USGS Earthquakes, NOAA NWS, NASA EONET, and WHO Disease Outbreak / Hospital & Corona Safety — verified via PK Chat Master Core.'
             )}
           </p>
         </div>
@@ -1239,11 +1262,13 @@ export function SafetyAndDisasterView() {
         </button>
       </div>
 
-      {/* Hazard Filter Tabs */}
+      {/* Hazard, Hospital & Epidemic (Corona) Filter Tabs */}
       <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#cdeaff]/80 dark:bg-slate-800 border border-[#7dd3fc]/70 backdrop-blur-xl rounded-xl">
         {(
           [
-            { id: 'all', label: 'All Hazards' },
+            { id: 'all', label: 'All Alerts' },
+            { id: 'virus_outbreak', label: 'Epidemic / Corona' },
+            { id: 'medical_emergency', label: 'Hospital & Medical' },
             { id: 'earthquake', label: 'Earthquakes' },
             { id: 'tsunami', label: 'Tsunamis' },
             { id: 'flood', label: 'Floods' },

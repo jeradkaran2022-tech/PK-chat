@@ -17,6 +17,7 @@ import {
   Phone,
   QrCode,
   Search,
+  Settings,
   Shield,
   ShieldCheck,
   Smartphone,
@@ -40,9 +41,7 @@ import {
   BRAND_THEME_EVENT,
   LightBrandTheme,
   getLightBrandTheme,
-  setLightBrandTheme,
 } from '../lib/appearanceTheme';
-import { PkLiveClassIcon } from './PkLiveClassIcon';
 import { RememberModal, RememberModalDraft } from './RememberModal';
 import { RememberDueOverlay } from './RememberDueOverlay';
 import {
@@ -62,7 +61,6 @@ const PRIMARY_NAV: Array<{
 }> = [
   { id: 'chat_list', navKey: 'chat_list', labelKey: 'nav.chats', fallback: 'Chats', icon: MessageSquare },
   { id: 'status_updates', navKey: 'status_updates', labelKey: 'nav.updates', fallback: 'Updates', icon: CircleDot },
-  { id: 'class_room', navKey: 'class_room', labelKey: 'nav.class', fallback: 'PK Live Class', icon: PkLiveClassIcon },
   { id: 'audio_call', navKey: 'audio_call', labelKey: 'nav.calls', fallback: 'Calls', icon: Phone },
   { id: 'audio_call', navKey: 'dial_pad', labelKey: 'nav.calls', fallback: 'Dial Pad', icon: Grid, isDialPad: true },
   { id: 'contacts', navKey: 'contacts', labelKey: 'nav.contacts', fallback: 'Contacts', icon: Users },
@@ -128,7 +126,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
   const isOnline = useOnlineStatus();
   const { t } = useAppI18n();
 
-  const SWIPEABLE_SCREENS: ScreenId[] = ['chat_list', 'status_updates', 'class_room', 'audio_call'];
+  const SWIPEABLE_SCREENS: ScreenId[] = ['chat_list', 'status_updates', 'audio_call'];
   const isFullScreenMobileChat =
     activeScreen === 'individual_chat' || activeScreen === 'group_chat';
   const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
@@ -256,8 +254,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         setActiveScreen('chat_list');
       } else if (key === 'updates' || key === 'status' || key === 'status_updates') {
         setActiveScreen('status_updates');
-      } else if (key === 'live' || key === 'pk_chat_live' || key === 'class_room') {
-        setActiveScreen('class_room');
       } else if (key === 'calls' || key === 'audio' || key === 'audio_call') {
         setActiveScreen('audio_call');
       } else if (key === 'video' || key === 'video_call') {
@@ -447,13 +443,13 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         }sticky top-0 z-30 pt-[env(safe-area-inset-top,0px)] pk-safe-top pk-safe-x bg-white/58 dark:bg-[#0a192f]/90 backdrop-blur-[14px] text-[#0369a1] dark:text-white border-b border-white/85 dark:border-white/10 shadow-[0_2px_14px_rgba(2,132,199,0.09)]`}
       >
         <div className="h-[56px] min-h-[56px] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2">
-        {/* Zone 1: Brand + Always-Visible Live Weather Pill */}
+        {/* Zone 1: Brand + Compact Always-Visible Glass Weather Pill */}
         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
           <button
             onClick={() => setActiveScreen('chat_list')}
-            className="flex items-center gap-2 whitespace-nowrap text-left min-h-[40px] shrink-0 group"
+            className="flex items-center gap-2 whitespace-nowrap text-left min-h-[44px] shrink-0 group"
           >
-            <span className="relative flex items-center justify-center w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-[#01123A] p-0.5 ring-2 ring-[#0284c7]/35 dark:ring-[#38bdf8]/90 shadow-[0_2px_10px_rgba(2,132,199,0.28)] group-hover:scale-105 transition-transform shrink-0">
+            <span className="relative flex items-center justify-center w-8 h-8 rounded-full bg-[#01123A] p-0.5 ring-2 ring-[#0284c7]/35 dark:ring-[#38bdf8]/90 shadow-[0_2px_10px_rgba(2,132,199,0.28)] group-hover:scale-105 transition-transform shrink-0">
               <img
                 src={BRAND_LOGO_URL}
                 alt="PK CHAT"
@@ -472,17 +468,17 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             onClick={() => void refreshWeatherNow()}
             title={`${weatherSnapshot.city}: ${weatherSnapshot.condition} (${weatherSnapshot.tempC}°C) · Tap to refresh`}
             aria-label={`Weather: ${weatherSnapshot.tempC} degrees Celsius in ${weatherSnapshot.city}. Tap to refresh.`}
-            className="pk-weather-pill inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#0284c7]/12 hover:bg-[#0284c7]/20 dark:bg-white/18 dark:hover:bg-white/28 border border-[#0284c7]/18 dark:border-white/25 text-[11px] font-semibold text-[#0369a1] dark:text-white whitespace-nowrap min-w-0 max-w-[148px] sm:max-w-[210px] transition-colors"
+            className="pk-weather-pill inline-flex items-center gap-1 px-2 py-1 rounded-full bg-[#0284c7]/10 hover:bg-[#0284c7]/18 dark:bg-white/15 dark:hover:bg-white/25 border border-[#0284c7]/16 dark:border-white/20 text-[11px] font-semibold text-[#0369a1] dark:text-white whitespace-nowrap min-w-0 max-w-[114px] sm:max-w-[205px] transition-colors"
           >
             <span aria-hidden="true" className="shrink-0">{weatherSnapshot.icon}</span>
             <span className="tabular-nums font-bold shrink-0">{weatherSnapshot.tempC}°C</span>
-            <span className="text-[#0369a1]/85 dark:text-[#e0f2fe] truncate">
+            <span className="text-[#0369a1]/80 dark:text-[#e0f2fe] truncate">
               · {weatherSnapshot.city}
             </span>
           </button>
         </div>
 
-        {/* Zone 3: Clean Header Actions (Search + More on mobile; full toolbar on sm+) */}
+        {/* Zone 3: WhatsApp-Clean Header Actions (Camera + Search + More on mobile; full toolbar on sm+) */}
         <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
           {intentionalDataOff && (
             <button
@@ -509,9 +505,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             }}
             title="Quick Camera"
             aria-label="Open Quick Camera"
-            className="hidden sm:flex w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-[#e0f2fe] dark:hover:text-white transition-colors"
+            className="flex w-[42px] h-[42px] min-h-[42px] min-w-[42px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-[#e0f2fe] dark:hover:text-white transition-colors"
           >
-            <Camera className="w-[22px] h-[22px]" />
+            <Camera className="w-[21px] h-[21px]" />
           </button>
           <button
             type="button"
@@ -523,7 +519,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             aria-label="Create Remember Alert"
             className="hidden sm:flex relative w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-[#e0f2fe] dark:hover:text-white transition-colors"
           >
-            <BellPlus className="w-[22px] h-[22px]" />
+            <BellPlus className="w-[21px] h-[21px]" />
             {pendingRemindersCount > 0 && (
               <span className="absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0284c7] text-white text-[9px] font-extrabold flex items-center justify-center shadow-xs">
                 {pendingRemindersCount}
@@ -538,9 +534,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             }}
             title="Search Chats"
             aria-label="Search Chats"
-            className="flex w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-[#e0f2fe] dark:hover:text-white transition-colors"
+            className="flex w-[42px] h-[42px] min-h-[42px] min-w-[42px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-[#e0f2fe] dark:hover:text-white transition-colors"
           >
-            <Search className="w-[22px] h-[22px]" />
+            <Search className="w-[21px] h-[21px]" />
           </button>
           <button
             type="button"
@@ -591,50 +587,19 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             <button
               type="button"
               onClick={() => setQuickMenuOpen((v) => !v)}
-              title="Settings, PK Live Class, Language & More"
+              title="Settings, Language & More"
               aria-label="Open Quick Menu"
               aria-expanded={quickMenuOpen}
-              className="flex w-[40px] h-[40px] min-h-[40px] min-w-[40px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-sky-100 dark:hover:text-white transition-colors"
+              className="flex w-[42px] h-[42px] min-h-[42px] min-w-[42px] items-center justify-center rounded-full hover:bg-[#0284c7]/12 dark:hover:bg-white/15 text-[#0369a1] dark:text-sky-100 dark:hover:text-white transition-colors"
             >
-              <MoreVertical className="w-[22px] h-[22px]" />
+              <MoreVertical className="w-[21px] h-[21px]" />
             </button>
             {quickMenuOpen && (
               <div
                 role="menu"
                 aria-label="PK Chat Quick Actions"
-                className="absolute right-0 mt-2 w-64 rounded-2xl bg-[#e3f3ff]/92 dark:bg-[#10263e]/92 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-[#2a3942] shadow-2xl py-1.5 z-50 text-xs text-slate-900 dark:text-[#e9edef]"
+                className="absolute right-0 mt-2 w-64 rounded-2xl bg-white/95 dark:bg-[#10263e]/95 backdrop-blur-2xl border border-[#7dd3fc]/70 dark:border-[#2a3942] shadow-2xl py-1.5 z-50 text-[13px] text-slate-900 dark:text-[#e9edef]"
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setQuickMenuOpen(false);
-                    setActiveScreen('class_room');
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-bold text-[#0284c7] dark:text-[#38bdf8]"
-                >
-                  <PkLiveClassIcon className="w-3.5 h-3.5 shrink-0" />
-                  <span>PK Chat Live · PK Live Class</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setQuickMenuOpen(false);
-                    if (
-                      activeScreen !== 'individual_chat' &&
-                      activeScreen !== 'group_chat' &&
-                      activeScreen !== 'status_updates'
-                    ) {
-                      setActiveScreen('status_updates');
-                    }
-                    window.setTimeout(() => window.dispatchEvent(new CustomEvent('pkchat-quick-camera')), 80);
-                  }}
-                  className="sm:hidden w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
-                >
-                  <Camera className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
-                  <span>Quick Camera</span>
-                </button>
                 <button
                   type="button"
                   role="menuitem"
@@ -642,9 +607,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setActiveScreen('profile');
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center gap-3 font-medium transition-colors"
                 >
-                  <span>⚙️</span>
+                  <Settings className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
                   <span>Settings</span>
                 </button>
                 <button
@@ -652,30 +617,12 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                   role="menuitem"
                   onClick={() => {
                     setQuickMenuOpen(false);
-                    void refreshWeatherNow();
+                    setActiveScreen('translation_settings');
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center justify-between gap-2 font-semibold text-[#0284c7] dark:text-[#38bdf8]"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center gap-3 font-medium transition-colors"
                 >
-                  <span className="flex items-center gap-2.5 truncate">
-                    <span aria-hidden="true">{weatherSnapshot.icon}</span>
-                    <span className="truncate">Weather · {weatherSnapshot.city}</span>
-                  </span>
-                  <span className="tabular-nums text-[11px] font-bold shrink-0">
-                    {weatherSnapshot.tempC}°C
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setQuickMenuOpen(false);
-                    setRememberDraft({ category: 'task', title: '' });
-                    setRememberModalOpen(true);
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-semibold text-[#0284c7] dark:text-[#38bdf8]"
-                >
-                  <BellPlus className="w-3.5 h-3.5 shrink-0" />
-                  <span>PK Chat Remember ({pendingRemindersCount})</span>
+                  <Languages className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                  <span>Language &amp; Translation</span>
                 </button>
                 <button
                   type="button"
@@ -691,22 +638,10 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                       );
                     }, 80);
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center gap-3 font-medium transition-colors"
                 >
-                  <span>🔔</span>
-                  <span>Settings · Ringtones &amp; Notifications</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setQuickMenuOpen(false);
-                    setActiveScreen('translation_settings');
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
-                >
-                  <span>🌐</span>
-                  <span>Settings · Language &amp; Translation</span>
+                  <Bell className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                  <span>Ringtones &amp; Notifications</span>
                 </button>
                 <button
                   type="button"
@@ -715,10 +650,10 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setActiveScreen('wallpaper_gallery');
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center gap-3 font-medium transition-colors"
                 >
-                  <span>🎨</span>
-                  <span>Settings · World-Peace Wallpaper</span>
+                  <Palette className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                  <span>Chat Wallpaper</span>
                 </button>
                 <button
                   type="button"
@@ -727,10 +662,48 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setQrModalTab('my_code');
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center gap-3 font-medium transition-colors"
                 >
-                  <QrCode className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8]" />
+                  <QrCode className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
                   <span>My QR Code &amp; Scanner</span>
+                </button>
+                <div className="my-1 border-t border-sky-100 dark:border-[#2a3942]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    setRememberDraft({ category: 'task', title: '' });
+                    setRememberModalOpen(true);
+                  }}
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center justify-between gap-2 font-medium transition-colors"
+                >
+                  <span className="flex items-center gap-3">
+                    <BellPlus className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
+                    <span>Remember Alerts</span>
+                  </span>
+                  {pendingRemindersCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold tabular-nums">
+                      {pendingRemindersCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setQuickMenuOpen(false);
+                    void refreshWeatherNow();
+                  }}
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center justify-between gap-2 font-medium transition-colors"
+                >
+                  <span className="flex items-center gap-3 truncate">
+                    <span aria-hidden="true" className="w-4 text-center shrink-0">{weatherSnapshot.icon}</span>
+                    <span className="truncate">{weatherSnapshot.city}</span>
+                  </span>
+                  <span className="tabular-nums text-[12px] font-bold text-[#0284c7] dark:text-[#38bdf8] shrink-0">
+                    {weatherSnapshot.tempC}°C
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -739,10 +712,10 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setActiveScreen('sos_emergency');
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-sky-50 dark:hover:bg-[#2a3942] text-red-600 dark:text-red-400 flex items-center gap-2.5 font-bold"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-rose-50/90 dark:hover:bg-[#2a3942] text-rose-600 dark:text-rose-400 flex items-center gap-3 font-semibold transition-colors"
                 >
-                  <span>🛡️</span>
-                  <span>Emergency SOS Contacts (Up to 3)</span>
+                  <Shield className="w-4 h-4 shrink-0" />
+                  <span>Emergency SOS</span>
                 </button>
                 <button
                   type="button"
@@ -751,30 +724,12 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setActiveScreen('disaster_alerts');
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center gap-2.5 font-medium"
+                  className="w-full min-h-[42px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] flex items-center gap-3 font-medium transition-colors"
                 >
-                  <span>⚠️</span>
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0" />
                   <span>Disaster &amp; Weather Alerts</span>
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    const next: LightBrandTheme = 'ocean_blue';
-                    setLightBrandTheme(next);
-                    setQuickMenuOpen(false);
-                  }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] flex items-center justify-between gap-2 font-medium"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span>🖌️</span>
-                    <span>Header Style</span>
-                  </span>
-                  <span className="text-[10px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                    Light-Blue Frost
-                  </span>
-                </button>
-                <div className="my-1 border-t border-slate-200 dark:border-[#2a3942]" />
+                <div className="hidden sm:block my-1 border-t border-sky-100 dark:border-[#2a3942]" />
                 <button
                   type="button"
                   role="menuitem"
@@ -782,9 +737,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     setQuickMenuOpen(false);
                     setDrawerOpen(true);
                   }}
-                  className="w-full px-4 py-2.5 text-left hover:bg-slate-100 dark:hover:bg-[#2a3942] text-[#0284c7] dark:text-[#33b3ff] flex items-center gap-2.5 font-semibold"
+                  className="hidden sm:flex w-full min-h-[40px] px-4 py-2 text-left hover:bg-sky-50/90 dark:hover:bg-[#2a3942] text-[#0284c7] dark:text-[#33b3ff] items-center gap-3 font-semibold transition-colors"
                 >
-                  <span>📱</span>
+                  <Grid className="w-4 h-4 shrink-0" />
                   <span>All App Screens ({ALL_SCREENS_META.length})</span>
                 </button>
               </div>
@@ -859,7 +814,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                     : isCallsTab
                       ? (activeScreen === 'audio_call' || activeScreen === 'video_call') && !dialPadModeActive
                       : activeScreen === item.id;
-                  const isLiveClass = item.id === 'class_room';
                   return (
                     <button
                       key={item.navKey}
@@ -890,23 +844,17 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                         }
                       }}
                       className={`w-full px-3 py-2.5 rounded-xl flex items-center justify-between text-sm transition-all whitespace-nowrap ${
-                        isLiveClass
-                          ? active
-                            ? 'bg-gradient-to-r from-[#0284c7] to-[#00b4d8] text-white font-bold shadow-[0_0_16px_rgba(56,189,248,0.45)]'
-                            : 'bg-sky-50 dark:bg-[#0ea5e9]/15 border border-sky-300/70 dark:border-[#38bdf8]/40 text-[#0369a1] dark:text-[#38bdf8] font-bold hover:bg-sky-100'
-                          : active
-                            ? 'bg-sky-50 dark:bg-[#00c6ff]/15 dark:border dark:border-[#00c6ff]/40 text-[#0284c7] dark:text-[#00c6ff] font-semibold'
-                            : 'text-slate-600 dark:text-slate-300 hover:bg-sky-50/70 dark:hover:bg-[#1e3a8a]/35 font-medium'
+                        active
+                          ? 'bg-sky-50 dark:bg-[#00c6ff]/15 dark:border dark:border-[#00c6ff]/40 text-[#0284c7] dark:text-[#00c6ff] font-semibold'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-sky-50/70 dark:hover:bg-[#1e3a8a]/35 font-medium'
                       }`}
                     >
                       <span className="flex items-center gap-3">
                         <Icon className="w-4 h-4 shrink-0" />
                         <span>
-                          {isLiveClass
-                            ? 'PK Live Class'
-                            : item.isDialPad
-                              ? 'Dial Pad'
-                              : t(item.labelKey, item.fallback)}
+                          {item.isDialPad
+                            ? 'Dial Pad'
+                            : t(item.labelKey, item.fallback)}
                         </span>
                       </span>
                       {item.id === 'status_updates' && unseenStatusCount > 0 && (
@@ -917,11 +865,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
                       {item.id === 'disaster_alerts' && unreadDisasterAlertsCount > 0 && (
                         <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-bold">
                           {unreadDisasterAlertsCount}
-                        </span>
-                      )}
-                      {isLiveClass && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-white/25 text-[10px] font-extrabold">
-                          LIVE
                         </span>
                       )}
                     </button>
@@ -999,7 +942,7 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
           </div>
         </aside>
 
-        {/* Active Screen Canvas (supports horizontal swipe across Chats, Updates, PK Chat Live & Calls) */}
+        {/* Active Screen Canvas (supports horizontal swipe across Chats, Updates & Calls) */}
         <main
           onTouchStart={handleMainTouchStart}
           onTouchEnd={handleMainTouchEnd}
@@ -1013,13 +956,13 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         </main>
       </div>
 
-      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height · 4 Tabs: Chats | Updates | PK Chat Live | Calls · 24px Icons + Light Sky-Blue Glass Active Pills) */}
+      {/* Mobile Bottom Tab Bar (Exact WhatsApp 64px Height · 3 Tabs: Chats | Updates | Calls · 24px Icons + Light Sky-Blue Glass Active Pills) */}
       {!isFullScreenMobileChat && (
       <nav
         aria-label="Mobile Bottom Navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 pb-[env(safe-area-inset-bottom,0px)] pk-safe-bottom pk-safe-x bg-white/58 dark:bg-[#0b141a]/95 backdrop-blur-[14px] border-t border-white/85 dark:border-sky-400/15 shadow-[0_-4px_18px_rgba(2,132,199,0.1)]"
       >
-        <div className="h-[64px] min-h-[64px] grid grid-cols-4 items-center px-1.5">
+        <div className="h-[64px] min-h-[64px] grid grid-cols-3 items-center px-1.5">
         {[
           {
             key: 'chats',
@@ -1043,17 +986,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             onSelect: () => {
               setDialPadModeActive(false);
               setActiveScreen('status_updates');
-            },
-          },
-          {
-            key: 'pk_chat_live',
-            label: 'PK Chat Live',
-            icon: PkLiveClassIcon,
-            hasBadge: false,
-            isActive: activeScreen === 'class_room',
-            onSelect: () => {
-              setDialPadModeActive(false);
-              setActiveScreen('class_room');
             },
           },
           {

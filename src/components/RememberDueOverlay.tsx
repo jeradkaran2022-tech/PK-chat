@@ -113,18 +113,6 @@ export function RememberDueOverlay() {
       </div>
 
       <div className="flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
-        {active.category === 'class' && (
-          <button
-            type="button"
-            onClick={() => {
-              markReminderDone(active.reminderId);
-              setActiveScreen('class_room');
-            }}
-            className="px-3 py-1.5 rounded-xl bg-sky-50 dark:bg-sky-950/60 border border-[#bae6fd] dark:border-sky-700 text-[#0284c7] dark:text-[#38bdf8] font-bold"
-          >
-            Open Live Class
-          </button>
-        )}
         {active.category === 'call' && (
           <button
             type="button"

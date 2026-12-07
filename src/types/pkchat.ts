@@ -23,7 +23,6 @@ export type ScreenId =
   | 'app_lock'
   | 'admin_dashboard'
   | 'help_support'
-  | 'class_room'
   | 'mirror_preview';
 
 export interface CountryOption {
