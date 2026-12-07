@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { LanguageOption } from '../types/pkchat';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage, isRtlLanguage } from '../data/worldLanguages';
+import { isStaticHostedWithoutApi, resolveApiUrl } from './api';
 
 export const BASE_UI_STRINGS = {
   // Navigation & Global
@@ -574,13 +575,13 @@ export function AppI18nProvider({
 
     if (
       Object.keys(missingEntries).length === 0 ||
-      (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io'))
+      isStaticHostedWithoutApi()
     ) {
       setLoadingPack(false);
       return;
     }
 
-    fetch('/api/languages/ui-pack', {
+    fetch(resolveApiUrl('/api/languages/ui-pack'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

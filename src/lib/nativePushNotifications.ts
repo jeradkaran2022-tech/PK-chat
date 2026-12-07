@@ -6,8 +6,11 @@ import {
   type Token,
 } from '@capacitor/push-notifications';
 import { ensureFeaturePermissions } from './androidPermissions';
+import { isStaticHostedWithoutApi, resolveApiUrl } from './api';
+import { getSupabaseClient } from './supabaseClient';
 
 export const PKCHAT_INCOMING_CALL_CHANNEL_ID = 'pkchat_incoming_calls';
+export const PKCHAT_MESSAGES_CHANNEL_ID = 'pkchat_messages';
 const FCM_TOKEN_STORAGE_KEY = 'pkchat_native_fcm_token_v1';
 
 export interface NativeIncomingCallPushPayload {
@@ -45,6 +48,35 @@ async function persistDevicePushToken(uid: string, deviceId: string, token: stri
   } catch {
     // ignore storage errors
   }
+
+  if (isStaticHostedWithoutApi()) return;
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    try {
+      const sb = getSupabaseClient();
+      const { data } = await sb.auth.getSession();
+      const accessToken = data.session?.access_token;
+      if (accessToken) {
+        headers.Authorization = `Bearer ${accessToken}`;
+      }
+    } catch {
+      // proceed with unauthenticated fallback if session unavailable
+    }
+
+    await fetch(resolveApiUrl('/api/push/register-token'), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        uid: uid.trim().slice(0, 128),
+        deviceId: deviceId.trim().slice(0, 128),
+        token: cleanToken,
+        platform: Capacitor.getPlatform(),
+      }),
+    });
+  } catch {
+    // Non-fatal: token stays cached locally and retries on next launch
+  }
 }
 
 function parseIncomingCallPush(
@@ -78,6 +110,18 @@ export async function initNativePushNotifications(
         name: 'PK Chat Incoming Calls',
         description: 'High-priority full-screen alerts for incoming PK Chat voice and video calls',
         importance: 5,
+        visibility: 1,
+        vibration: true,
+        lights: true,
+        lightColor: '#0284c7',
+        sound: 'default',
+      }).catch(() => {});
+
+      await PushNotifications.createChannel({
+        id: PKCHAT_MESSAGES_CHANNEL_ID,
+        name: 'PK Chat Messages & Alerts',
+        description: 'New chat messages, SOS alerts, and status updates',
+        importance: 4,
         visibility: 1,
         vibration: true,
         lights: true,

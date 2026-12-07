@@ -199,6 +199,7 @@ export function SettingsAndBillingView() {
     setPinLock,
     lockAppNow,
     logoutUser,
+    deleteAccountAndData,
     linkPhoneForDiscovery,
     selectedCountry,
     playCurrentSecurityVoiceAlert,
@@ -230,6 +231,11 @@ export function SettingsAndBillingView() {
   const [activeFeaturePanel, setActiveFeaturePanel] = useState<SettingsFeaturePanelId | null>(null);
   const [showLogoutConfirmModal, setShowLogoutConfirmModal] = useState(false);
   const [loggingOutBusy, setLoggingOutBusy] = useState(false);
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState('');
+  const [deletingAccountBusy, setDeletingAccountBusy] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+  const [showPrivacyPolicyModal, setShowPrivacyPolicyModal] = useState(false);
   const [qaBotEnabled, setQaBotEnabledState] = useState<boolean>(() => isQaBotEnabled());
   const [reservedUsername, setReservedUsername] = useState<string>(() => {
     try {
@@ -254,6 +260,27 @@ export function SettingsAndBillingView() {
       await logoutUser();
     } finally {
       setLoggingOutBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    if (deletingAccountBusy) return;
+    if (deleteConfirmText.trim().toUpperCase() !== 'DELETE') {
+      setDeleteAccountError('Please type DELETE to confirm permanent account removal.');
+      return;
+    }
+    setDeletingAccountBusy(true);
+    setDeleteAccountError(null);
+    try {
+      const res = await deleteAccountAndData();
+      if (!res.ok) {
+        setDeleteAccountError(res.error || 'Could not complete account deletion. Please try again.');
+        return;
+      }
+      setShowDeleteAccountModal(false);
+      setDeleteConfirmText('');
+    } finally {
+      setDeletingAccountBusy(false);
     }
   };
 
@@ -773,6 +800,152 @@ export function SettingsAndBillingView() {
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{loggingOutBusy ? 'Logging Out...' : 'Yes, Log Out'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* In-app Privacy Policy Modal (Play Store & User Privacy Compliance) */}
+      {showPrivacyPolicyModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pk-privacy-policy-title"
+          className="fixed inset-0 z-[95] bg-slate-950/60 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-lg max-h-[85dvh] flex flex-col rounded-3xl bg-[#eef8ff]/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-[#7dd3fc]/85 dark:border-sky-500/30 shadow-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-sky-200/70 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span className="w-10 h-10 rounded-2xl bg-sky-100 dark:bg-sky-950/60 text-[#0284c7] dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </span>
+                <div className="min-w-0">
+                  <h3
+                    id="pk-privacy-policy-title"
+                    className="text-base font-bold text-slate-900 dark:text-white truncate"
+                  >
+                    PK Chat Privacy Policy
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Package: com.pkset.app · Data Safety &amp; User Rights
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrivacyPolicyModal(false)}
+                className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/90 dark:bg-slate-800 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-700"
+              >
+                Close
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto space-y-4 text-xs leading-relaxed text-slate-700 dark:text-slate-300">
+              <section className="space-y-1">
+                <h4 className="font-bold text-slate-900 dark:text-white">1. Account &amp; Authentication Data</h4>
+                <p>
+                  PK Chat uses your email address (verified via one-time Email OTP), display name, and optional profile photo to create and secure your account. On returning sign-ins, on-device photo matching assists quick lookup and verifies your authenticated cloud session before accessing synced chats.
+                </p>
+              </section>
+              <section className="space-y-1">
+                <h4 className="font-bold text-slate-900 dark:text-white">2. Messages, Voice Notes, Statuses &amp; Calls</h4>
+                <p>
+                  Private chat messages, media attachments, voice notes, 24-hour status updates, and WebRTC voice/video call signaling are transmitted over encrypted connections and restricted by per-user access controls so only intended conversation participants can read them.
+                </p>
+              </section>
+              <section className="space-y-1">
+                <h4 className="font-bold text-slate-900 dark:text-white">3. Camera, Microphone &amp; Location Permissions</h4>
+                <p>
+                  Camera and microphone access are used strictly when you capture a profile/verification photo, record a voice note or status, or join an audio/video call, and all hardware tracks are released immediately when closed. Location access is requested only when you share live location or trigger a personal Emergency SOS alert to your chosen contacts.
+                </p>
+              </section>
+              <section className="space-y-1">
+                <h4 className="font-bold text-slate-900 dark:text-white">4. Translation &amp; Safety Alerts</h4>
+                <p>
+                  When you enable real-time 130+ language translation, message text is translated on demand without selling or sharing personal data with third-party data brokers. Official disaster, hospital, and health safety alerts are read-only public feeds.
+                </p>
+              </section>
+              <section className="space-y-1">
+                <h4 className="font-bold text-slate-900 dark:text-white">5. Account &amp; Data Deletion</h4>
+                <p>
+                  You can permanently delete your PK Chat account and associated profile, status, live location, SOS, and local device data at any time directly from Settings &rarr; Delete Account.
+                </p>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* In-app Confirmed Delete Account Modal (Play Store Compliance, never uses window.confirm) */}
+      {showDeleteAccountModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pk-delete-account-title"
+          className="fixed inset-0 z-[96] bg-slate-950/60 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#eef8ff]/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-rose-300/80 dark:border-rose-500/40 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <span className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </span>
+              <div>
+                <h3
+                  id="pk-delete-account-title"
+                  className="text-base font-bold text-slate-900 dark:text-white"
+                >
+                  Delete PK Chat Account?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  This permanently deletes your profile, statuses, live locations, SOS alerts, and local app data on this device. This action cannot be undone.
+                </p>
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="pk-delete-confirm-input"
+                className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300"
+              >
+                Type <span className="font-mono font-bold text-rose-600 dark:text-rose-400">DELETE</span> to confirm:
+              </label>
+              <input
+                id="pk-delete-confirm-input"
+                type="text"
+                value={deleteConfirmText}
+                onChange={(e) => {
+                  setDeleteConfirmText(e.target.value);
+                  if (deleteAccountError) setDeleteAccountError(null);
+                }}
+                placeholder="DELETE"
+                autoComplete="off"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white dark:bg-slate-800 border border-rose-300 dark:border-rose-700/70 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-rose-500"
+              />
+              {deleteAccountError && (
+                <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {deleteAccountError}
+                </p>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={deletingAccountBusy}
+                onClick={() => {
+                  setShowDeleteAccountModal(false);
+                  setDeleteConfirmText('');
+                  setDeleteAccountError(null);
+                }}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/90 dark:bg-slate-800 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingAccountBusy || deleteConfirmText.trim().toUpperCase() !== 'DELETE'}
+                onClick={() => void handleConfirmDeleteAccount()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{deletingAccountBusy ? 'Deleting...' : 'Delete Permanently'}</span>
               </button>
             </div>
           </div>
@@ -1922,6 +2095,31 @@ export function SettingsAndBillingView() {
                 </div>
               )}
 
+            {/* Privacy Policy & Account Actions (Log Out + Delete Account) in Settings Hub */}
+            {(!normalizedSearch ||
+              'privacy policy data safety terms legal'.includes(normalizedSearch)) && (
+              <div className="mx-2.5 sm:mx-3 rounded-2xl bg-white/75 dark:bg-[#111b21]/90 border border-sky-200/80 dark:border-sky-900/40 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowPrivacyPolicyModal(true)}
+                  className="w-full min-h-[60px] px-3.5 py-3 flex items-center gap-3.5 text-left hover:bg-sky-50/85 dark:hover:bg-sky-950/30 active:bg-sky-100/70 transition-colors"
+                >
+                  <span className="w-[38px] h-[38px] rounded-full bg-sky-100 dark:bg-sky-950/60 text-[#0284c7] dark:text-sky-300 flex items-center justify-center shrink-0">
+                    <ShieldCheck className="w-[19px] h-[19px]" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-bold text-slate-900 dark:text-white leading-tight truncate">
+                      Privacy Policy
+                    </p>
+                    <p className="text-[12px] text-slate-600 dark:text-slate-400 leading-snug truncate mt-0.5">
+                      How PK Chat protects your messages, calls, permissions &amp; data rights
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-sky-400 shrink-0" />
+                </button>
+              </div>
+            )}
+
             {/* Dedicated Confirmed Log Out Section in Settings Hub */}
             {(!normalizedSearch ||
               'log out logout sign out exit switch account welcome'.includes(normalizedSearch)) && (
@@ -1940,6 +2138,35 @@ export function SettingsAndBillingView() {
                     </p>
                     <p className="text-[12px] text-slate-600 dark:text-slate-400 leading-snug truncate mt-0.5">
                       Clear active session and return to Welcome screen for fresh Email OTP login
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-rose-400 shrink-0" />
+                </button>
+              </div>
+            )}
+
+            {/* Confirmation-Protected Delete Account Section (Google Play Compliance) */}
+            {(!normalizedSearch ||
+              'delete account remove data erase permanent'.includes(normalizedSearch)) && (
+              <div className="mx-2.5 sm:mx-3 rounded-2xl bg-white/75 dark:bg-[#111b21]/90 border border-rose-300/80 dark:border-rose-900/50 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteConfirmText('');
+                    setDeleteAccountError(null);
+                    setShowDeleteAccountModal(true);
+                  }}
+                  className="w-full min-h-[60px] px-3.5 py-3 flex items-center gap-3.5 text-left hover:bg-rose-50/85 dark:hover:bg-rose-950/30 active:bg-rose-100/70 transition-colors"
+                >
+                  <span className="w-[38px] h-[38px] rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <Trash2 className="w-[19px] h-[19px]" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-bold text-rose-700 dark:text-rose-400 leading-tight truncate">
+                      Delete Account
+                    </p>
+                    <p className="text-[12px] text-slate-600 dark:text-slate-400 leading-snug truncate mt-0.5">
+                      Permanently delete your PK Chat profile, statuses, and local data
                     </p>
                   </div>
                   <ChevronRight className="w-4 h-4 text-rose-400 shrink-0" />
@@ -4453,6 +4680,37 @@ export function SettingsAndBillingView() {
               ))}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div className="bg-[#e3f3ff]/82 dark:bg-slate-900/85 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 rounded-3xl p-6 flex flex-wrap items-center justify-between gap-3 shadow-[0_8px_28px_rgba(2,132,199,0.12)]">
+        <div>
+          <h2 className="text-base font-bold text-slate-900 dark:text-white">Privacy Policy &amp; Account Deletion</h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+            Review PK Chat&apos;s data protection practices or permanently delete your account and stored data.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowPrivacyPolicyModal(true)}
+            className="px-4 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Read Privacy Policy</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteConfirmText('');
+              setDeleteAccountError(null);
+              setShowDeleteAccountModal(true);
+            }}
+            className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>Delete Account</span>
+          </button>
         </div>
       </div>
 

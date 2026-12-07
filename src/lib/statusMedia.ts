@@ -37,8 +37,20 @@ export function saveLocalStatuses(statuses: StatusUpdate[]): void {
     const now = Date.now();
     const active = statuses
       .filter((s) => s && typeof s.statusId === 'string' && isStatusActive(s, now))
-      .slice(-40);
-    window.localStorage.setItem(LOCAL_STATUSES_STORAGE_KEY, JSON.stringify(active));
+      .slice(-30);
+    try {
+      window.localStorage.setItem(LOCAL_STATUSES_STORAGE_KEY, JSON.stringify(active));
+    } catch {
+      // Quota fallback: keep latest 10 statuses without oversized inline data URLs
+      const compact = active.slice(-10).map((s) => ({
+        ...s,
+        mediaUrl:
+          s.mediaUrl && s.mediaUrl.startsWith('data:') && s.mediaUrl.length > 48_000
+            ? undefined
+            : s.mediaUrl,
+      }));
+      window.localStorage.setItem(LOCAL_STATUSES_STORAGE_KEY, JSON.stringify(compact));
+    }
   } catch {
     // Ignore storage quota errors cleanly
   }

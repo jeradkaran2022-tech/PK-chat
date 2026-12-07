@@ -92,7 +92,7 @@ import {
   computeSilentNaturalLightProfile,
 } from '../lib/silentBeautify';
 import {
-  buildRtcPeerConfiguration,
+  fetchServerRtcPeerConfiguration,
   waitForIceGatheringComplete,
 } from '../lib/webrtcConfig';
 import {
@@ -1654,7 +1654,8 @@ export function CallsView() {
         peerReconnectDetachRef.current?.();
         peerReconnectDetachRef.current = null;
         pcRef.current?.close();
-        const pc = new RTCPeerConnection(buildRtcPeerConfiguration());
+        const rtcConfig = await fetchServerRtcPeerConfiguration();
+        const pc = new RTCPeerConnection(rtcConfig);
         pcRef.current = pc;
         attachRemoteTracksToPeerConnection(pc);
         pc.onicecandidate = (event) => {
@@ -2440,7 +2441,8 @@ export function CallsView() {
         peerReconnectDetachRef.current?.();
         peerReconnectDetachRef.current = null;
         pcRef.current?.close();
-        const pc = new RTCPeerConnection(buildRtcPeerConfiguration());
+        const rtcConfig = await fetchServerRtcPeerConfiguration();
+        const pc = new RTCPeerConnection(rtcConfig);
         attachRemoteTracksToPeerConnection(pc);
         pc.onicecandidate = (event) => {
           if (!event.candidate) return;

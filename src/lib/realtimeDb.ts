@@ -36,7 +36,22 @@ function readLocalJson<T>(key: string, fallback: T): T {
 function writeLocalJson(key: string, value: unknown): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(key, JSON.stringify(value));
+    const serialized = JSON.stringify(value);
+    try {
+      localStorage.setItem(key, serialized);
+    } catch {
+      // QuotaExceededError recovery: prune heavy temporary caches first, then retry once
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('pkchat_ui_pack_') || k.startsWith('pk_weather_cache') || k.startsWith('pk_local_statuses_')) {
+          try {
+            localStorage.removeItem(k);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      localStorage.setItem(key, serialized);
+    }
   } catch {
     // Ignore storage quota errors
   }
@@ -359,6 +374,29 @@ export async function saveSmallChatMediaToRtdb(params: {
   return { rtdbPath: `local_chat_media/${safeUid}/${params.kind}_${Date.now()}`, savedToRtdb: true };
 }
 
+// Cached typing broadcast channels per chatId with idle auto-cleanup (zero channel leaks)
+interface CachedTypingChannel {
+  channel: ReturnType<ReturnType<typeof getSupabaseClient>['channel']>;
+  subscribed: boolean;
+  pendingPayload: { uid: string; isTyping: boolean; updatedAtMs: number } | null;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+}
+const activeTypingChannels = new Map<string, CachedTypingChannel>();
+const TYPING_CHANNEL_IDLE_MS = 30_000;
+
+function resetTypingChannelIdleTimer(safeChat: string, entry: CachedTypingChannel) {
+  if (entry.idleTimer) clearTimeout(entry.idleTimer);
+  entry.idleTimer = setTimeout(() => {
+    activeTypingChannels.delete(safeChat);
+    try {
+      const client = getSupabaseClient();
+      void client.removeChannel(entry.channel);
+    } catch {
+      // ignore cleanup error
+    }
+  }, TYPING_CHANNEL_IDLE_MS);
+}
+
 export async function setChatTypingInRtdb(
   chatId: string,
   uid: string,
@@ -368,18 +406,52 @@ export async function setChatTypingInRtdb(
   if (!safeChat || !uid) return;
   try {
     const client = getSupabaseClient();
-    const ch = client.channel(`pkchat:typing:${safeChat}`, {
-      config: { broadcast: { self: false } },
-    });
-    ch.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        void ch.send({
-          type: 'broadcast',
-          event: 'typing',
-          payload: { uid, isTyping, updatedAtMs: Date.now() },
-        });
-      }
-    });
+    const payload = { uid, isTyping, updatedAtMs: Date.now() };
+    let entry = activeTypingChannels.get(safeChat);
+    if (!entry) {
+      const ch = client.channel(`pkchat:typing:${safeChat}`, {
+        config: { broadcast: { self: false } },
+      });
+      entry = {
+        channel: ch,
+        subscribed: false,
+        pendingPayload: payload,
+        idleTimer: null,
+      };
+      activeTypingChannels.set(safeChat, entry);
+      ch.subscribe((status) => {
+        const current = activeTypingChannels.get(safeChat);
+        if (!current) return;
+        if (status === 'SUBSCRIBED') {
+          current.subscribed = true;
+          if (current.pendingPayload) {
+            const toSend = current.pendingPayload;
+            current.pendingPayload = null;
+            void ch.send({
+              type: 'broadcast',
+              event: 'typing',
+              payload: toSend,
+            });
+          }
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          current.subscribed = false;
+          activeTypingChannels.delete(safeChat);
+        }
+      });
+      resetTypingChannelIdleTimer(safeChat, entry);
+      return;
+    }
+
+    resetTypingChannelIdleTimer(safeChat, entry);
+    if (entry.subscribed) {
+      void entry.channel.send({
+        type: 'broadcast',
+        event: 'typing',
+        payload,
+      });
+    } else {
+      entry.pendingPayload = payload;
+    }
   } catch {
     // Non-fatal
   }
@@ -394,8 +466,20 @@ export function subscribeChatTypingFromRtdb(
   if (!safeChat) return () => {};
   const typingMap = new Map<string, number>();
   const client = getSupabaseClient();
+  let expiryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const evaluateTyping = () => {
+    const now = Date.now();
+    for (const [uidKey, ts] of typingMap.entries()) {
+      if (now - ts >= 8000) typingMap.delete(uidKey);
+    }
+    onTypingChange(typingMap.size > 0);
+  };
+
   const ch = client
-    .channel(`pkchat:typing:${safeChat}`, { config: { broadcast: { self: false } } })
+    .channel(`pkchat:typing:${safeChat}`, {
+      config: { broadcast: { self: false } },
+    })
     .on('broadcast', { event: 'typing' }, (msg) => {
       const payload = (msg.payload || {}) as { uid?: string; isTyping?: boolean };
       if (!payload.uid || payload.uid === currentUid) return;
@@ -404,25 +488,216 @@ export function subscribeChatTypingFromRtdb(
       } else {
         typingMap.delete(payload.uid);
       }
-      const hasActiveTypers = Array.from(typingMap.values()).some((ts) => Date.now() - ts < 8000);
-      onTypingChange(hasActiveTypers);
+      evaluateTyping();
+      if (expiryTimer) clearTimeout(expiryTimer);
+      if (typingMap.size > 0) {
+        expiryTimer = setTimeout(evaluateTyping, 8200);
+      }
     })
     .subscribe();
   return () => {
+    if (expiryTimer) clearTimeout(expiryTimer);
     void client.removeChannel(ch);
   };
 }
 
-export async function setUserOnlinePresenceInRtdb(_uid: string, _online: boolean): Promise<void> {
-  // Handled without Firebase
+// =========================================================================
+// Real Supabase Realtime Presence + Last Seen Tracking
+// =========================================================================
+let sharedPresenceChannel: ReturnType<ReturnType<typeof getSupabaseClient>['channel']> | null = null;
+let sharedPresenceSubscribed = false;
+let trackedPresenceUid: string | null = null;
+const onlinePresenceUids = new Set<string>();
+const presenceSubscribersByUid = new Map<
+  string,
+  Set<(presence: { online: boolean; lastSeenMs: number | null }) => void>
+>();
+const lastKnownSeenMsByUid = new Map<string, number>();
+
+function syncOnlineUidsFromPresenceChannel() {
+  if (!sharedPresenceChannel) return;
+  try {
+    const state = sharedPresenceChannel.presenceState() as Record<
+      string,
+      Array<{ uid?: string; online_at?: string }>
+    >;
+    const nextOnline = new Set<string>();
+    const nowMs = Date.now();
+    for (const [key, metas] of Object.entries(state || {})) {
+      if (key) nextOnline.add(key);
+      if (Array.isArray(metas)) {
+        for (const m of metas) {
+          if (m?.uid) nextOnline.add(m.uid);
+        }
+      }
+    }
+
+    // Track users who just went offline
+    for (const prevUid of onlinePresenceUids) {
+      if (!nextOnline.has(prevUid)) {
+        lastKnownSeenMsByUid.set(prevUid, nowMs);
+      }
+    }
+    onlinePresenceUids.clear();
+    for (const uid of nextOnline) {
+      onlinePresenceUids.add(uid);
+      lastKnownSeenMsByUid.set(uid, nowMs);
+    }
+
+    for (const [watchedUid, listeners] of presenceSubscribersByUid.entries()) {
+      const isOnline = onlinePresenceUids.has(watchedUid);
+      const lastSeenMs = lastKnownSeenMsByUid.get(watchedUid) ?? null;
+      for (const cb of listeners) {
+        try {
+          cb({ online: isOnline, lastSeenMs });
+        } catch {
+          // ignore listener error
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+}
+
+function ensureSharedPresenceChannel(presenceKey?: string) {
+  if (sharedPresenceChannel) return sharedPresenceChannel;
+  const client = getSupabaseClient();
+  const key = presenceKey || `viewer_${Math.random().toString(36).slice(2, 8)}`;
+  const ch = client.channel('pkchat:presence:global', {
+    config: { presence: { key } },
+  });
+  sharedPresenceChannel = ch;
+  sharedPresenceSubscribed = false;
+
+  ch.on('presence', { event: 'sync' }, () => {
+    syncOnlineUidsFromPresenceChannel();
+  })
+    .on('presence', { event: 'join' }, () => {
+      syncOnlineUidsFromPresenceChannel();
+    })
+    .on('presence', { event: 'leave' }, () => {
+      syncOnlineUidsFromPresenceChannel();
+    })
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        sharedPresenceSubscribed = true;
+        if (trackedPresenceUid) {
+          void ch.track({ uid: trackedPresenceUid, online_at: new Date().toISOString() }).catch(() => {});
+        }
+        syncOnlineUidsFromPresenceChannel();
+      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+        sharedPresenceSubscribed = false;
+      }
+    });
+  return ch;
+}
+
+export async function setUserOnlinePresenceInRtdb(uid: string, online: boolean): Promise<void> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return;
+  try {
+    const client = getSupabaseClient();
+    const nowIso = new Date().toISOString();
+
+    if (online) {
+      trackedPresenceUid = cleanUid;
+      if (sharedPresenceChannel && sharedPresenceSubscribed) {
+        await sharedPresenceChannel.track({ uid: cleanUid, online_at: nowIso });
+      } else {
+        // Recreate channel keyed with actual uid if not yet subscribed with this uid
+        if (sharedPresenceChannel) {
+          void client.removeChannel(sharedPresenceChannel);
+          sharedPresenceChannel = null;
+          sharedPresenceSubscribed = false;
+        }
+        ensureSharedPresenceChannel(cleanUid);
+      }
+    } else {
+      if (trackedPresenceUid === cleanUid) {
+        trackedPresenceUid = null;
+      }
+      if (sharedPresenceChannel) {
+        await sharedPresenceChannel.untrack().catch(() => {});
+      }
+    }
+
+    // Best-effort Supabase profiles last_seen + online_status update when authenticated
+    const { data: sessionData } = await client.auth.getSession();
+    if (sessionData?.session?.user?.id === cleanUid) {
+      await client
+        .from('profiles')
+        .update({
+          last_seen: nowIso,
+          online_status: online ? 'online' : 'offline',
+        })
+        .eq('id', cleanUid);
+    }
+  } catch {
+    // Non-fatal
+  }
 }
 
 export function subscribeUserPresenceFromRtdb(
-  _uid: string,
+  uid: string,
   onPresence: (presence: { online: boolean; lastSeenMs: number | null }) => void
 ): () => void {
-  onPresence({ online: true, lastSeenMs: Date.now() });
-  return () => {};
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return () => {};
+
+  let set = presenceSubscribersByUid.get(cleanUid);
+  if (!set) {
+    set = new Set();
+    presenceSubscribersByUid.set(cleanUid, set);
+  }
+  set.add(onPresence);
+
+  ensureSharedPresenceChannel(trackedPresenceUid || undefined);
+
+  // Immediately report real current presence state (never fake always-online)
+  const currentlyOnline = onlinePresenceUids.has(cleanUid);
+  onPresence({
+    online: currentlyOnline,
+    lastSeenMs: lastKnownSeenMsByUid.get(cleanUid) ?? null,
+  });
+
+  // Also fetch real last_seen from Supabase profiles when user is currently offline
+  let cancelled = false;
+  if (!currentlyOnline) {
+    void (async () => {
+      try {
+        const client = getSupabaseClient();
+        const { data } = await client
+          .from('profiles')
+          .select('last_seen, online_status')
+          .eq('id', cleanUid)
+          .maybeSingle();
+        if (cancelled || !data) return;
+        const parsedMs = data.last_seen ? Date.parse(String(data.last_seen)) : NaN;
+        if (Number.isFinite(parsedMs)) {
+          lastKnownSeenMsByUid.set(cleanUid, parsedMs);
+        }
+        const liveOnline = onlinePresenceUids.has(cleanUid);
+        onPresence({
+          online: liveOnline,
+          lastSeenMs: Number.isFinite(parsedMs) ? parsedMs : lastKnownSeenMsByUid.get(cleanUid) ?? null,
+        });
+      } catch {
+        // Non-fatal
+      }
+    })();
+  }
+
+  return () => {
+    cancelled = true;
+    const listeners = presenceSubscribersByUid.get(cleanUid);
+    if (listeners) {
+      listeners.delete(onPresence);
+      if (listeners.size === 0) {
+        presenceSubscribersByUid.delete(cleanUid);
+      }
+    }
+  };
 }
 
 export interface RtdbSharedChatTheme {

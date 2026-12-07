@@ -17,6 +17,7 @@ import {
   upsertLiveLocationToSupabase,
 } from '../lib/supabaseRealtime';
 import { formatCountdownMs } from '../hooks/useCompassAndSos';
+import { isStaticHostedWithoutApi, resolveApiUrl } from '../lib/api';
 
 export interface WazeRouteStep {
   stepNumber: number;
@@ -272,7 +273,35 @@ export function WazeNavigationModal({
               destinationQuery: destinationInput.trim() || 'Colombo Fort, Sri Lanka',
             };
 
-      const res = await fetch('/api/navigation/route', {
+      if (isStaticHostedWithoutApi()) {
+        const fallbackTo = target || { lat: origin.lat, lng: origin.lng, name: destinationInput.trim() || 'Destination' };
+        const googleDirectionsUrl = `https://www.google.com/maps/dir/?api=1&origin=${origin.lat},${origin.lng}&destination=${encodeURIComponent(
+          target ? `${target.lat},${target.lng}` : destinationInput.trim() || 'Colombo Fort, Sri Lanka'
+        )}`;
+        const osmDirectionsUrl = `https://www.openstreetmap.org/directions?engine=fossgis_osrm_car&route=${origin.lat}%2C${origin.lng}%3B${fallbackTo.lat}%2C${fallbackTo.lng}`;
+        setRouteData({
+          mode: 'gps_offline',
+          oneWayVerified: false,
+          destinationName: fallbackTo.name || destinationInput.trim() || 'Destination',
+          from: { lat: origin.lat, lng: origin.lng },
+          to: { lat: fallbackTo.lat, lng: fallbackTo.lng },
+          distanceKm: 0,
+          etaMinutes: 0,
+          bearingDegrees: 0,
+          geometry: [
+            { lat: origin.lat, lng: origin.lng },
+            { lat: fallbackTo.lat, lng: fallbackTo.lng },
+          ],
+          steps: [],
+          osmDirectionsUrl,
+          googleDirectionsUrl,
+        });
+        setLiveTrackingActive(true);
+        setStatusNotice('Live GPS location ready. Open turn-by-turn directions in Maps or share your live pin.');
+        return;
+      }
+
+      const res = await fetch(resolveApiUrl('/api/navigation/route'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload),

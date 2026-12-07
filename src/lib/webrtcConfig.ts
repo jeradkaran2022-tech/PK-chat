@@ -4,6 +4,7 @@
  */
 
 import { getRemoteTurnConfig } from './remoteAppConfig';
+import { isStaticHostedWithoutApi, resolveApiUrl } from './api';
 
 export interface CallIceCandidateRecord {
   candidateId: string;
@@ -88,6 +89,61 @@ export function hasConfiguredTurnRelay(
     const list = Array.isArray(s.urls) ? s.urls : [s.urls];
     return list.some((u) => /^turns?:/i.test(u));
   });
+}
+
+let cachedServerIceServers: { servers: RTCIceServer[]; fetchedAtMs: number } | null = null;
+const SERVER_ICE_CACHE_TTL_MS = 5 * 60_000;
+
+/**
+ * Fetches server-provisioned WebRTC ICE/TURN configuration from `/api/webrtc/ice-servers`
+ * (supporting time-limited TURN credentials over mobile 4G/5G NAT) and merges with
+ * built-in STUN/TURN configuration. Always falls back cleanly without blocking calls.
+ */
+export async function fetchServerRtcPeerConfiguration(
+  overrideEnv?: Record<string, string | undefined>
+): Promise<RTCConfiguration> {
+  const baseConfig = buildRtcPeerConfiguration(overrideEnv);
+  if (overrideEnv || isStaticHostedWithoutApi() || typeof fetch !== 'function') {
+    return baseConfig;
+  }
+
+  const now = Date.now();
+  if (cachedServerIceServers && now - cachedServerIceServers.fetchedAtMs < SERVER_ICE_CACHE_TTL_MS) {
+    return {
+      ...baseConfig,
+      iceServers: cachedServerIceServers.servers,
+    };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => controller.abort(), 3000);
+    const res = await fetch(resolveApiUrl('/api/webrtc/ice-servers'), {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    globalThis.clearTimeout(timer);
+    if (!res.ok) return baseConfig;
+    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+      const merged: RTCIceServer[] = [...data.iceServers];
+      for (const localServer of baseConfig.iceServers || []) {
+        const localKey = JSON.stringify(localServer.urls);
+        if (!merged.some((s) => JSON.stringify(s.urls) === localKey)) {
+          merged.push(localServer);
+        }
+      }
+      cachedServerIceServers = { servers: merged, fetchedAtMs: now };
+      return {
+        ...baseConfig,
+        iceServers: merged,
+      };
+    }
+  } catch {
+    // Non-fatal: continue immediately with STUN + env/remote TURN fallback
+  }
+  return baseConfig;
 }
 
 export function waitForIceGatheringComplete(

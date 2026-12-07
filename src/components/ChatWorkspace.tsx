@@ -3188,21 +3188,27 @@ export function ChatWorkspace() {
         },
       });
       micStreamRef.current = stream;
-      // Use compact low-bitrate Opus/WebM so base64 stays cleanly under 300KB in RTDB
+      // Cross-platform compact audio MIME selection (Android Chrome WebM/Opus + iOS Safari MP4/AAC)
+      const audioCandidates = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4;codecs=mp4a.40.2',
+        'audio/mp4',
+        'audio/aac',
+      ];
+      const preferredMime =
+        typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+          ? audioCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+          : '';
       let recorder: MediaRecorder;
       try {
-        const preferredMime =
-          typeof MediaRecorder !== 'undefined' &&
-          MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-            ? 'audio/webm;codecs=opus'
-            : typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported('audio/webm')
-              ? 'audio/webm'
-              : '';
         recorder = preferredMime
           ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 24000 })
           : new MediaRecorder(stream, { audioBitsPerSecond: 24000 });
       } catch {
-        recorder = new MediaRecorder(stream);
+        recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
       }
       audioChunksRef.current = [];
       recordCancelledRef.current = false;
@@ -3222,7 +3228,8 @@ export function ChatWorkspace() {
           audioChunksRef.current = [];
           return;
         }
-        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        const resolvedMime = recorder.mimeType || preferredMime || 'audio/webm';
+        const blob = new Blob(audioChunksRef.current, { type: resolvedMime });
         if (blob.size === 0) return;
         if (shouldAutoSend) {
           void sendRecordedVoiceBlob(blob);

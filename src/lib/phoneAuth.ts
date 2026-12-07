@@ -1,3 +1,5 @@
+import { isStaticHostedWithoutApi, resolveApiUrl } from './api';
+
 export type RecaptchaMode = 'invisible' | 'normal';
 
 export const WEB_PREVIEW_TEST_PHONE = '+94717868693';
@@ -240,9 +242,9 @@ export async function detectMultiLayerCountryContext(options?: {
   }
 
   // Layer A: Server IP Geolocation (universal for Chromebook / Laptop / Desktop / Mobile)
-  if (typeof fetch === 'function') {
+  if (typeof fetch === 'function' && !isStaticHostedWithoutApi()) {
     try {
-      const ipRes = await fetch('/api/geo/country', {
+      const ipRes = await fetch(resolveApiUrl('/api/geo/country'), {
         method: 'GET',
         headers: { Accept: 'application/json' },
       });

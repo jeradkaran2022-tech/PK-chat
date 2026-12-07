@@ -50,13 +50,13 @@ export interface PhotoMatchResult {
 
 const LOCAL_PHOTO_REGISTRY_KEY = 'pkchat_verified_photo_profiles_v1';
 
-// Strict thresholds tuned to accept the same user across devices/lighting
+// Thresholds tuned to handle real-world phone lighting & camera-angle variation
 // while rejecting different people or blank/covered cameras.
-const MIN_FRAME_DETAIL_SCORE = 14;
-const STRICT_COMBINED_THRESHOLD = 0.78;
-const STRICT_HOG_THRESHOLD = 0.72;
-const STRICT_EYE_THRESHOLD = 0.70;
-const MIN_SEPARATION_MARGIN = 0.045;
+const MIN_FRAME_DETAIL_SCORE = 12;
+const STRICT_COMBINED_THRESHOLD = 0.72;
+const STRICT_HOG_THRESHOLD = 0.65;
+const STRICT_EYE_THRESHOLD = 0.64;
+const MIN_SEPARATION_MARGIN = 0.035;
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -181,6 +181,14 @@ export async function extractFacePhotoDescriptor(
     const meanLuma = maskCount > 0 ? lumaSum / maskCount : 0;
     const variance = maskCount > 0 ? Math.max(0, lumaSqSum / maskCount - meanLuma * meanLuma) : 0;
     const detailScore = round3(Math.sqrt(variance));
+
+    // Normalize contrast across lighting conditions (bright sunlight vs indoor room)
+    if (detailScore > 1) {
+      const invStd = 42 / detailScore;
+      for (let i = 0; i < gray.length; i += 1) {
+        gray[i] = Math.max(0, Math.min(255, 128 + (gray[i] - meanLuma) * invStd));
+      }
+    }
 
     // 1. 12x12 Normalized Luminance Grid
     const LUMA_CELLS = 12;
@@ -351,8 +359,20 @@ export function saveRegisteredPhotoAccountLocally(account: RegisteredPhotoAccoun
         updatedAtIso: account.updatedAtIso || new Date().toISOString(),
       },
       ...filtered,
-    ].slice(0, 40);
-    window.localStorage.setItem(LOCAL_PHOTO_REGISTRY_KEY, JSON.stringify(next));
+    ].slice(0, 25);
+    try {
+      window.localStorage.setItem(LOCAL_PHOTO_REGISTRY_KEY, JSON.stringify(next));
+    } catch {
+      // Quota fallback: keep compact face descriptors & metadata without heavy base64 avatar blobs
+      const compact = next.slice(0, 12).map((item) => ({
+        ...item,
+        avatarUrl:
+          item.avatarUrl && item.avatarUrl.startsWith('data:') && item.avatarUrl.length > 24_000
+            ? undefined
+            : item.avatarUrl,
+      }));
+      window.localStorage.setItem(LOCAL_PHOTO_REGISTRY_KEY, JSON.stringify(compact));
+    }
   } catch {
     // Non-fatal storage limit
   }

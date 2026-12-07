@@ -160,11 +160,13 @@ import {
   fetchOtpStatus,
   fetchSecurityStatus,
   fetchWorldLanguagesCatalog,
+  isStaticHostedWithoutApi,
   recheckSecurityStatus,
   refreshWorldLanguagesCatalog,
   requestSmsGatewayOtp,
   requestVoiceCallOtp,
   resolveAdminThreat,
+  resolveApiUrl,
   runGuardianAudit,
   sendGmailApprovalRequest,
   translateBatch,
@@ -391,6 +393,7 @@ interface PkChatContextValue {
   }) => Promise<void>;
   signInWithGoogle: () => Promise<void>;
   logoutUser: () => Promise<void>;
+  deleteAccountAndData: () => Promise<{ ok: boolean; error?: string }>;
 
   // User records
   userAccount: UserAccount | null;
@@ -430,7 +433,13 @@ interface PkChatContextValue {
   signInMatchedOldUserByPhoto: (
     matchedAccount: RegisteredPhotoAccount,
     liveCaptureDataUrl?: string
-  ) => Promise<void>;
+  ) => Promise<{
+    ok: boolean;
+    requiresEmailOtp?: boolean;
+    email?: string;
+    matchedName?: string;
+    error?: string;
+  }>;
   updatePreferredLanguage: (code: string, name: string) => Promise<void>;
   updateLanguageSettings: (patch: Partial<LanguagePreference>) => Promise<void>;
   updateProfile: (patch: Partial<UserProfile>) => Promise<void>;
@@ -3927,9 +3936,82 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     setActiveScreenState('welcome');
   }, [firebaseUser, supabaseUser?.id]);
 
-  // Old User Instant Photo-Only Sign-In: restores the exact verified matched account on any device
+  // Google Play Compliant Permanent Account & Data Deletion
+  const deleteAccountAndData = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const client = getSupabaseClient();
+      const { data: sessionData } = await client.auth.getSession();
+      const accessToken = sessionData?.session?.access_token || '';
+      const activeUid = sessionData?.session?.user?.id || supabaseUser?.id || userProfile?.uid || '';
+
+      // 1. Server-verified permanent account & data deletion (verifies Supabase JWT on server)
+      if (accessToken && !isStaticHostedWithoutApi()) {
+        const res = await fetch(resolveApiUrl('/api/auth/delete-account'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({ confirmDelete: true }),
+        });
+        if (!res.ok) {
+          const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+          if (res.status >= 400 && res.status < 500 && errBody.error) {
+            return { ok: false, error: errBody.error };
+          }
+        }
+      }
+
+      // 2. Client-side RLS cleanup of user-owned rows (profiles, statuses, sos_alerts, live_locations)
+      if (activeUid && sessionData?.session?.user?.id === activeUid) {
+        await Promise.allSettled([
+          client.from('statuses').delete().eq('user_id', activeUid),
+          client.from('live_locations').delete().eq('user_id', activeUid),
+          client.from('sos_alerts').delete().eq('user_id', activeUid),
+          client.from('scheduled_messages').delete().eq('sender_id', activeUid),
+          client.from('profiles').delete().eq('id', activeUid),
+        ]);
+      }
+
+      // 3. Clear all local PK Chat storage keys cleanly
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          for (const key of Object.keys(window.localStorage)) {
+            if (key.startsWith('pk_') || key.startsWith('pkchat_')) {
+              window.localStorage.removeItem(key);
+            }
+          }
+          window.localStorage.setItem('pkchat_logged_out_v1', '1');
+        }
+        if (typeof window !== 'undefined' && window.sessionStorage) {
+          window.sessionStorage.clear();
+        }
+      } catch {
+        // Non-fatal storage restriction
+      }
+
+      await logoutUser();
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to complete account deletion right now.',
+      };
+    }
+  }, [logoutUser, supabaseUser?.id, userProfile?.uid]);
+
+  // Old User Sign-In: verifies photo AND guarantees a real Supabase Auth session (auth.uid()) for RLS
   const signInMatchedOldUserByPhoto = useCallback(
-    async (matchedAccount: RegisteredPhotoAccount, liveCaptureDataUrl?: string) => {
+    async (
+      matchedAccount: RegisteredPhotoAccount,
+      liveCaptureDataUrl?: string
+    ): Promise<{
+      ok: boolean;
+      requiresEmailOtp?: boolean;
+      email?: string;
+      matchedName?: string;
+      error?: string;
+    }> => {
       const targetUid = String(matchedAccount.uid || '').trim();
       if (!targetUid) {
         throw new Error('Matched account ID is missing. Please retry photo capture.');
@@ -3948,6 +4030,47 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       const resolvedAvatar = matchedAccount.avatarUrl || liveCaptureDataUrl || '';
       const resolvedLangCode = matchedAccount.preferredLanguage || appLanguage || 'en';
       const resolvedLangName = matchedAccount.preferredLanguageName || appLanguageName || 'English';
+
+      // Verify whether a real Supabase Auth JWT session already exists for this exact user
+      let activeSessionUid = '';
+      try {
+        const { data: sessionData } = await getSupabaseClient().auth.getSession();
+        activeSessionUid = sessionData?.session?.user?.id || '';
+      } catch {
+        activeSessionUid = '';
+      }
+
+      // If no real Supabase Auth session exists for this account (e.g. after Log Out or on a new phone),
+      // trigger a 1-step Email OTP confirmation so auth.uid() is genuinely authenticated for Supabase RLS.
+      if (!activeSessionUid || activeSessionUid !== targetUid) {
+        if (resolvedEmail) {
+          const otpResult = await sendEmailOtp(resolvedEmail);
+          if (!otpResult.ok) {
+            return {
+              ok: false,
+              requiresEmailOtp: true,
+              email: resolvedEmail,
+              matchedName: resolvedName,
+              error:
+                otpResult.error ||
+                'Photo matched! Confirm the 6-digit Email OTP to activate secure cloud sync on this device.',
+            };
+          }
+          return {
+            ok: false,
+            requiresEmailOtp: true,
+            email: resolvedEmail,
+            matchedName: resolvedName,
+          };
+        }
+        return {
+          ok: false,
+          requiresEmailOtp: true,
+          matchedName: resolvedName,
+          error:
+            'Photo matched! Enter your registered email below to verify a one-time code and restore secure cloud sync.',
+        };
+      }
 
       try {
         window.localStorage.setItem('pkchat_session_locked_v1', '1');
@@ -4024,8 +4147,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
       void updateUserLastSeenInSupabase(targetUid).catch(() => {});
       setActiveScreenState('chat_list');
+      return { ok: true, requiresEmailOtp: false };
     },
-    [appLanguage, appLanguageName]
+    [appLanguage, appLanguageName, sendEmailOtp]
   );
 
   const completeOnboardingProfile = useCallback(
@@ -7893,6 +8017,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     startTrialWithLanguage,
     signInWithGoogle,
     logoutUser,
+    deleteAccountAndData,
     userAccount,
     userAccountLoaded,
     userProfile,

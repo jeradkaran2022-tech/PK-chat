@@ -129,6 +129,11 @@ export function OnboardingFlow() {
   const [oldUserPhotoCapture, setOldUserPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
   const [oldUserPhotoMismatch, setOldUserPhotoMismatch] = useState<string | null>(null);
   const [oldUserVerifying, setOldUserVerifying] = useState(false);
+  const [oldUserOtpMode, setOldUserOtpMode] = useState(false);
+  const [oldUserEmailInput, setOldUserEmailInput] = useState('');
+  const [oldUserOtpSent, setOldUserOtpSent] = useState(false);
+  const [oldUserOtpCode, setOldUserOtpCode] = useState('');
+  const [oldUserMatchedName, setOldUserMatchedName] = useState<string | null>(null);
 
   // Multi-layer country detection (IP + GPS + Timezone/Locale) & Anti-Scam Phone Lock
   const fallbackOperatingCountry = React.useMemo(() => detectOperatingCountryContext(), []);
@@ -621,10 +626,27 @@ export function OnboardingFlow() {
         return;
       }
 
+      const signInRes = await signInMatchedOldUserByPhoto(matchResult.account, capture.dataUrl);
+      if (signInRes.requiresEmailOtp) {
+        setOldUserMatchedName(signInRes.matchedName || matchResult.account.displayName || null);
+        if (signInRes.email) {
+          setOldUserEmailInput(signInRes.email);
+        }
+        setOldUserOtpMode(true);
+        setOldUserOtpSent(Boolean(signInRes.email && !signInRes.error));
+        if (signInRes.error) {
+          setLocalError(signInRes.error);
+        } else {
+          setLocalSuccess(
+            `Photo matched for ${matchResult.account.displayName}! Enter the 6-digit code sent to ${signInRes.email} to activate secure cloud sync on this device.`
+          );
+        }
+        return;
+      }
+
       setLocalSuccess(
         `Photo verified for ${matchResult.account.displayName}! Opening your PK Chat account...`
       );
-      await signInMatchedOldUserByPhoto(matchResult.account, capture.dataUrl);
     } catch (err) {
       setOldUserPhotoMismatch(
         err instanceof Error
@@ -633,6 +655,55 @@ export function OnboardingFlow() {
       );
     } finally {
       setOldUserVerifying(false);
+      setAuthBusy(false);
+    }
+  };
+
+  const handleOldUserSendEmailOtp = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleanEmail = oldUserEmailInput.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setLocalError('Please enter the email address registered with your PK Chat account.');
+      return;
+    }
+    setLocalError(null);
+    setLocalSuccess(null);
+    setAuthBusy(true);
+    try {
+      const res = await sendEmailOtp(cleanEmail);
+      if (!res.ok) {
+        setLocalError(res.error || 'Unable to send sign-in OTP right now. Please retry.');
+        return;
+      }
+      setOldUserOtpSent(true);
+      setLocalSuccess(`6-digit sign-in code sent to ${cleanEmail}. Enter it below to open your account.`);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleOldUserVerifyEmailOtp = async (overrideCode?: string) => {
+    const cleanEmail = oldUserEmailInput.trim().toLowerCase();
+    const cleanCode = (overrideCode ?? oldUserOtpCode).replace(/\D/g, '').slice(0, 6);
+    if (cleanCode.length !== 6) {
+      setLocalError('Enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    setLocalError(null);
+    setLocalSuccess(null);
+    setAuthBusy(true);
+    try {
+      const res = await verifyEmailOtp({
+        email: cleanEmail,
+        token: cleanCode,
+        mode: 'old_user',
+      });
+      if (!res.ok) {
+        setLocalError(res.error || 'Verification code did not match. Please check your inbox and retry.');
+        return;
+      }
+      setLocalSuccess('Account authenticated with secure cloud session! Opening PK Chat...');
+    } finally {
       setAuthBusy(false);
     }
   };
@@ -793,23 +864,166 @@ export function OnboardingFlow() {
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
           <div className="w-full max-w-lg rounded-3xl bg-white/80 backdrop-blur-2xl border border-white/90 shadow-[0_22px_50px_rgba(11,87,208,0.18)] p-5 sm:p-7 space-y-5">
-            <LiveIrisCameraCapture
-              title="Verify Your Photo to Sign In"
-              subtitle="Capture your live photo once — no OTP or phone number needed. We strictly verify your photo against registered PK Chat accounts and open only your exact account."
-              autoStart
-              allowTestingSkip={false}
-              capturedPreviewUrl={oldUserPhotoCapture?.dataUrl || ''}
-              confirmLabel={
-                oldUserVerifying ? 'Matching Registered Account...' : 'Verify Photo & Open My Account'
-              }
-              busy={authBusy || oldUserVerifying}
-              onCaptured={(res) => {
-                setOldUserPhotoCapture(res);
-                setOldUserPhotoMismatch(null);
-                setLocalError(null);
-              }}
-              onConfirm={(res) => void handleOldUserPhotoVerifyAndSignIn(res)}
-            />
+            {!oldUserOtpMode ? (
+              <>
+                <LiveIrisCameraCapture
+                  title="Verify Your Photo to Sign In"
+                  subtitle="Capture your live photo to verify your identity. On a new phone or after Log Out, we confirm a quick Email OTP so your cloud messages, statuses, and calls stay securely authenticated."
+                  autoStart
+                  allowTestingSkip={false}
+                  capturedPreviewUrl={oldUserPhotoCapture?.dataUrl || ''}
+                  confirmLabel={
+                    oldUserVerifying ? 'Matching Registered Account...' : 'Verify Photo & Open My Account'
+                  }
+                  busy={authBusy || oldUserVerifying}
+                  onCaptured={(res) => {
+                    setOldUserPhotoCapture(res);
+                    setOldUserPhotoMismatch(null);
+                    setLocalError(null);
+                  }}
+                  onConfirm={(res) => void handleOldUserPhotoVerifyAndSignIn(res)}
+                />
+
+                <div className="pt-2 border-t border-[#bfdbfe]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-[11px] text-slate-600 leading-snug">
+                    Different lighting, glasses, or new device? Sign in with your registered Email OTP.
+                  </p>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => {
+                      setOldUserOtpMode(true);
+                      setOldUserPhotoMismatch(null);
+                      setLocalError(null);
+                      setLocalSuccess(null);
+                    }}
+                    className="shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#eef6ff] hover:bg-[#dbeafe] border border-[#93c5fd] text-[#0B57D0] text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Mail className="w-3.5 h-3.5" />
+                    <span>Sign In with Email OTP</span>
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                      <Mail className="w-5 h-5 text-[#0B57D0]" />
+                      <span>
+                        {oldUserMatchedName
+                          ? `Confirm Sign-In for ${oldUserMatchedName}`
+                          : 'Existing Account · Email OTP Sign-In'}
+                      </span>
+                    </h2>
+                    <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
+                      Verify a 6-digit code sent to your registered email so your Supabase cloud session stays securely authenticated on this phone.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={authBusy}
+                    onClick={() => {
+                      setOldUserOtpMode(false);
+                      setOldUserOtpSent(false);
+                      setOldUserOtpCode('');
+                      setLocalError(null);
+                    }}
+                    className="text-xs font-bold text-[#0B57D0] hover:underline shrink-0"
+                  >
+                    Use Photo
+                  </button>
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (oldUserOtpSent) {
+                      void handleOldUserVerifyEmailOtp();
+                    } else {
+                      void handleOldUserSendEmailOtp();
+                    }
+                  }}
+                  className="rounded-2xl bg-[#f4faff]/90 border border-[#bfdbfe] p-4 space-y-3.5"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="pk-old-user-email"
+                      className="block text-[11px] font-bold text-[#0B57D0]"
+                    >
+                      Registered Email Address
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="pk-old-user-email"
+                        type="email"
+                        inputMode="email"
+                        autoComplete="email"
+                        required
+                        value={oldUserEmailInput}
+                        onChange={(e) => setOldUserEmailInput(e.target.value)}
+                        disabled={authBusy || oldUserOtpSent}
+                        placeholder="yourname@gmail.com"
+                        className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-white border border-[#93c5fd] text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
+                      />
+                      {!oldUserOtpSent ? (
+                        <button
+                          type="submit"
+                          disabled={authBusy}
+                          className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-xs font-bold shrink-0"
+                        >
+                          {authBusy ? 'Sending...' : 'Send OTP'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={() => {
+                            setOldUserOtpSent(false);
+                            setOldUserOtpCode('');
+                          }}
+                          className="min-h-[42px] px-3 py-2 rounded-xl bg-white border border-[#93c5fd] text-[#0B57D0] text-xs font-bold shrink-0"
+                        >
+                          Change
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {oldUserOtpSent && (
+                    <div className="space-y-3 pt-1">
+                      <SixDigitOtpInput
+                        value={oldUserOtpCode}
+                        disabled={authBusy}
+                        onChange={(val) => {
+                          setOldUserOtpCode(val);
+                          if (val.replace(/\D/g, '').length === 6) {
+                            void handleOldUserVerifyEmailOtp(val);
+                          }
+                        }}
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={() => void handleOldUserSendEmailOtp()}
+                          className="text-xs font-semibold text-[#0B57D0] hover:underline"
+                        >
+                          Resend 6-digit code
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={authBusy || oldUserOtpCode.replace(/\D/g, '').length !== 6}
+                          className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-xs font-bold"
+                        >
+                          {authBusy ? 'Verifying...' : 'Verify & Open Account'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </form>
+              </div>
+            )}
 
             {localSuccess && !oldUserPhotoMismatch && !localError && (
               <div
@@ -833,10 +1047,24 @@ export function OnboardingFlow() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {!oldUserOtpMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOldUserOtpMode(true);
+                        setOldUserPhotoMismatch(null);
+                        setLocalError(null);
+                      }}
+                      className="min-h-[38px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <Mail className="w-3.5 h-3.5" />
+                      <span>Verify via Email OTP</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={handleStartNewUserFlow}
-                    className="min-h-[38px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-bold flex items-center gap-1.5"
+                    className="min-h-[38px] px-4 py-2 rounded-xl bg-white border border-[#93c5fd] text-[#0B57D0] hover:bg-[#eef6ff] text-xs font-bold flex items-center gap-1.5"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>Register via New User</span>

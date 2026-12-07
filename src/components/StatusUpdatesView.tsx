@@ -440,19 +440,27 @@ export function StatusUpdatesView() {
     setStatusError(null);
     recordChunksRef.current = [];
 
-    const preferredMime = MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus')
-      ? 'video/webm;codecs=vp8,opus'
-      : MediaRecorder.isTypeSupported('video/webm')
-        ? 'video/webm'
-        : 'video/mp4';
+    const videoCandidates = [
+      'video/webm;codecs=vp8,opus',
+      'video/webm;codecs=vp9,opus',
+      'video/webm',
+      'video/mp4;codecs=h264,aac',
+      'video/mp4',
+    ];
+    const preferredMime =
+      typeof MediaRecorder !== 'undefined' && typeof MediaRecorder.isTypeSupported === 'function'
+        ? videoCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || ''
+        : '';
 
     try {
-      const recorder = new MediaRecorder(stream, { mimeType: preferredMime });
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       recorder.onstop = () => {
-        const mime = recorder.mimeType || preferredMime;
+        const mime = recorder.mimeType || preferredMime || 'video/mp4';
         const recordedBlob = new Blob(recordChunksRef.current, { type: mime });
         stopCameraResources();
         if (recordedBlob.size > 0) {
