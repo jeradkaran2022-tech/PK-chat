@@ -710,6 +710,12 @@ create policy "profiles_update_own"
   using (auth.uid()::text = id::text)
   with check (auth.uid()::text = id::text);
 
+drop policy if exists "profiles_delete_own" on public.profiles;
+create policy "profiles_delete_own"
+  on public.profiles for delete
+  to authenticated
+  using (auth.uid()::text = id::text);
+
 -- user_profiles
 drop policy if exists "user_profiles_select_discoverable" on public.user_profiles;
 create policy "user_profiles_select_discoverable"
@@ -729,6 +735,12 @@ create policy "user_profiles_update_own"
   to authenticated
   using (auth.uid()::text = uid::text)
   with check (auth.uid()::text = uid::text);
+
+drop policy if exists "user_profiles_delete_own" on public.user_profiles;
+create policy "user_profiles_delete_own"
+  on public.user_profiles for delete
+  to authenticated
+  using (auth.uid()::text = uid::text);
 
 -- messages
 drop policy if exists "messages_select_participants" on public.messages;
@@ -1051,6 +1063,12 @@ create policy "sos_alerts_update_own"
   to authenticated
   using (auth.uid()::text = user_id::text)
   with check (auth.uid()::text = user_id::text);
+
+drop policy if exists "sos_alerts_delete_own" on public.sos_alerts;
+create policy "sos_alerts_delete_own"
+  on public.sos_alerts for delete
+  to authenticated
+  using (auth.uid()::text = user_id::text);
 
 -- live_locations
 drop policy if exists "live_locations_select_active" on public.live_locations;

@@ -267,7 +267,7 @@ export function evaluateRemoteVersionPolicy(
     releaseNotes:
       config.releaseNotes ||
       (belowMinSupported
-        ? `Please update PK Chat to v${config.latestVersion} to keep enjoying calls, live classes, and security fixes.`
+        ? `Please update PK Chat to v${config.latestVersion} to keep enjoying calls, messaging, and security fixes.`
         : 'A newer version of PK Chat is available with compatibility and security improvements.'),
   };
 }

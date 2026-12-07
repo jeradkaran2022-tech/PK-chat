@@ -30,6 +30,8 @@ jobs:
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Build PK Chat for GitHub Pages
+        env:
+          GITHUB_PAGES: 'true'
         run: npm run build && cp dist/index.html dist/404.html
 
       - name: Configure GitHub Pages

@@ -7,8 +7,10 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   const isCapacitorBuild = process.env.CAPACITOR_BUILD === 'true';
+  const isGitHubPagesBuild = process.env.GITHUB_PAGES === 'true';
+  const resolvedBase = isCapacitorBuild ? './' : isGitHubPagesBuild ? '/PK-chat/' : '/';
   return {
-    ...(isCapacitorBuild ? { base: './' } : { base: '/PK-chat/' }),
+    base: resolvedBase,
     plugins: [
       react(),
       tailwindcss(),
