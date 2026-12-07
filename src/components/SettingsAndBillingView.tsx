@@ -1607,6 +1607,121 @@ export function SettingsAndBillingView() {
       }>;
     }> = [
       {
+        groupId: 'whatsapp_primary',
+        rows: [
+          {
+            key: 'account',
+            title: 'Account',
+            subtitle: 'Security notifications, change number, delete account, log out',
+            icon: KeyRound,
+            onClick: () => openProfileDetailSection('profile-dob-input'),
+          },
+          {
+            key: 'privacy',
+            title: 'Privacy',
+            subtitle: 'Last seen & online, read receipts, block contacts, app lock',
+            icon: Lock,
+            onClick: () => setActiveScreen('privacy_security'),
+          },
+          {
+            key: 'chats',
+            title: 'Chats',
+            subtitle: 'Theme, wallpapers, font size, enter is send, media visibility',
+            icon: MessageSquare,
+            onClick: () => setActiveFeaturePanel('chats_prefs'),
+          },
+          {
+            key: 'notifications',
+            title: 'Notifications',
+            subtitle: 'Message, group & call tones, Do Not Disturb',
+            icon: Bell,
+            onClick: () => openProfileDetailSection('audio-tone-settings-section'),
+          },
+          {
+            key: 'storage',
+            title: 'Storage and data',
+            subtitle: `Network usage (${dataPackageMode.replace(/_/g, ' ')}), auto-download`,
+            icon: Database,
+            onClick: () => setActiveFeaturePanel('storage_data'),
+          },
+          {
+            key: 'pk_features',
+            title: 'PK Features',
+            subtitle: '130+ language & Tanglish translation, SOS, Live location, Linked devices',
+            icon: Languages,
+            onClick: () => setActiveScreen('translation_settings'),
+          },
+          {
+            key: 'help_feedback',
+            title: 'Help',
+            subtitle: 'Help center, send feedback, Privacy Policy (/privacy), Delete Account',
+            icon: HelpCircle,
+            onClick: () => setActiveFeaturePanel('help_feedback'),
+          },
+        ],
+      },
+      {
+        groupId: 'pk_features_shortcuts',
+        rows: [
+          {
+            key: 'app_language',
+            title: 'App language',
+            subtitle: (() => {
+              const found = worldLanguages.find((l) => l.code === appLanguage);
+              return found
+                ? `${found.nativeName} (${found.name}) · 130+ languages`
+                : `${userProfile?.preferredLanguageName || appLanguage.toUpperCase()} · 130+ languages`;
+            })(),
+            icon: Globe,
+            onClick: () => setActiveScreen('translation_settings'),
+          },
+          {
+            key: 'appearance',
+            title: 'Appearance',
+            subtitle: 'Classic Blue & Classical Marble theme, wallpapers, bubbles',
+            icon: Palette,
+            onClick: () => setActiveScreen('wallpaper_gallery'),
+          },
+          {
+            key: 'live_location',
+            title: 'Live location',
+            subtitle: 'Manage active GPS location sharing & duration',
+            icon: MapPin,
+            onClick: () => setActiveFeaturePanel('live_location'),
+          },
+          {
+            key: 'linked_devices',
+            title: 'Linked devices',
+            subtitle: `${Math.max(1, userDevices.length)} connected device${userDevices.length === 1 ? '' : 's'} · QR link`,
+            icon: Laptop,
+            onClick: () => setActiveFeaturePanel('linked_devices'),
+          },
+          {
+            key: 'starred',
+            title: 'Starred',
+            subtitle: 'Saved & bookmarked messages',
+            icon: Star,
+            onClick: () => setActiveFeaturePanel('starred'),
+          },
+          {
+            key: 'app_locking',
+            title: 'App Locking',
+            subtitle: userSettings?.pinLockEnabled
+              ? 'Active · PIN / Biometric lock enabled · Lock now or switch account'
+              : 'Set PIN, lock PK Chat now, or switch / open new account',
+            icon: ShieldCheck,
+            onClick: () => setActiveScreen('app_lock'),
+          },
+          {
+            key: 'sos_safety_alerts',
+            title: 'Emergency SOS & Safety Alerts',
+            subtitle: '3 personal SOS contacts, hospital, disaster & epidemic alerts',
+            icon: ShieldAlert,
+            onClick: () => setActiveScreen('sos_emergency'),
+          },
+        ],
+      },
+      {
         groupId: 'business_growth',
         rows: [
           {
@@ -1624,25 +1739,6 @@ export function SettingsAndBillingView() {
             onClick: () => setActiveFeaturePanel('business_tools'),
           },
           {
-            key: 'subscriptions',
-            title: 'Subscriptions',
-            subtitle: 'VIP plans, trial access & billing status',
-            icon: CreditCard,
-            onClick: () => setActiveScreen('subscription'),
-          },
-        ],
-      },
-      {
-        groupId: 'tools_live',
-        rows: [
-          {
-            key: 'live_location',
-            title: 'Live location',
-            subtitle: 'Manage active GPS location sharing & duration',
-            icon: MapPin,
-            onClick: () => setActiveFeaturePanel('live_location'),
-          },
-          {
             key: 'business_broadcasts',
             title: 'Business broadcasts',
             subtitle: 'Send private announcements to customer lists',
@@ -1652,16 +1748,9 @@ export function SettingsAndBillingView() {
           {
             key: 'events',
             title: 'Events',
-            subtitle: 'Schedule meetings, classes & group events',
+            subtitle: 'Schedule meetings & group events',
             icon: Calendar,
             onClick: () => setActiveFeaturePanel('events'),
-          },
-          {
-            key: 'starred',
-            title: 'Starred',
-            subtitle: 'Saved & bookmarked messages',
-            icon: Star,
-            onClick: () => setActiveFeaturePanel('starred'),
           },
           {
             key: 'communities',
@@ -1671,60 +1760,11 @@ export function SettingsAndBillingView() {
             onClick: () => setActiveFeaturePanel('communities'),
           },
           {
-            key: 'linked_devices',
-            title: 'Linked devices',
-            subtitle: `${Math.max(1, userDevices.length)} connected device${userDevices.length === 1 ? '' : 's'} · QR link`,
-            icon: Laptop,
-            onClick: () => setActiveFeaturePanel('linked_devices'),
-          },
-        ],
-      },
-      {
-        groupId: 'core_settings',
-        rows: [
-          {
-            key: 'account',
-            title: 'Account',
-            subtitle: 'Security notifications, change number, switch account',
-            icon: KeyRound,
-            onClick: () => openProfileDetailSection('profile-dob-input'),
-          },
-          {
-            key: 'privacy',
-            title: 'Privacy',
-            subtitle: 'Block contacts, disappearing messages, app lock',
-            icon: Lock,
-            onClick: () => setActiveScreen('privacy_security'),
-          },
-          {
-            key: 'app_locking',
-            title: 'App Locking',
-            subtitle: userSettings?.pinLockEnabled
-              ? 'Active · PIN / Biometric lock enabled · Lock now or switch account'
-              : 'Set PIN, lock PK Chat now, or switch / open new account',
-            icon: ShieldCheck,
-            onClick: () => setActiveScreen('app_lock'),
-          },
-          {
-            key: 'chats',
-            title: 'Chats',
-            subtitle: 'Font size, enter is send, media visibility, wallpapers',
-            icon: MessageSquare,
-            onClick: () => setActiveFeaturePanel('chats_prefs'),
-          },
-          {
-            key: 'appearance',
-            title: 'Appearance',
-            subtitle: 'Classic Blue & Classical Marble theme, wallpapers, bubbles',
-            icon: Palette,
-            onClick: () => setActiveScreen('wallpaper_gallery'),
-          },
-          {
-            key: 'notifications',
-            title: 'Notifications',
-            subtitle: 'Message, group & call tones, Do Not Disturb',
-            icon: Bell,
-            onClick: () => openProfileDetailSection('audio-tone-settings-section'),
+            key: 'subscriptions',
+            title: 'Subscriptions',
+            subtitle: 'VIP plans, trial access & billing status',
+            icon: CreditCard,
+            onClick: () => setActiveScreen('subscription'),
           },
           {
             key: 'orders',
@@ -1733,37 +1773,11 @@ export function SettingsAndBillingView() {
             icon: ShoppingBag,
             onClick: () => setActiveFeaturePanel('orders'),
           },
-          {
-            key: 'storage',
-            title: 'Storage and data',
-            subtitle: `Network usage (${dataPackageMode.replace(/_/g, ' ')}), auto-download`,
-            icon: Database,
-            onClick: () => setActiveFeaturePanel('storage_data'),
-          },
-          {
-            key: 'app_language',
-            title: 'App language',
-            subtitle: (() => {
-              const found = worldLanguages.find((l) => l.code === appLanguage);
-              return found
-                ? `${found.nativeName} (${found.name}) · 130+ languages`
-                : `${userProfile?.preferredLanguageName || appLanguage.toUpperCase()} · 130+ languages`;
-            })(),
-            icon: Globe,
-            onClick: () => setActiveScreen('translation_settings'),
-          },
         ],
       },
       {
         groupId: 'help_invite',
         rows: [
-          {
-            key: 'help_feedback',
-            title: 'Help and feedback',
-            subtitle: 'Help center, send feedback, privacy policy',
-            icon: HelpCircle,
-            onClick: () => setActiveFeaturePanel('help_feedback'),
-          },
           {
             key: 'invite_contact',
             title: 'Invite a contact',

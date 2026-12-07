@@ -1327,17 +1327,37 @@ export function SettingsFeatureModal({
                 <p className="text-xs text-slate-600 dark:text-slate-400">
                   Send feedback directly to the PK Chat team or visit the full Help Center &amp; Privacy Policy.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onNavigateScreen('help_support');
-                  }}
-                  className="px-3.5 py-2 rounded-xl border border-[#0284C7]/40 text-[#0284C7] dark:text-[#38BDF8] text-xs font-bold hover:bg-sky-50 dark:hover:bg-sky-950/40 inline-flex items-center gap-1.5"
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span>Open Full Help Center</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onNavigateScreen('help_support');
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-[#0284C7]/40 text-[#0284C7] dark:text-[#38BDF8] text-xs font-bold hover:bg-sky-50 dark:hover:bg-sky-950/40 inline-flex items-center gap-1.5"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Open Full Help Center</span>
+                  </button>
+                  <a
+                    href="/privacy"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl border border-[#0284C7]/35 bg-white/75 dark:bg-slate-900/70 text-[#0284C7] dark:text-[#38BDF8] text-xs font-bold hover:bg-sky-50 dark:hover:bg-sky-950/40 inline-flex items-center gap-1.5"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Privacy Policy</span>
+                  </a>
+                  <a
+                    href="/delete-account"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl border border-rose-300/70 dark:border-rose-700/60 bg-rose-50/75 dark:bg-rose-950/35 text-rose-600 dark:text-rose-300 text-xs font-bold hover:bg-rose-100/80 dark:hover:bg-rose-950/60 inline-flex items-center gap-1.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Account</span>
+                  </a>
+                </div>
               </div>
 
               <form

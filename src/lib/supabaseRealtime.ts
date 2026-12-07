@@ -17,6 +17,7 @@ import {
 
 export type SupabaseCallSignalEvent =
   | 'incoming-call'
+  | 'call-ringing-ack'
   | 'call-accepted'
   | 'call-declined'
   | 'call-ended'
@@ -25,6 +26,16 @@ export type SupabaseCallSignalEvent =
   | 'ice-candidate'
   | 'call-language-sync'
   | 'call-speech-turn';
+
+export type ChatActivityKind = 'typing' | 'recording' | 'idle';
+
+export interface ChatActivityEvent {
+  chatId: string;
+  userId: string;
+  userName?: string;
+  activity: ChatActivityKind;
+  ts: number;
+}
 
 export interface SupabaseCallSpeechTurnPayload {
   turnId: string;
@@ -1403,6 +1414,7 @@ export async function fetchRecentUserMessagesFromSupabase(
 export async function markMessageReadInSupabase(params: {
   chatId: string;
   messageId: string;
+  senderId?: string;
   deliveredTo: string[];
   readBy: string[];
 }): Promise<boolean> {
@@ -1412,6 +1424,13 @@ export async function markMessageReadInSupabase(params: {
 
   const cleanDelivered = Array.from(new Set(params.deliveredTo.filter(Boolean))).slice(0, 100);
   const cleanReadBy = Array.from(new Set(params.readBy.filter(Boolean))).slice(0, 100);
+  const receiptPayload = {
+    chat_id: params.chatId,
+    message_id: cleanMsgId,
+    ...(params.senderId ? { sender_id: params.senderId } : {}),
+    delivered_to: cleanDelivered,
+    read_by: cleanReadBy,
+  };
 
   let broadcastOk = false;
   try {
@@ -1420,17 +1439,32 @@ export async function markMessageReadInSupabase(params: {
       await ch.send({
         type: 'broadcast',
         event: 'message-read',
-        payload: {
-          chat_id: params.chatId,
-          message_id: cleanMsgId,
-          delivered_to: cleanDelivered,
-          read_by: cleanReadBy,
-        },
+        payload: receiptPayload,
       });
       broadcastOk = true;
     }
   } catch {
     // Non-fatal
+  }
+
+  // Also ping sender's personal inbox so ticks flip immediately even on Chat List
+  if (params.senderId) {
+    try {
+      const safeSender = sanitizeSupabaseChannelKey(params.senderId);
+      if (safeSender) {
+        const inboxCh = await getOrJoinBroadcastChannel(`pkchat:inbox:${safeSender}`);
+        if (inboxCh) {
+          await inboxCh.send({
+            type: 'broadcast',
+            event: 'message-read',
+            payload: receiptPayload,
+          });
+          broadcastOk = true;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
   }
 
   let dbOk = false;
@@ -1451,6 +1485,152 @@ export async function markMessageReadInSupabase(params: {
   return dbOk || broadcastOk;
 }
 
+export async function markMessageDeliveredInSupabase(params: {
+  chatId: string;
+  messageId: string;
+  senderId?: string;
+  deliveredTo: string[];
+  readBy?: string[];
+}): Promise<boolean> {
+  const safeChatId = sanitizeSupabaseChannelKey(params.chatId);
+  const cleanMsgId = String(params.messageId || '').trim();
+  if (!safeChatId || !cleanMsgId) return false;
+
+  const cleanDelivered = Array.from(new Set(params.deliveredTo.filter(Boolean))).slice(0, 100);
+  const cleanReadBy = Array.from(new Set((params.readBy || []).filter(Boolean))).slice(0, 100);
+  const receiptPayload = {
+    chat_id: params.chatId,
+    message_id: cleanMsgId,
+    ...(params.senderId ? { sender_id: params.senderId } : {}),
+    delivered_to: cleanDelivered,
+    read_by: cleanReadBy,
+  };
+
+  let broadcastOk = false;
+  try {
+    const ch = await getOrJoinBroadcastChannel(`pkchat:chat:${safeChatId}`);
+    if (ch) {
+      await ch.send({
+        type: 'broadcast',
+        event: 'message-read',
+        payload: receiptPayload,
+      });
+      broadcastOk = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  if (params.senderId) {
+    try {
+      const safeSender = sanitizeSupabaseChannelKey(params.senderId);
+      if (safeSender) {
+        const inboxCh = await getOrJoinBroadcastChannel(`pkchat:inbox:${safeSender}`);
+        if (inboxCh) {
+          await inboxCh.send({
+            type: 'broadcast',
+            event: 'message-read',
+            payload: receiptPayload,
+          });
+          broadcastOk = true;
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  let dbOk = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('messages')
+      .update({
+        delivered_to: cleanDelivered,
+      })
+      .eq('message_id', cleanMsgId);
+    if (!error) dbOk = true;
+  } catch {
+    // Non-fatal
+  }
+
+  return dbOk || broadcastOk;
+}
+
+export async function broadcastChatActivityToSupabase(params: {
+  chatId: string;
+  userId: string;
+  userName?: string;
+  participantIds?: string[];
+  activity: ChatActivityKind;
+}): Promise<boolean> {
+  const safeChatId = sanitizeSupabaseChannelKey(params.chatId);
+  const cleanUid = String(params.userId || '').trim();
+  if (!safeChatId || !cleanUid || cleanUid === 'pkchat_local_user') return false;
+
+  const payload = {
+    chat_id: params.chatId.slice(0, 128),
+    user_id: cleanUid.slice(0, 128),
+    user_name: (params.userName || '').slice(0, 80),
+    activity: params.activity,
+    ts: Date.now(),
+  };
+
+  let sent = false;
+  try {
+    const chatCh = await getOrJoinBroadcastChannel(`pkchat:chat:${safeChatId}`);
+    if (chatCh) {
+      await chatCh.send({
+        type: 'broadcast',
+        event: 'chat-activity',
+        payload,
+      });
+      sent = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  try {
+    const recipients = (params.participantIds || [])
+      .filter((pid) => pid && pid !== cleanUid)
+      .slice(0, 12);
+    await Promise.allSettled(
+      recipients.map(async (recipientUid) => {
+        const safeRecipient = sanitizeSupabaseChannelKey(recipientUid);
+        if (!safeRecipient) return;
+        const inboxCh = await getOrJoinBroadcastChannel(`pkchat:inbox:${safeRecipient}`);
+        if (!inboxCh) return;
+        await inboxCh.send({
+          type: 'broadcast',
+          event: 'chat-activity',
+          payload,
+        });
+        sent = true;
+      })
+    );
+  } catch {
+    // Non-fatal
+  }
+
+  return sent;
+}
+
+function parseChatActivityPayload(raw: Record<string, unknown>): ChatActivityEvent | null {
+  const chatId = String(raw.chat_id || '').trim();
+  const userId = String(raw.user_id || '').trim();
+  const act = raw.activity;
+  if (!chatId || !userId) return null;
+  if (act !== 'typing' && act !== 'recording' && act !== 'idle') return null;
+  return {
+    chatId,
+    userId,
+    userName: typeof raw.user_name === 'string' ? raw.user_name.slice(0, 80) : undefined,
+    activity: act,
+    ts: typeof raw.ts === 'number' && Number.isFinite(raw.ts) ? raw.ts : Date.now(),
+  };
+}
+
 export function subscribeChatMessagesFromSupabase(
   chatId: string,
   onMessage: (message: ChatMessage) => void,
@@ -1458,7 +1638,8 @@ export function subscribeChatMessagesFromSupabase(
     messageId: string;
     deliveredTo: string[];
     readBy: string[];
-  }) => void
+  }) => void,
+  onActivity?: (ev: ChatActivityEvent) => void
 ): () => void {
   const safeChatId = sanitizeSupabaseChannelKey(chatId);
   if (!safeChatId) return () => {};
@@ -1477,6 +1658,11 @@ export function subscribeChatMessagesFromSupabase(
       ? raw.read_by.filter((id): id is string => typeof id === 'string').slice(0, 100)
       : [];
     onReadReceipt({ messageId, deliveredTo, readBy });
+  };
+  const handleActivityPayload = (raw: Record<string, unknown>) => {
+    if (!onActivity) return;
+    const parsed = parseChatActivityPayload(raw);
+    if (parsed && parsed.chatId === chatId) onActivity(parsed);
   };
 
   const channel = client
@@ -1516,6 +1702,9 @@ export function subscribeChatMessagesFromSupabase(
       const rec = (payload.payload || {}) as Record<string, unknown>;
       if (rec.chat_id === chatId) handleReceiptPayload(rec);
     })
+    .on('broadcast', { event: 'chat-activity' }, (payload) => {
+      handleActivityPayload((payload.payload || {}) as Record<string, unknown>);
+    })
     .subscribe();
 
   const broadcastRoom = client
@@ -1529,6 +1718,9 @@ export function subscribeChatMessagesFromSupabase(
     .on('broadcast', { event: 'message-read' }, (payload) => {
       const rec = (payload.payload || {}) as Record<string, unknown>;
       if (rec.chat_id === chatId) handleReceiptPayload(rec);
+    })
+    .on('broadcast', { event: 'chat-activity' }, (payload) => {
+      handleActivityPayload((payload.payload || {}) as Record<string, unknown>);
     })
     .subscribe();
 
@@ -1554,7 +1746,8 @@ export function subscribeAllUserMessagesFromSupabase(
     messageId: string;
     deliveredTo: string[];
     readBy: string[];
-  }) => void
+  }) => void,
+  onActivity?: (ev: ChatActivityEvent) => void
 ): () => void {
   const cleanUid = String(uid || '').trim();
   const safeUid = sanitizeSupabaseChannelKey(cleanUid);
@@ -1627,6 +1820,13 @@ export function subscribeAllUserMessagesFromSupabase(
     .on('broadcast', { event: 'message-read' }, (payload) => {
       handleReceiptPayload((payload.payload || {}) as Record<string, unknown>);
     })
+    .on('broadcast', { event: 'chat-activity' }, (payload) => {
+      if (!onActivity) return;
+      const parsed = parseChatActivityPayload((payload.payload || {}) as Record<string, unknown>);
+      if (parsed && parsed.userId !== cleanUid) {
+        onActivity(parsed);
+      }
+    })
     .subscribe();
 
   return () => {
@@ -1640,6 +1840,91 @@ export function subscribeAllUserMessagesFromSupabase(
       void client.removeChannel(inboxRoom);
     } catch {
       // ignore cleanup errors
+    }
+  };
+}
+
+export function subscribeGlobalOnlinePresenceInSupabase(
+  uid: string,
+  showOnline: boolean,
+  onChange: (state: { onlineUids: string[]; lastSeenByUid: Record<string, number> }) => void
+): () => void {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || cleanUid === 'pkchat_local_user') return () => {};
+
+  const client = getSupabaseClient();
+  const lastSeenMap: Record<string, number> = {};
+
+  const emitSnapshot = (ch: RealtimeChannel) => {
+    try {
+      const rawState = ch.presenceState() as Record<
+        string,
+        Array<{ uid?: string; showOnline?: boolean; ts?: number }>
+      >;
+      const onlineSet = new Set<string>();
+      for (const [key, metas] of Object.entries(rawState || {})) {
+        if (!Array.isArray(metas) || metas.length === 0) continue;
+        const visibleMeta = metas.find((m) => m && m.showOnline !== false);
+        if (visibleMeta) {
+          onlineSet.add(String(visibleMeta.uid || key).trim());
+        }
+      }
+      onChange({
+        onlineUids: Array.from(onlineSet),
+        lastSeenByUid: { ...lastSeenMap },
+      });
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const presenceChannel = client
+    .channel('pkchat:presence:global', {
+      config: { presence: { key: cleanUid } },
+    })
+    .on('presence', { event: 'sync' }, () => {
+      emitSnapshot(presenceChannel);
+    })
+    .on('presence', { event: 'join' }, () => {
+      emitSnapshot(presenceChannel);
+    })
+    .on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
+      const now = Date.now();
+      if (key) lastSeenMap[String(key).trim()] = now;
+      if (Array.isArray(leftPresences)) {
+        for (const meta of leftPresences as Array<{ uid?: string }>) {
+          if (meta?.uid) lastSeenMap[String(meta.uid).trim()] = now;
+        }
+      }
+      emitSnapshot(presenceChannel);
+    })
+    .subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        if (showOnline) {
+          void presenceChannel
+            .track({
+              uid: cleanUid,
+              online: true,
+              showOnline: true,
+              ts: Date.now(),
+            })
+            .catch(() => {});
+        } else {
+          void presenceChannel.untrack().catch(() => {});
+        }
+      }
+    });
+
+  return () => {
+    try {
+      void presenceChannel.untrack().catch(() => {});
+    } catch {
+      // ignore
+    }
+    try {
+      void client.removeChannel(presenceChannel);
+    } catch {
+      // ignore
     }
   };
 }
@@ -1731,6 +2016,7 @@ export function buildActiveCallSignalTopic(callId: string): string {
 
 const ALL_CALL_SIGNAL_EVENTS: readonly SupabaseCallSignalEvent[] = [
   'incoming-call',
+  'call-ringing-ack',
   'call-accepted',
   'call-declined',
   'call-ended',
@@ -1996,7 +2282,12 @@ export function mapSupabaseSignalToCallRecord(
   recipientUid: string
 ): CallRecord | null {
   if (!payload?.callId || !payload?.senderId) return null;
-  if (event === 'ice-candidate' || event === 'call-language-sync' || event === 'call-speech-turn') {
+  if (
+    event === 'ice-candidate' ||
+    event === 'call-language-sync' ||
+    event === 'call-speech-turn' ||
+    event === 'call-ringing-ack'
+  ) {
     return null;
   }
 

@@ -728,7 +728,7 @@ function WhatsAppVoiceNoteBubble({
   );
 }
 
-function PkReadReceiptTick({ isSeen }: { isSeen: boolean }) {
+function PkReadReceiptTick({ isDelivered = false, isSeen }: { isDelivered?: boolean; isSeen: boolean }) {
   if (isSeen) {
     return (
       <span
@@ -740,13 +740,24 @@ function PkReadReceiptTick({ isSeen }: { isSeen: boolean }) {
       </span>
     );
   }
+  if (isDelivered) {
+    return (
+      <span
+        title="Delivered"
+        aria-label="Delivered to recipient"
+        className="inline-flex items-center shrink-0 text-[#667781] dark:text-[#8696A0]"
+      >
+        <CheckCheck className="w-[15px] h-[15px] stroke-[2.1]" />
+      </span>
+    );
+  }
   return (
     <span
-      title="Delivered / Sent"
-      aria-label="Delivered to recipient"
+      title="Sent"
+      aria-label="Sent to server"
       className="inline-flex items-center shrink-0 text-[#667781] dark:text-[#8696A0]"
     >
-      <CheckCheck className="w-[15px] h-[15px] stroke-[2.1]" />
+      <Check className="w-[14px] h-[14px] stroke-[2.2]" />
     </span>
   );
 }
@@ -921,6 +932,10 @@ export function ChatWorkspace() {
     deletedForMeIds,
     markMessageRead,
     setTypingStatus,
+    setChatActivity,
+    onlineUserIds,
+    lastSeenByUid,
+    chatActivities,
     offlineOutboxCount,
     flushOfflineOutbox,
     userSettings,
@@ -1406,6 +1421,14 @@ export function ChatWorkspace() {
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
+  const [scrolledUpNewCount, setScrolledUpNewCount] = useState(0);
+  const prevActiveMsgCountRef = useRef(0);
+  const [unreadDividerInfo, setUnreadDividerInfo] = useState<{
+    chatId: string;
+    firstUnreadMsgId: string;
+    count: number;
+  } | null>(null);
+  const unreadDividerCapturedChatRef = useRef<string | null>(null);
   const markedReadIdsRef = useRef<Set<string>>(new Set());
 
   const [showAttachMenu, setShowAttachMenu] = useState(false);
@@ -1938,15 +1961,22 @@ export function ChatWorkspace() {
 
     const showLastSeen = userSettings?.lastSeenVisible !== false;
     const isSelf = partnerUid === userProfile?.uid;
-    const isOnline = !blocked && showLastSeen && (isSelf || prof?.onlineStatus === 'online');
+    const livePresenceOnline = Boolean(partnerUid && onlineUserIds.includes(partnerUid));
+    const isOnline =
+      !blocked &&
+      showLastSeen &&
+      (isSelf || livePresenceOnline || prof?.onlineStatus === 'online');
+    const liveLastSeenMs = partnerUid ? lastSeenByUid[partnerUid] : undefined;
     let presenceLabel: string | undefined;
     if (!blocked && showLastSeen) {
       if (isOnline) {
-        presenceLabel = 'Online';
+        presenceLabel = 'online';
+      } else if (liveLastSeenMs) {
+        presenceLabel = formatLastSeenLabel(liveLastSeenMs).toLowerCase();
       } else if (prof?.lastSeen) {
-        presenceLabel = formatLastSeenLabel(prof.lastSeen);
+        presenceLabel = formatLastSeenLabel(prof.lastSeen).toLowerCase();
       } else if (chat.updatedAt) {
-        presenceLabel = formatLastSeenLabel(chat.updatedAt);
+        presenceLabel = formatLastSeenLabel(chat.updatedAt).toLowerCase();
       }
     }
 
@@ -2124,23 +2154,75 @@ export function ChatWorkspace() {
   useEffect(() => {
     setShowInChatSearch(false);
     setInChatSearchQuery('');
+    unreadDividerCapturedChatRef.current = null;
+    setUnreadDividerInfo(null);
+    setScrolledUpNewCount(0);
+    prevActiveMsgCountRef.current = 0;
   }, [currentChatId]);
+
+  // Broadcast live "recording audio..." activity over Supabase Realtime while recording an ECG voice note
+  useEffect(() => {
+    if (!currentChatId) return;
+    const isGroupThread = activeScreen === 'group_chat';
+    const participants = isGroupThread
+      ? activeGroupChat?.memberIds || []
+      : activeDirectChat?.participantIds || [];
+    if (!recording || recordingPaused) {
+      void setChatActivity(currentChatId, 'idle', participants);
+      return;
+    }
+    void setChatActivity(currentChatId, 'recording', participants);
+    const keepAlive = window.setInterval(() => {
+      void setChatActivity(currentChatId, 'recording', participants);
+    }, 3000);
+    return () => {
+      window.clearInterval(keepAlive);
+      void setChatActivity(currentChatId, 'idle', participants);
+    };
+  }, [activeDirectChat?.participantIds, activeGroupChat?.memberIds, activeScreen, currentChatId, recording, recordingPaused, setChatActivity]);
+
+  // Track newly arrived messages while scrolled up so the scroll-to-bottom button shows an unread count badge
+  useEffect(() => {
+    const prevCount = prevActiveMsgCountRef.current;
+    prevActiveMsgCountRef.current = activeMessages.length;
+    if (prevCount > 0 && activeMessages.length > prevCount && showScrollToBottom) {
+      const delta = activeMessages.length - prevCount;
+      setScrolledUpNewCount((c) => c + delta);
+    }
+  }, [activeMessages.length, showScrollToBottom]);
 
   useEffect(() => {
     if (
       (activeScreen !== 'individual_chat' && activeScreen !== 'group_chat') ||
+      !currentChatId ||
       !userProfile?.uid
     ) {
       return;
     }
     const myUid = userProfile.uid;
+    const unreadIncoming = activeMessages.filter(
+      (msg) => !msg.deleted && msg.senderId !== myUid && !msg.readBy?.includes(myUid)
+    );
+    if (
+      unreadDividerCapturedChatRef.current !== currentChatId &&
+      activeMessages.length > 0
+    ) {
+      unreadDividerCapturedChatRef.current = currentChatId;
+      if (unreadIncoming.length > 0) {
+        setUnreadDividerInfo({
+          chatId: currentChatId,
+          firstUnreadMsgId: unreadIncoming[0].messageId,
+          count: unreadIncoming.length,
+        });
+      }
+    }
     activeMessages.forEach((msg) => {
       if (!msg.readBy?.includes(myUid) && !markedReadIdsRef.current.has(msg.messageId)) {
         markedReadIdsRef.current.add(msg.messageId);
         markMessageRead(msg);
       }
     });
-  }, [activeMessages, activeScreen, markMessageRead, userProfile?.uid]);
+  }, [activeMessages, activeScreen, currentChatId, markMessageRead, userProfile?.uid]);
 
   // Auto-play realistic ~2s 3D receiver ambient display effects (Water/Rain inside chat box,
   // Lifelike Plane arriving & landing and remaining landed, Sunrise, Good Night) once on open.
@@ -5391,9 +5473,14 @@ export function ChatWorkspace() {
                     latestChatMessage.messageType === 'video' ||
                     latestChatMessage.messageType === 'document' ||
                     latestChatMessage.messageType === 'voice');
-                const previewSeen = Boolean(
-                  latestOutgoing?.readBy?.some((id) => id !== latestOutgoing.senderId)
+                const previewDelivered = Boolean(
+                  latestOutgoing?.deliveredTo?.some((id) => id !== latestOutgoing.senderId)
                 );
+                const previewSeen = Boolean(
+                  userSettings?.readReceipts !== false &&
+                    latestOutgoing?.readBy?.some((id) => id !== latestOutgoing.senderId)
+                );
+                const liveRowActivity = chatActivities[chat.chatId];
                 const partnerStatus = partner.uid ? activeStatusByUid.get(partner.uid) || null : null;
                 const sortTs = Math.max(
                   parseAnyTimestampDate(chat.updatedAt)?.getTime() || 0,
@@ -5442,12 +5529,18 @@ export function ChatWorkspace() {
                             {isChatMuted && <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
                           </p>
                           <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
-                            {chat.lastSenderId === userProfile?.uid && (
-                              <PkReadReceiptTick isSeen={previewSeen} />
+                            {!liveRowActivity && chat.lastSenderId === userProfile?.uid && (
+                              <PkReadReceiptTick isDelivered={previewDelivered} isSeen={previewSeen} />
                             )}
                             <span className="truncate">
-                              {chat.typingUserId ? (
-                                <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">typing...</span>
+                              {liveRowActivity?.activity === 'recording' ? (
+                                <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">
+                                  recording audio...
+                                </span>
+                              ) : liveRowActivity?.activity === 'typing' || chat.typingUserId ? (
+                                <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">
+                                  typing...
+                                </span>
                               ) : isSensitiveLastMessage ? (
                                 '⬛ Sensitive Media (Tap with Age Verification)'
                               ) : isSafeScannedMedia ? (
@@ -5541,7 +5634,24 @@ export function ChatWorkspace() {
                             )}
                           </p>
                           <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
-                            {grp.memberIds.length} members · {grp.lastMessage || 'Group active'}
+                            {(() => {
+                              const grpAct = chatActivities[grp.groupId];
+                              if (grpAct?.activity === 'recording') {
+                                return (
+                                  <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">
+                                    {grpAct.userName ? `${grpAct.userName} is recording audio...` : 'recording audio...'}
+                                  </span>
+                                );
+                              }
+                              if (grpAct?.activity === 'typing') {
+                                return (
+                                  <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">
+                                    {grpAct.userName ? `${grpAct.userName} is typing...` : 'typing...'}
+                                  </span>
+                                );
+                              }
+                              return `${grp.memberIds.length} members · ${grp.lastMessage || 'Group active'}`;
+                            })()}
                           </p>
                         </div>
                       </div>
@@ -6235,7 +6345,18 @@ export function ChatWorkspace() {
                 </div>
                 <p className="text-[12px] truncate flex items-center gap-1.5 leading-tight mt-0.5">
                   {(() => {
+                    const liveAct = currentChatId ? chatActivities[currentChatId] : undefined;
+                    if (liveAct?.activity === 'recording') {
+                      return (
+                        <span className="font-semibold text-[#E0F2FE] animate-pulse">
+                          {isGroup && liveAct.userName
+                            ? `${liveAct.userName} is recording audio...`
+                            : 'recording audio...'}
+                        </span>
+                      );
+                    }
                     const isPartnerTypingNow =
+                      liveAct?.activity === 'typing' ||
                       rtdbPartnerTyping ||
                       Boolean(
                         !isGroup &&
@@ -6245,7 +6366,9 @@ export function ChatWorkspace() {
                     if (isPartnerTypingNow) {
                       return (
                         <span className="font-semibold text-[#E0F2FE] animate-pulse">
-                          typing...
+                          {isGroup && liveAct?.userName
+                            ? `${liveAct.userName} is typing...`
+                            : 'typing...'}
                         </span>
                       );
                     }
@@ -6259,21 +6382,31 @@ export function ChatWorkspace() {
                     if (intentionalDataOff) {
                       return <span className="text-white/75">offline</span>;
                     }
-                    const liveOnline =
-                      rtdbPartnerPresence !== null
-                        ? rtdbPartnerPresence.online
-                        : Boolean(activePartner?.isOnline);
-                    if (liveOnline) {
-                      return <span className="text-white/95">online</span>;
+                    if (userSettings?.lastSeenVisible === false) {
+                      return <span className="text-white/80 truncate">tap here for contact info</span>;
                     }
-                    if (rtdbPartnerPresence?.lastSeenMs) {
-                      const d = new Date(rtdbPartnerPresence.lastSeenMs);
-                      const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                      return <span className="text-white/80">last seen today at {timeStr}</span>;
+                    const partnerUid = activePartner?.uid || '';
+                    const liveOnline =
+                      Boolean(partnerUid && onlineUserIds.includes(partnerUid)) ||
+                      (rtdbPartnerPresence !== null
+                        ? rtdbPartnerPresence.online
+                        : Boolean(activePartner?.isOnline));
+                    if (liveOnline) {
+                      return <span className="text-white/95 font-medium">online</span>;
+                    }
+                    const knownLastSeenMs =
+                      (partnerUid ? lastSeenByUid[partnerUid] : undefined) ||
+                      rtdbPartnerPresence?.lastSeenMs;
+                    if (knownLastSeenMs) {
+                      return (
+                        <span className="text-white/80 truncate">
+                          {formatLastSeenLabel(knownLastSeenMs).toLowerCase()}
+                        </span>
+                      );
                     }
                     return (
                       <span className="text-white/85 truncate">
-                        {(activePartner?.presenceLabel || 'online').toLowerCase()}
+                        {(activePartner?.presenceLabel || 'tap here for contact info').toLowerCase()}
                       </span>
                     );
                   })()}
@@ -7141,7 +7274,11 @@ export function ChatWorkspace() {
             onScroll={(ev) => {
               const el = ev.currentTarget;
               const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-              setShowScrollToBottom(distanceFromBottom > 180);
+              const farFromBottom = distanceFromBottom > 180;
+              setShowScrollToBottom(farFromBottom);
+              if (!farFromBottom) {
+                setScrolledUpNewCount(0);
+              }
             }}
             onClick={(ev) => {
               if (ev.target === ev.currentTarget && longPressMsgId) {
@@ -7298,11 +7435,25 @@ export function ChatWorkspace() {
                   !parsePkLocationPayload(baseOriginal) &&
                   isLarge3DEmojiMessage(displayedText);
 
+                const showUnreadDividerHere =
+                  Boolean(unreadDividerInfo) &&
+                  unreadDividerInfo?.chatId === currentChatId &&
+                  unreadDividerInfo?.firstUnreadMsgId === msg.messageId;
+
                 return (
-                  <div
-                    key={msg.messageId}
-                    className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-                  >
+                  <React.Fragment key={msg.messageId}>
+                    {showUnreadDividerHere && unreadDividerInfo && (
+                      <div className="my-2.5 flex justify-center">
+                        <div className="px-4 py-1 rounded-full bg-white/90 dark:bg-[#182229]/95 backdrop-blur-md border border-sky-200/80 dark:border-sky-800/60 shadow-xs text-[11px] font-bold uppercase tracking-wider text-[#0284C7] dark:text-[#38BDF8]">
+                          {unreadDividerInfo.count === 1
+                            ? '1 UNREAD MESSAGE'
+                            : `${unreadDividerInfo.count} UNREAD MESSAGES`}
+                        </div>
+                      </div>
+                    )}
+                    <div
+                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                    >
                     <div
                       onClick={(ev) => {
                         if (isDeleted) return;
@@ -8168,8 +8319,13 @@ export function ChatWorkspace() {
                             </span>
                           ) : (
                             <PkReadReceiptTick
+                              isDelivered={Boolean(
+                                msg.deliveredTo && msg.deliveredTo.some((id) => id !== msg.senderId)
+                              )}
                               isSeen={Boolean(
-                                msg.readBy && msg.readBy.some((id) => id !== msg.senderId)
+                                (isGroup || userSettings?.readReceipts !== false) &&
+                                  msg.readBy &&
+                                  msg.readBy.some((id) => id !== msg.senderId)
                               )}
                             />
                           )
@@ -8319,7 +8475,8 @@ export function ChatWorkspace() {
                         </div>
                       </div>
                     )}
-                  </div>
+                    </div>
+                  </React.Fragment>
                 );
               })
             )}
@@ -8333,11 +8490,17 @@ export function ChatWorkspace() {
               onClick={() => {
                 messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
                 setShowScrollToBottom(false);
+                setScrolledUpNewCount(0);
               }}
               aria-label="Scroll to latest message"
               title="Scroll to bottom"
               className="absolute bottom-4 right-4 z-20 w-10 h-10 rounded-full bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/85 dark:border-white/15 text-[#0284C7] dark:text-[#38BDF8] shadow-lg flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
             >
+              {scrolledUpNewCount > 0 && (
+                <span className="absolute -top-2 -right-1 min-w-[20px] h-[20px] px-1 rounded-full bg-[#0EA5E9] text-white text-[10px] font-bold flex items-center justify-center shadow-sm tabular-nums">
+                  {scrolledUpNewCount > 99 ? '99+' : scrolledUpNewCount}
+                </span>
+              )}
               <ChevronDown className="w-5 h-5" />
             </button>
           )}
@@ -10801,10 +10964,23 @@ export function ChatWorkspace() {
                       </span>
                     </p>
                     <p className="text-[12px] text-slate-600 dark:text-slate-300">
-                      {contactProfileTarget?.about ||
-                        (rtdbPartnerPresence?.online || activePartner?.isOnline
-                          ? 'Online on PK Chat'
-                          : contactProfileTarget?.country || 'PK Chat Contact')}
+                      {(() => {
+                        const targetUid = contactProfileTarget?.uid || activePartner?.uid || '';
+                        const targetOnline =
+                          userSettings?.lastSeenVisible !== false &&
+                          (Boolean(targetUid && onlineUserIds.includes(targetUid)) ||
+                            Boolean(rtdbPartnerPresence?.online) ||
+                            Boolean(activePartner?.isOnline));
+                        const targetLastSeen =
+                          userSettings?.lastSeenVisible !== false
+                            ? (targetUid ? lastSeenByUid[targetUid] : undefined) ||
+                              rtdbPartnerPresence?.lastSeenMs
+                            : undefined;
+                        if (contactProfileTarget?.about) return contactProfileTarget.about;
+                        if (targetOnline) return 'online';
+                        if (targetLastSeen) return formatLastSeenLabel(targetLastSeen).toLowerCase();
+                        return contactProfileTarget?.country || 'PK Chat Contact';
+                      })()}
                     </p>
                   </>
                 ) : (

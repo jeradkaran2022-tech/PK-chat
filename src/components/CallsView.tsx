@@ -151,6 +151,7 @@ export function CallsView() {
     languagePref,
     updatePreferredLanguage,
     callRecords,
+    ringingAckCallIds,
     activeCall,
     setActiveCallId,
     startCall,
@@ -1464,13 +1465,35 @@ export function CallsView() {
     updateCallStatusRef.current = updateCallStatus;
   }, [updateCallStatus]);
 
-  const isOutgoingCallRinging = callPhase === 'ringing' && callStatusLabel !== 'Offline';
+  const isOutgoingCallPending = callPhase === 'ringing' && callStatusLabel !== 'Offline';
+  const isOutgoingPeerConfirmedRinging =
+    callPhase === 'ringing' && callStatusLabel === 'Ringing...';
 
-  // Outgoing call timeout management — NEVER plays ringtone song/music on the caller's device
-  // (receiver-only ringtone rule enforced in audioTones.ts & IncomingCallOverlay.tsx).
+  // Transition honestly from "Calling..." -> "Ringing..." ONLY when the receiver's device acknowledges the call signal
   useEffect(() => {
-    if (isOutgoingCallRinging) {
+    if (callPhase !== 'ringing' || callStatusLabel !== 'Calling...') return;
+    const currentId = sessionCallIdRef.current || activeCall?.callId;
+    if (currentId && ringingAckCallIds.includes(currentId)) {
+      setCallStatusLabel('Ringing...');
+      setActiveDialedTarget((prev) => (prev ? { ...prev, lastSeenText: 'Ringing...' } : prev));
+    }
+  }, [activeCall?.callId, callPhase, callStatusLabel, ringingAckCallIds]);
+
+  // Play outgoing ringback tone ONLY once the receiver's device confirms receipt ("Ringing...")
+  useEffect(() => {
+    if (isOutgoingPeerConfirmedRinging) {
       startOutgoingRingbackLoop({ speakerOn: speakerOnRef.current });
+      return () => {
+        stopOutgoingRingbackLoop();
+      };
+    }
+    stopOutgoingRingbackLoop();
+    return undefined;
+  }, [isOutgoingPeerConfirmedRinging]);
+
+  // Outgoing call timeout management (active for both "Calling..." and "Ringing...")
+  useEffect(() => {
+    if (isOutgoingCallPending) {
       const ringTimeoutMs = Math.max(DEFAULT_RING_TIMEOUT_MS, FULL_TRACK_RING_TIMEOUT_MS);
       const ringTimeoutId = window.setTimeout(() => {
         stopOutgoingRingbackLoop();
@@ -1489,12 +1512,10 @@ export function CallsView() {
       }, ringTimeoutMs);
       return () => {
         window.clearTimeout(ringTimeoutId);
-        stopOutgoingRingbackLoop();
       };
     }
-    stopOutgoingRingbackLoop();
     return undefined;
-  }, [isOutgoingCallRinging]);
+  }, [isOutgoingCallPending]);
 
   useEffect(() => {
     if (!activeCall) return;
@@ -1525,7 +1546,12 @@ export function CallsView() {
         number: resolvedNumber || 'PK Chat Member',
         initials,
         onlineStatus: 'online',
-        lastSeenText: activeCall.status === 'active' ? 'Connected' : 'Ringing...',
+        lastSeenText:
+          activeCall.status === 'active'
+            ? 'Connected'
+            : ringingAckCallIds.includes(activeCall.callId)
+              ? 'Ringing...'
+              : 'Calling...',
       };
     });
   }, [
@@ -2551,7 +2577,10 @@ export function CallsView() {
         targetPhone: resolvedNumber,
       });
       sessionCallIdRef.current = createdCall.callId;
-      setCallStatusLabel('Ringing...');
+      // Stay honestly on "Calling..." until receiver's device acknowledges receipt via `call-ringing-ack`
+      setCallStatusLabel(
+        ringingAckCallIds.includes(createdCall.callId) ? 'Ringing...' : 'Calling...'
+      );
       if (pcRef.current) {
         startTrickleIceSync(createdCall.callId, finalParticipants, pcRef.current);
       }
@@ -3495,7 +3524,9 @@ export function CallsView() {
             {callPhase === 'ringing' && (
               <div className="max-w-xs space-y-2 text-center">
                 <p className="text-xs font-medium text-white/92 drop-shadow">
-                  Ringing on {activeDialedTarget?.label || 'contact'}&apos;s PK Chat device...
+                  {callStatusLabel === 'Ringing...'
+                    ? `Ringing on ${activeDialedTarget?.label || 'contact'}'s PK Chat device...`
+                    : `Calling ${activeDialedTarget?.label || 'contact'}...`}
                 </p>
                 <div className="flex flex-wrap items-center justify-center gap-2">
                   {activeDialedTarget?.number && buildTelDialUri(activeDialedTarget.number) && (

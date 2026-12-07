@@ -28,6 +28,10 @@ import {
   where,
 } from '../lib/firebase';
 import {
+  broadcastChatActivityToSupabase,
+  broadcastSupabaseCallSignal,
+  buildActiveCallSignalTopic,
+  buildUserCallSignalTopic,
   deleteStatusInSupabase,
   fetchActiveStatusesFromSupabase,
   fetchChatMessagesFromSupabase,
@@ -38,6 +42,7 @@ import {
   fetchRecentUserMessagesFromSupabase,
   fetchStatusLikesFromSupabase,
   lookupPhoneProfileInSupabase,
+  markMessageDeliveredInSupabase,
   markMessageReadInSupabase,
   publishMessageToSupabase,
   publishStatusToSupabase,
@@ -49,6 +54,7 @@ import {
   sendEmailOtpWithSupabase,
   subscribeAllUserMessagesFromSupabase,
   subscribeChatMessagesFromSupabase,
+  subscribeGlobalOnlinePresenceInSupabase,
   subscribeStatusLikesFromSupabase,
   subscribeStatusesFromSupabase,
   subscribeUserCallSignalsFromSupabase,
@@ -57,6 +63,8 @@ import {
   updateStatusInSupabase,
   updateUserLastSeenInSupabase,
   verifyEmailOtpWithSupabase,
+  type ChatActivityEvent,
+  type ChatActivityKind,
 } from '../lib/supabaseRealtime';
 import {
   isValidFaceDescriptor,
@@ -521,13 +529,18 @@ interface PkChatContextValue {
   deleteMessageForMe: (messageId: string) => Promise<void>;
   deletedForMeIds: string[];
   markMessageRead: (message: ChatMessage) => Promise<void>;
-  setTypingStatus: (chatId: string, isTyping: boolean) => Promise<void>;
+  setTypingStatus: (chatId: string, isTyping: boolean, participantIds?: string[]) => Promise<void>;
+  setChatActivity: (chatId: string, activity: ChatActivityKind, participantIds?: string[]) => Promise<void>;
+  onlineUserIds: string[];
+  lastSeenByUid: Record<string, number>;
+  chatActivities: Record<string, { userId: string; userName?: string; activity: 'typing' | 'recording'; ts: number }>;
   offlineOutboxCount: number;
   flushOfflineOutbox: () => Promise<number>;
   unreadMessagesCount: number;
 
   // Calls
   callRecords: CallRecord[];
+  ringingAckCallIds: string[];
   unseenMissedCallsCount: number;
   markMissedCallsSeen: () => void;
   activeCall: CallRecord | null;
@@ -1041,10 +1054,63 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const knownMessageIdsRef = useRef<Set<string>>(new Set());
+  const deliveredAckIdsRef = useRef<Set<string>>(new Set());
   const messagesInitializedRef = useRef(false);
   const activeChatIdRef = useRef<string | null>(activeChatId);
   const activeScreenRef = useRef<ScreenId>(activeScreen);
   const [lastViewedCallsAtMs, setLastViewedCallsAtMs] = useState<number>(0);
+  const [onlineUserIds, setOnlineUserIds] = useState<string[]>([]);
+  const [lastSeenByUid, setLastSeenByUid] = useState<Record<string, number>>({});
+  const [chatActivities, setChatActivities] = useState<
+    Record<string, { userId: string; userName?: string; activity: 'typing' | 'recording'; ts: number }>
+  >({});
+  const [ringingAckCallIds, setRingingAckCallIds] = useState<string[]>([]);
+
+  const handleChatActivityEvent = useCallback((ev: ChatActivityEvent) => {
+    const selfUid =
+      supabaseUser?.id || userProfile?.uid || userAccount?.uid || firebaseUser?.uid || '';
+    if (!ev.chatId || !ev.userId || ev.userId === selfUid) return;
+    setChatActivities((prev) => {
+      if (ev.activity === 'idle') {
+        const existing = prev[ev.chatId];
+        if (!existing || existing.userId !== ev.userId) return prev;
+        const next = { ...prev };
+        delete next[ev.chatId];
+        return next;
+      }
+      return {
+        ...prev,
+        [ev.chatId]: {
+          userId: ev.userId,
+          userName: ev.userName,
+          activity: ev.activity,
+          ts: ev.ts || Date.now(),
+        },
+      };
+    });
+  }, [firebaseUser?.uid, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+
+  // Auto-clear stale typing / recording indicators after 5.5s of silence
+  useEffect(() => {
+    const keys = Object.keys(chatActivities);
+    if (keys.length === 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setChatActivities((prev) => {
+        let changed = false;
+        const next: typeof prev = {};
+        for (const [cid, entry] of Object.entries(prev)) {
+          if (now - entry.ts < 5500) {
+            next[cid] = entry;
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [chatActivities]);
 
   useEffect(() => {
     activeChatIdRef.current = activeChatId;
@@ -2086,10 +2152,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Keep Supabase `profiles.last_seen` continuously fresh while the authenticated user is active
+  // Keep Supabase `profiles.last_seen` continuously fresh AND track real-time global online Presence
   useEffect(() => {
-    const activeUid = supabaseUser?.id;
-    if (!activeUid) return;
+    const activeUid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || '';
+    if (!activeUid || activeUid === 'pkchat_local_user') return;
+    const showOnline = userSettings?.lastSeenVisible !== false;
+
     void updateUserLastSeenInSupabase(activeUid);
     const intervalId = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
@@ -2100,11 +2168,26 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       void updateUserLastSeenInSupabase(activeUid);
     };
     document.addEventListener('visibilitychange', onVisibility);
+
+    const unsubPresence = subscribeGlobalOnlinePresenceInSupabase(
+      activeUid,
+      showOnline,
+      ({ onlineUids, lastSeenByUid: nextLastSeen }) => {
+        setOnlineUserIds(onlineUids);
+        setLastSeenByUid((prev) => ({ ...prev, ...nextLastSeen }));
+      }
+    );
+
     return () => {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
+      try {
+        unsubPresence();
+      } catch {
+        // ignore cleanup error
+      }
     };
-  }, [supabaseUser?.id]);
+  }, [supabaseUser?.id, userAccount?.uid, userProfile?.uid, userSettings?.lastSeenVisible]);
 
   // Keep localStorage synced whenever messages, chats, contacts, or call history change in public mode
   useEffect(() => {
@@ -2131,7 +2214,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
   // Dedicated incoming & active call signaling listener over Supabase Realtime + `calls` table (zero Firebase calls)
   useEffect(() => {
-    const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+    const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
     const ownPhone = userAccount?.phoneNumber || pendingPhoneRef.current || undefined;
     let cancelled = false;
 
@@ -2142,9 +2225,40 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
     const unsubSupabaseCalls = subscribeUserCallSignalsFromSupabase(
       uid,
-      (_event, _payload, incomingCall) => {
+      (event, payload, incomingCall) => {
+        if (event === 'call-ringing-ack' && payload?.callId) {
+          setRingingAckCallIds((prev) =>
+            prev.includes(payload.callId) ? prev : [...prev.slice(-24), payload.callId]
+          );
+          return;
+        }
         if (!incomingCall) return;
         setCallRecords((prev) => mergeCallRecordLists(prev, [incomingCall], 40));
+        // Receiver device confirms receipt immediately so caller transitions from "Calling..." -> "Ringing..."
+        if (
+          (event === 'incoming-call' || incomingCall.status === 'ringing') &&
+          incomingCall.callerId &&
+          incomingCall.callerId !== uid &&
+          uid !== 'pkchat_local_user'
+        ) {
+          const ackPayload = {
+            callId: incomingCall.callId,
+            senderId: uid,
+            callerId: incomingCall.callerId,
+            participantIds: incomingCall.participantIds,
+            callType: incomingCall.callType,
+          };
+          void broadcastSupabaseCallSignal(
+            buildActiveCallSignalTopic(incomingCall.callId),
+            'call-ringing-ack',
+            ackPayload
+          );
+          void broadcastSupabaseCallSignal(
+            buildUserCallSignalTopic(incomingCall.callerId),
+            'call-ringing-ack',
+            ackPayload
+          );
+        }
       },
       { phoneNumber: ownPhone }
     );
@@ -2157,13 +2271,28 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // ignore cleanup error
       }
     };
-  }, [userAccount?.phoneNumber, userAccount?.uid, userProfile?.uid]);
+  }, [supabaseUser?.id, userAccount?.phoneNumber, userAccount?.uid, userProfile?.uid]);
 
-  // Global Supabase Realtime message listener across ALL user chats (notifications + unread counts + live previews)
+  // Global Supabase Realtime message listener across ALL user chats (notifications + unread counts + delivery acks + live typing/recording)
   useEffect(() => {
     const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || '';
     if (!uid || uid === 'pkchat_local_user') return;
     let cancelled = false;
+
+    const acknowledgeDeliveryIfNeeded = (msg: ChatMessage) => {
+      if (!msg.messageId || msg.deleted || !msg.senderId || msg.senderId === uid) return;
+      if (Array.isArray(msg.deliveredTo) && msg.deliveredTo.includes(uid)) return;
+      if (deliveredAckIdsRef.current.has(msg.messageId)) return;
+      deliveredAckIdsRef.current.add(msg.messageId);
+      const nextDelivered = Array.from(new Set([...(msg.deliveredTo || []), uid])).slice(0, 50);
+      void markMessageDeliveredInSupabase({
+        chatId: msg.chatId,
+        messageId: msg.messageId,
+        senderId: msg.senderId,
+        deliveredTo: nextDelivered,
+        readBy: msg.readBy || [],
+      });
+    };
 
     const triggerIncomingMessageAlert = (incomingMsg: ChatMessage) => {
       if (!incomingMsg.messageId) return;
@@ -2242,6 +2371,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (cancelled || remoteMsgs.length === 0) return;
       remoteMsgs.forEach((m) => {
         if (m.messageId) knownMessageIdsRef.current.add(m.messageId);
+        acknowledgeDeliveryIfNeeded(m);
       });
       setMessages((prev) => {
         const byId = new Map<string, ChatMessage>();
@@ -2254,19 +2384,33 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     const unsubAllChats = subscribeAllUserMessagesFromSupabase(
       uid,
       (incomingMsg) => {
+        acknowledgeDeliveryIfNeeded(incomingMsg);
         triggerIncomingMessageAlert(incomingMsg);
+        const normalizedIncoming: ChatMessage =
+          incomingMsg.senderId && incomingMsg.senderId !== uid && !incomingMsg.deliveredTo?.includes(uid)
+            ? {
+                ...incomingMsg,
+                deliveredTo: Array.from(new Set([...(incomingMsg.deliveredTo || []), uid])),
+              }
+            : incomingMsg;
         setMessages((prev) =>
-          prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
+          prev.some((m) => m.messageId === normalizedIncoming.messageId)
+            ? prev
+            : [...prev, normalizedIncoming]
         );
-        if (incomingMsg.chatType === 'direct' && incomingMsg.chatId) {
+        if (normalizedIncoming.chatType === 'direct' && normalizedIncoming.chatId) {
           setDirectChats((prev) =>
             prev.map((chat) =>
-              chat.chatId === incomingMsg.chatId
+              chat.chatId === normalizedIncoming.chatId
                 ? {
                     ...chat,
-                    lastMessage: (incomingMsg.originalText || incomingMsg.mediaName || 'Message').slice(0, 120),
-                    lastSenderId: incomingMsg.senderId,
-                    updatedAt: incomingMsg.createdAt,
+                    lastMessage: (
+                      normalizedIncoming.originalText ||
+                      normalizedIncoming.mediaName ||
+                      'Message'
+                    ).slice(0, 120),
+                    lastSenderId: normalizedIncoming.senderId,
+                    updatedAt: normalizedIncoming.createdAt,
                   }
                 : chat
             )
@@ -2287,7 +2431,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
               : m
           )
         );
-      }
+      },
+      handleChatActivityEvent
     );
 
     return () => {
@@ -2298,11 +2443,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // ignore cleanup error
       }
     };
-  }, [supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+  }, [handleChatActivityEvent, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
 
   // Active chat Supabase Realtime + DB message sync (merged cleanly with localStorage)
   useEffect(() => {
     if (!activeChatId) return;
+    const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || '';
     let cancelled = false;
 
     void fetchChatMessagesFromSupabase(activeChatId, 100).then((remoteMsgs) => {
@@ -2324,6 +2470,24 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         if (incomingMsg.messageId) {
           knownMessageIdsRef.current.add(incomingMsg.messageId);
         }
+        if (
+          uid &&
+          uid !== 'pkchat_local_user' &&
+          incomingMsg.senderId &&
+          incomingMsg.senderId !== uid &&
+          !incomingMsg.deleted &&
+          !incomingMsg.deliveredTo?.includes(uid) &&
+          !deliveredAckIdsRef.current.has(incomingMsg.messageId)
+        ) {
+          deliveredAckIdsRef.current.add(incomingMsg.messageId);
+          void markMessageDeliveredInSupabase({
+            chatId: incomingMsg.chatId,
+            messageId: incomingMsg.messageId,
+            senderId: incomingMsg.senderId,
+            deliveredTo: Array.from(new Set([...(incomingMsg.deliveredTo || []), uid])),
+            readBy: incomingMsg.readBy || [],
+          });
+        }
         setMessages((prev) =>
           prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
         );
@@ -2342,7 +2506,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
               : m
           )
         );
-      }
+      },
+      handleChatActivityEvent
     );
 
     return () => {
@@ -2353,7 +2518,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // ignore cleanup error
       }
     };
-  }, [activeChatId]);
+  }, [activeChatId, handleChatActivityEvent, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
 
   // Supabase Statuses hydration + Realtime subscription (merged cleanly with localStorage)
   useEffect(() => {
@@ -5897,9 +6062,11 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
   const markMessageRead = useCallback(
     async (message: ChatMessage) => {
-      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
       if (!uid || !message?.messageId) return;
       if (message.readBy?.includes(uid)) return;
+      const sendBlueTicks =
+        message.chatType === 'group' || userSettings?.readReceipts !== false;
       const readBy = Array.from(new Set([...(message.readBy || []), uid])).slice(0, 50);
       const deliveredTo = Array.from(new Set([...(message.deliveredTo || []), uid])).slice(0, 50);
 
@@ -5908,29 +6075,70 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           m.messageId === message.messageId ? { ...m, deliveredTo, readBy } : m
         )
       );
-      void markMessageReadInSupabase({
-        chatId: message.chatId,
-        messageId: message.messageId,
-        deliveredTo,
-        readBy,
-      });
+      if (sendBlueTicks) {
+        void markMessageReadInSupabase({
+          chatId: message.chatId,
+          messageId: message.messageId,
+          senderId: message.senderId,
+          deliveredTo,
+          readBy,
+        });
+      } else {
+        void markMessageDeliveredInSupabase({
+          chatId: message.chatId,
+          messageId: message.messageId,
+          senderId: message.senderId,
+          deliveredTo,
+          readBy: message.readBy || [],
+        });
+      }
     },
-    [userAccount?.uid, userProfile?.uid]
+    [supabaseUser?.id, userAccount?.uid, userProfile?.uid, userSettings?.readReceipts]
   );
 
-  const setTypingStatus = useCallback(async (chatId: string, isTyping: boolean) => {
-    const uid = auth.currentUser?.uid;
-    if (!uid) return;
-    void setChatTypingInRtdb(chatId, uid, isTyping);
-    try {
-      await updateDoc(doc(db, 'chats', chatId), {
-        typingUserId: isTyping ? uid : '',
-        updatedAt: serverTimestamp(),
+  const setChatActivity = useCallback(
+    async (chatId: string, activity: ChatActivityKind, participantIds?: string[]) => {
+      const uid =
+        supabaseUser?.id || userProfile?.uid || userAccount?.uid || auth.currentUser?.uid || '';
+      if (!uid || !chatId || uid === 'pkchat_local_user') return;
+
+      const resolvedParticipants =
+        participantIds && participantIds.length > 0
+          ? participantIds
+          : directChats.find((c) => c.chatId === chatId)?.participantIds ||
+            groupChats.find((g) => g.groupId === chatId)?.memberIds ||
+            [];
+
+      void broadcastChatActivityToSupabase({
+        chatId,
+        userId: uid,
+        userName: userProfile?.fullName || 'PK Chat User',
+        participantIds: resolvedParticipants,
+        activity,
       });
-    } catch {
-      // Ignore if not a direct chat doc
-    }
-  }, []);
+
+      if (auth.currentUser?.uid) {
+        const isTyping = activity === 'typing';
+        void setChatTypingInRtdb(chatId, auth.currentUser.uid, isTyping);
+        try {
+          await updateDoc(doc(db, 'chats', chatId), {
+            typingUserId: isTyping ? auth.currentUser.uid : '',
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Ignore if not a direct chat doc
+        }
+      }
+    },
+    [directChats, groupChats, supabaseUser?.id, userAccount?.uid, userProfile?.fullName, userProfile?.uid]
+  );
+
+  const setTypingStatus = useCallback(
+    async (chatId: string, isTyping: boolean, participantIds?: string[]) => {
+      await setChatActivity(chatId, isTyping ? 'typing' : 'idle', participantIds);
+    },
+    [setChatActivity]
+  );
 
   const startCall = useCallback(
     async (params: {
@@ -8304,10 +8512,15 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     deletedForMeIds,
     markMessageRead,
     setTypingStatus,
+    setChatActivity,
+    onlineUserIds,
+    lastSeenByUid,
+    chatActivities,
     offlineOutboxCount: offlineQueuedRecords.length,
     flushOfflineOutbox,
     unreadMessagesCount,
     callRecords,
+    ringingAckCallIds,
     unseenMissedCallsCount,
     markMissedCallsSeen,
     activeCall,
