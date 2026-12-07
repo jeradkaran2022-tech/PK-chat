@@ -10,6 +10,10 @@ import type {
 import { CHAT_MEDIA_BUCKET, getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
 import { sanitizeLocalPhoneNumber } from './pkLocalProfile';
 import { isVipFounderFreeNumber } from './subscriptionBilling';
+import {
+  isValidFaceDescriptor,
+  type RegisteredPhotoAccount,
+} from './photoFaceMatcher';
 
 export type SupabaseCallSignalEvent =
   | 'incoming-call'
@@ -300,7 +304,12 @@ export interface SupabaseProfileRecord {
   displayName: string;
   email?: string;
   phoneNumber?: string;
+  phoneCountryCode?: string;
+  detectedCountry?: string;
   avatarUrl?: string;
+  irisVerified?: boolean;
+  photoVerifiedAtIso?: string;
+  verificationMetadata?: Record<string, unknown>;
   about?: string;
   bio?: string;
   statusMessage?: string;
@@ -343,13 +352,28 @@ export async function saveProfileToSupabase(
       typeof profile.email === 'string' && profile.email.includes('@')
         ? profile.email.trim().toLowerCase().slice(0, 160)
         : '';
+    const cleanPhoneCountryCode = String(
+      profile.phoneCountryCode || profile.dialCode || ''
+    )
+      .trim()
+      .slice(0, 12);
+    const cleanDetectedCountry = String(profile.detectedCountry || profile.country || '')
+      .trim()
+      .slice(0, 80);
     const row: Record<string, unknown> = {
       id: safeUid,
       display_name: cleanName,
       full_name: cleanName,
       ...(cleanEmail ? { email: cleanEmail } : {}),
-      ...(cleanPhone ? { phone_number: cleanPhone } : {}),
+      ...(cleanPhone ? { phone: cleanPhone, phone_number: cleanPhone } : {}),
+      ...(cleanPhoneCountryCode ? { phone_country_code: cleanPhoneCountryCode } : {}),
+      ...(cleanDetectedCountry ? { detected_country: cleanDetectedCountry } : {}),
       ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
+      ...(typeof profile.irisVerified === 'boolean' ? { iris_verified: profile.irisVerified } : {}),
+      ...(profile.photoVerifiedAtIso ? { photo_verified_at: profile.photoVerifiedAtIso } : {}),
+      ...(profile.verificationMetadata
+        ? { verification_metadata: profile.verificationMetadata }
+        : {}),
       ...(profile.about !== undefined ? { about: String(profile.about).slice(0, 140) } : {}),
       ...(profile.bio !== undefined ? { bio: String(profile.bio).slice(0, 300) } : {}),
       ...(profile.statusMessage !== undefined
@@ -370,33 +394,65 @@ export async function saveProfileToSupabase(
     if (!error) {
       synced = true;
     } else {
-      // Fallback for profiles schemas without preferred_language columns yet
-      const fallbackRow: Record<string, unknown> = {
-        id: safeUid,
-        display_name: cleanName,
-        ...(cleanPhone ? { phone_number: cleanPhone } : {}),
-        ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
-        ...(profile.country ? { country: String(profile.country).slice(0, 80) } : {}),
-        ...(profile.dialCode ? { dial_code: String(profile.dialCode).slice(0, 12) } : {}),
-        updated_at: nowIso,
-      };
-      const { error: fbErr } = await client
-        .from('profiles')
-        .upsert(fallbackRow, { onConflict: 'id' });
-      if (!fbErr) {
-        synced = true;
-      } else {
-        const minimalRow: Record<string, unknown> = {
+      const isUniqueConflict =
+        error.code === '23505' || /duplicate key|already exists|unique constraint/i.test(error.message || '');
+
+      // If email/phone already exists on an existing profile row, safely update & reuse it with zero error
+      if (isUniqueConflict && cleanEmail) {
+        const { data: existingByEmail } = await client
+          .from('profiles')
+          .select('id')
+          .eq('email', cleanEmail)
+          .maybeSingle();
+        if (existingByEmail?.id) {
+          const updatePatch = { ...row };
+          delete updatePatch.id;
+          const { error: updErr } = await client
+            .from('profiles')
+            .update(updatePatch)
+            .eq('id', existingByEmail.id);
+          if (!updErr) {
+            synced = true;
+          }
+        }
+      }
+
+      if (!synced) {
+        // Fallback for profiles schemas without newer verification columns or with unique constraints
+        const fallbackRow: Record<string, unknown> = {
           id: safeUid,
           display_name: cleanName,
+          ...(cleanEmail && !isUniqueConflict ? { email: cleanEmail } : {}),
           ...(cleanPhone ? { phone_number: cleanPhone } : {}),
           ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
+          ...(profile.country ? { country: String(profile.country).slice(0, 80) } : {}),
+          ...(profile.dialCode ? { dial_code: String(profile.dialCode).slice(0, 12) } : {}),
+          ...(profile.preferredLanguage
+            ? { preferred_language: String(profile.preferredLanguage).slice(0, 16) }
+            : {}),
+          ...(profile.preferredLanguageName
+            ? { preferred_language_name: String(profile.preferredLanguageName).slice(0, 64) }
+            : {}),
+          last_seen: profile.lastSeenIso || nowIso,
           updated_at: nowIso,
         };
-        const { error: minErr } = await client
+        const { error: fbErr } = await client
           .from('profiles')
-          .upsert(minimalRow, { onConflict: 'id' });
-        if (!minErr) synced = true;
+          .upsert(fallbackRow, { onConflict: 'id' });
+        if (!fbErr) {
+          synced = true;
+        } else {
+          const minimalRow: Record<string, unknown> = {
+            id: safeUid,
+            display_name: cleanName,
+            ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
+            updated_at: nowIso,
+          };
+          const { error: minErr } = await client
+            .from('profiles')
+            .upsert(minimalRow, { onConflict: 'id' });
+          if (!minErr) synced = true;
+        }
       }
     }
   } catch {
@@ -427,11 +483,16 @@ export async function saveProfileToSupabase(
  */
 export async function fetchProfileFromSupabase(params: {
   uid?: string;
+  email?: string;
   phoneNumber?: string;
 }): Promise<SupabaseProfileRecord | null> {
   const safeUid = params.uid ? sanitizeSupabaseChannelKey(params.uid) : '';
+  const cleanEmail =
+    typeof params.email === 'string' && params.email.includes('@')
+      ? params.email.trim().toLowerCase().slice(0, 160)
+      : '';
   const cleanPhone = params.phoneNumber ? sanitizeLocalPhoneNumber(params.phoneNumber) : '';
-  if (!safeUid && !cleanPhone) return null;
+  if (!safeUid && !cleanEmail && !cleanPhone) return null;
 
   try {
     const client = getSupabaseClient();
@@ -442,6 +503,17 @@ export async function fetchProfileFromSupabase(params: {
         .from('profiles')
         .select('*')
         .eq('id', safeUid)
+        .maybeSingle();
+      if (!error && data) {
+        row = data as Record<string, unknown>;
+      }
+    }
+
+    if (!row && cleanEmail) {
+      const { data, error } = await client
+        .from('profiles')
+        .select('*')
+        .eq('email', cleanEmail)
         .maybeSingle();
       if (!error && data) {
         row = data as Record<string, unknown>;
@@ -466,10 +538,12 @@ export async function fetchProfileFromSupabase(params: {
       )
         .trim()
         .slice(0, 100);
-      const resolvedPhone =
-        typeof row.phone_number === 'string' && row.phone_number.trim()
-          ? sanitizeLocalPhoneNumber(row.phone_number)
-          : cleanPhone || undefined;
+      const rawPhoneField =
+        (typeof row.phone === 'string' && row.phone.trim() ? row.phone : '') ||
+        (typeof row.phone_number === 'string' && row.phone_number.trim() ? row.phone_number : '');
+      const resolvedPhone = rawPhoneField
+        ? sanitizeLocalPhoneNumber(rawPhoneField)
+        : cleanPhone || undefined;
       const resolvedAvatar =
         typeof row.avatar_url === 'string'
           ? sanitizeSafeAvatarForDb(row.avatar_url)
@@ -478,12 +552,31 @@ export async function fetchProfileFromSupabase(params: {
         typeof row.email === 'string' && row.email.includes('@')
           ? row.email.trim().toLowerCase().slice(0, 160)
           : undefined;
+      const resolvedPhoneCountryCode =
+        typeof row.phone_country_code === 'string' && row.phone_country_code.trim()
+          ? row.phone_country_code.trim().slice(0, 12)
+          : typeof row.dial_code === 'string'
+            ? row.dial_code.slice(0, 12)
+            : undefined;
+      const resolvedDetectedCountry =
+        typeof row.detected_country === 'string' && row.detected_country.trim()
+          ? row.detected_country.trim().slice(0, 80)
+          : undefined;
       return {
         uid: resolvedUid,
         displayName: resolvedName || 'PK Chat User',
         ...(resolvedEmail ? { email: resolvedEmail } : {}),
         ...(resolvedPhone ? { phoneNumber: resolvedPhone } : {}),
+        ...(resolvedPhoneCountryCode ? { phoneCountryCode: resolvedPhoneCountryCode } : {}),
+        ...(resolvedDetectedCountry ? { detectedCountry: resolvedDetectedCountry } : {}),
         ...(resolvedAvatar ? { avatarUrl: resolvedAvatar } : {}),
+        ...(typeof row.iris_verified === 'boolean' ? { irisVerified: row.iris_verified } : {}),
+        ...(typeof row.photo_verified_at === 'string'
+          ? { photoVerifiedAtIso: row.photo_verified_at }
+          : {}),
+        ...(row.verification_metadata && typeof row.verification_metadata === 'object'
+          ? { verificationMetadata: row.verification_metadata as Record<string, unknown> }
+          : {}),
         ...(typeof row.about === 'string' ? { about: row.about.slice(0, 140) } : {}),
         ...(typeof row.bio === 'string' ? { bio: row.bio.slice(0, 300) } : {}),
         ...(typeof row.status_message === 'string'
@@ -534,6 +627,79 @@ export async function fetchProfileFromSupabase(params: {
     return null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Fetches registered PK Chat user profiles with verified photo references from Supabase `profiles`
+ * so returning Old Users on ANY phone can sign in instantly with strict photo verification.
+ */
+export async function fetchRegisteredPhotoProfilesFromSupabase(): Promise<RegisteredPhotoAccount[]> {
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('profiles')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(200);
+    if (error || !Array.isArray(data)) return [];
+
+    const results: RegisteredPhotoAccount[] = [];
+    for (const raw of data) {
+      const row = raw as Record<string, unknown>;
+      const uid = String(row.id || row.uid || '').trim();
+      if (!uid) continue;
+
+      const meta =
+        row.verification_metadata && typeof row.verification_metadata === 'object'
+          ? (row.verification_metadata as Record<string, unknown>)
+          : null;
+      const descriptor =
+        meta && isValidFaceDescriptor(meta.faceDescriptor) ? meta.faceDescriptor : null;
+      const avatarUrl =
+        typeof row.avatar_url === 'string' ? sanitizeSafeAvatarForDb(row.avatar_url) : undefined;
+
+      // Only include accounts that actually have a registered photo or face descriptor
+      if (!descriptor && !avatarUrl) continue;
+
+      const rawPhone =
+        (typeof row.phone === 'string' && row.phone.trim() ? row.phone : '') ||
+        (typeof row.phone_number === 'string' && row.phone_number.trim() ? row.phone_number : '');
+      const cleanPhone = rawPhone ? sanitizeLocalPhoneNumber(rawPhone) : undefined;
+      const cleanEmail =
+        typeof row.email === 'string' && row.email.includes('@')
+          ? row.email.trim().toLowerCase().slice(0, 160)
+          : undefined;
+
+      results.push({
+        uid,
+        displayName: String(row.display_name || row.full_name || 'PK Chat Member')
+          .trim()
+          .slice(0, 100),
+        email: cleanEmail,
+        phoneNumber: cleanPhone,
+        phoneCountryCode:
+          typeof row.phone_country_code === 'string'
+            ? row.phone_country_code.slice(0, 12)
+            : typeof row.dial_code === 'string'
+              ? row.dial_code.slice(0, 12)
+              : undefined,
+        country: typeof row.country === 'string' ? row.country.slice(0, 80) : undefined,
+        dialCode: typeof row.dial_code === 'string' ? row.dial_code.slice(0, 12) : undefined,
+        preferredLanguage:
+          typeof row.preferred_language === 'string' ? row.preferred_language.slice(0, 16) : 'en',
+        preferredLanguageName:
+          typeof row.preferred_language_name === 'string'
+            ? row.preferred_language_name.slice(0, 64)
+            : 'English',
+        avatarUrl,
+        faceDescriptor: descriptor,
+        updatedAtIso: typeof row.updated_at === 'string' ? row.updated_at : undefined,
+      });
+    }
+    return results;
+  } catch {
+    return [];
   }
 }
 
@@ -2478,6 +2644,26 @@ export async function sendEmailOtpWithSupabase(
     });
     if (error) {
       const msg = error.message || 'Unable to send OTP email right now.';
+      // Never block repeated/existing emails with "already exists" or duplicate auth conflicts
+      if (/already\s*(registered|exists)|duplicate|user\s*exists/i.test(msg)) {
+        const retry = await client.auth.signInWithOtp({
+          email,
+          options: {
+            shouldCreateUser: false,
+          },
+        });
+        if (!retry.error) {
+          return { ok: true, email };
+        }
+        const retryMsg = retry.error.message || '';
+        if (/rate|seconds|too many/i.test(retryMsg)) {
+          return {
+            ok: false,
+            email,
+            error: 'Please wait a few seconds before requesting another 6-digit OTP code.',
+          };
+        }
+      }
       if (/rate|seconds|too many/i.test(msg)) {
         return {
           ok: false,

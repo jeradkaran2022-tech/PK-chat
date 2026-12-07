@@ -1,7 +1,7 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
-const DEFAULT_SUPABASE_URL = 'https://qhyicdzlwtfhpacglxfs.supabase.co';
-const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable__eLJklMSBFXq_jXt42hZvA_Xwb9MaGn';
+const DEFAULT_SUPABASE_URL = 'https://qhyicdzlwtfhpaeglxfs.supabase.co';
+const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable__eLJklMSBFXq_jXt42hZvA_Xwb9MaGn';
 
 export const VOICE_MESSAGES_BUCKET = 'voice-messages';
 export const CHAT_MEDIA_BUCKET = 'chat-media';
@@ -16,9 +16,12 @@ function readOptionalEnv(key: string): string {
   return (metaEnv[key] || procEnv[key] || '').trim();
 }
 
-export function getSupabaseConfig(): { url: string; anonKey: string } {
+export function getSupabaseConfig(): { url: string; anonKey: string; publishableKey: string } {
   const rawUrl = readOptionalEnv('VITE_SUPABASE_URL') || DEFAULT_SUPABASE_URL;
-  const rawKey = readOptionalEnv('VITE_SUPABASE_ANON_KEY') || DEFAULT_SUPABASE_ANON_KEY;
+  const rawKey =
+    readOptionalEnv('VITE_SUPABASE_PUBLISHABLE_KEY') ||
+    readOptionalEnv('VITE_SUPABASE_ANON_KEY') ||
+    DEFAULT_SUPABASE_PUBLISHABLE_KEY;
 
   let safeUrl = DEFAULT_SUPABASE_URL;
   try {
@@ -30,9 +33,11 @@ export function getSupabaseConfig(): { url: string; anonKey: string } {
     safeUrl = DEFAULT_SUPABASE_URL;
   }
 
+  const resolvedKey = rawKey || DEFAULT_SUPABASE_PUBLISHABLE_KEY;
   return {
     url: safeUrl,
-    anonKey: rawKey || DEFAULT_SUPABASE_ANON_KEY,
+    anonKey: resolvedKey,
+    publishableKey: resolvedKey,
   };
 }
 

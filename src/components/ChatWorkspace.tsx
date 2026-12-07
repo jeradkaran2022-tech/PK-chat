@@ -23,6 +23,7 @@ import {
   Flag,
   Flame,
   Forward,
+  Globe,
   Image as ImageIcon,
   Lock,
   MapPin,
@@ -106,9 +107,9 @@ import {
 import { formatCountdownMs, isExpiresAtExpired } from '../hooks/useCompassAndSos';
 import { MessengerDisasterAlerts } from './MessengerDisasterAlerts';
 import {
+  DISASTER_ALERT_LANGUAGES,
   DisasterAlertLanguageCode,
   EMERGENCY_ALERT_READ_CHANGED_EVENT,
-  EMERGENCY_CHANNEL_PRIMARY_LANGUAGES,
   MessengerDisasterAlertItem,
   PK_EMERGENCY_ALERT_OFFICIAL_NAME,
   formatMessengerAlertTimeLabel,
@@ -175,6 +176,7 @@ import {
   detectReceiverAmbientEffect,
   getTonightMidnightDate,
   isLarge3DEmojiMessage,
+  isPlaneFlightMessage,
   isSkinToneEligibleEmoji,
   loadSavedEmojiSkinTones,
   playSoundmojiAudio,
@@ -222,6 +224,20 @@ import {
   localizeRedAlert,
   markOfficialIdsRead,
 } from '../lib/officialInboxEngine';
+import {
+  HeartShowerParticle,
+  PkzBlueGlassHeart,
+  PkzHeartShowerOverlay,
+  createBlueGlassHeartShower,
+} from './PkzBlueGlassHeart';
+import {
+  VIBER_STYLE_STICKERS,
+  YEAR_TIME_GREETING_EMOJIS,
+  getGlobeLanguageOptions,
+  getLocalizedGreeting,
+  getTailoredIndependenceGreetings,
+  localizeGreetingEmojiMessage,
+} from '../lib/emojiLocalization';
 
 const TANGLISH_GREETING_CARDS = [
   {
@@ -269,8 +285,8 @@ const TANGLISH_GREETING_CARDS = [
   {
     id: 'takecare',
     emoji: '🫂💙',
-    tanglish: 'Kavanama paadhugaappaga irunga! Take Care!',
-    meaning: 'Take Care! Stay safe, healthy & blessed always',
+    tanglish: 'Take Care! Stay safe, healthy, and well.',
+    meaning: 'Take Care! Warm English greeting',
     gradient: 'from-[#0284c7] to-sky-600',
   },
   {
@@ -291,7 +307,7 @@ const THREE_D_EMOJI_CARDS = [
     label: 'Birthday Card 3D',
     badge: '3D Celebration',
     animation: 'birthday' as const,
-    text: '🎂🎈✨ Happy Birthday! Wishing you endless joy, health & success! Iniya Pirandha Naal Vaazhthukkal! 🥳🎉',
+    text: '🎂🎈✨ Happy Birthday! Wishing you endless joy, health & success! 🥳🎉',
     gradient: 'from-amber-500 via-orange-500 to-rose-600',
   },
   {
@@ -300,16 +316,16 @@ const THREE_D_EMOJI_CARDS = [
     label: 'Wedding Wishes 3D',
     badge: '3D Milestone',
     animation: 'wedding' as const,
-    text: '💒💐✨ இனிய திருமண நல்வாழ்த்துகள்! Wishing you a lifetime of love, joy, and togetherness! Happy Wedding Day!',
+    text: '💒💐✨ Wishing you a lifetime of love, joy, and togetherness! Happy Wedding Day!',
     gradient: 'from-sky-600 via-blue-600 to-indigo-700',
   },
   {
     id: '3d_take_care',
-    emoji: '🫂💙✨',
-    label: 'Take Care Card 3D',
-    badge: '3D Warm Care',
-    animation: 'takecare' as const,
-    text: '🫂💙✨ அன்புடன் பாதுகாப்பாக இருங்கள்! Take Care — stay safe, healthy, and blessed always!',
+    emoji: '🫂💙',
+    label: 'Take Care',
+    badge: 'English Wish',
+    animation: null,
+    text: '🫂💙 Take Care! Stay safe, healthy, and well.',
     gradient: 'from-[#0284c7] via-sky-500 to-blue-700',
   },
   {
@@ -790,12 +806,15 @@ function ChatListAvatarWithStatusRing({
     />
   );
 
-  const onlineDot = isOnline ? (
+  const onlineDot = !blocked ? (
     <span
-      aria-label="Online"
+      aria-label={isOnline ? 'Online' : 'Offline'}
+      title={isOnline ? 'Online' : 'Offline'}
       className={`pointer-events-none absolute ${
         size === 'sm' ? 'bottom-0 right-0 w-2.5 h-2.5' : 'bottom-0.5 right-0.5 w-3 h-3'
-      } rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]`}
+      } rounded-full border-2 border-white dark:border-[#111B21] shadow-xs ${
+        isOnline ? 'bg-emerald-500' : 'bg-rose-500'
+      }`}
     />
   ) : null;
 
@@ -1041,10 +1060,84 @@ export function ChatWorkspace() {
   );
   const [showStickers, setShowStickers] = useState(false);
   const [emojiPickerTab, setEmojiPickerTab] = useState<
-    'pk_moments' | '3d' | 'soundmojis' | 'emojis' | 'stickers' | 'fonts'
+    'emojis' | '3d' | 'soundmojis' | 'stickers' | 'occasions' | 'fonts'
   >('emojis');
   const [pkMomentSendMode, setPkMomentSendMode] = useState<'normal' | 'animated'>('animated');
-  const playedReceiverAmbientIdsRef = useRef<Set<string>>(new Set());
+  const [sendAsStickerEmojiMode, setSendAsStickerEmojiMode] = useState(false);
+  // Independent 2-second 3D water pouring / sliding layer inside the chat box (never canceled by subsequent messages)
+  const [chatBoxWaterEffect, setChatBoxWaterEffect] = useState<{ id: string } | null>(null);
+  const waterEffectTimerRef = useRef<number | null>(null);
+  // Lifelike 3D Plane flight & landing state inside chat box
+  const [planeFlightOverlay, setPlaneFlightOverlay] = useState<{
+    id: string;
+    mode: 'sender_takeoff' | 'recipient_landing';
+    messageId?: string;
+  } | null>(null);
+  const planeOverlayTimerRef = useRef<number | null>(null);
+  const [landedPlaneIds, setLandedPlaneIds] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.sessionStorage.getItem('pkchat_landed_planes_v1');
+      if (raw) return JSON.parse(raw) as Record<string, boolean>;
+    } catch {
+      // Ignore storage errors
+    }
+    return {};
+  });
+  const markPlaneMessageLanded = useCallback((messageId: string) => {
+    setLandedPlaneIds((prev) => {
+      if (prev[messageId]) return prev;
+      const next = { ...prev, [messageId]: true };
+      try {
+        window.sessionStorage.setItem('pkchat_landed_planes_v1', JSON.stringify(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const [composerEmojiLang, setComposerEmojiLang] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('pkchat_composer_emoji_lang_v1') || 'en';
+    } catch {
+      return 'en';
+    }
+  });
+  const [globeLangSidebarOpen, setGlobeLangSidebarOpen] = useState(false);
+  const globeHoldTimerRef = useRef<number | null>(null);
+  const globeHoldTriggeredRef = useRef<boolean>(false);
+  const globeLanguageOptions = useMemo(
+    () =>
+      getGlobeLanguageOptions(
+        userAccount?.phoneNumber || userAccount?.countryDialCode,
+        userProfile?.countryCode || selectedCountry?.code
+      ),
+    [
+      selectedCountry?.code,
+      userAccount?.countryDialCode,
+      userAccount?.phoneNumber,
+      userProfile?.countryCode,
+    ]
+  );
+  const handleSelectComposerEmojiLang = useCallback((code: string) => {
+    setComposerEmojiLang(code);
+    setGlobeLangSidebarOpen(false);
+    try {
+      window.localStorage.setItem('pkchat_composer_emoji_lang_v1', code);
+    } catch {
+      // Ignore storage restrictions
+    }
+  }, []);
+  const playedReceiverAmbientIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = window.sessionStorage.getItem('pkchat_played_ambient_v1');
+        if (raw) return new Set(JSON.parse(raw) as string[]);
+      } catch {
+        // Ignore storage errors
+      }
+      return new Set<string>();
+    })()
+  );
   const [activeEmojiCategory, setActiveEmojiCategory] = useState<WhatsAppEmojiCategoryId>('smileys');
   const [emojiSearchQuery, setEmojiSearchQuery] = useState('');
   const [recentEmojis, setRecentEmojis] = useState<string[]>(() => loadRecentEmojis());
@@ -1335,13 +1428,81 @@ export function ChatWorkspace() {
   const [revealedConsentMediaIds, setRevealedConsentMediaIds] = useState<string[]>([]);
   const [consentPromptMsg, setConsentPromptMsg] = useState<ChatMessage | null>(null);
   const [officialInboxOpen, setOfficialInboxOpen] = useState(false);
-  const [emergencyAlertInboxOpen, setEmergencyAlertInboxOpen] = useState(false);
-  const [emergencyAlertLang, setEmergencyAlertLang] = useState<DisasterAlertLanguageCode>(() => {
-    const raw = (userProfile?.preferredLanguage || 'en').toLowerCase();
-    if (raw.startsWith('ta')) return 'ta';
-    if (raw.startsWith('si')) return 'si';
-    return 'en';
+  const [likedOfficialWishIds, setLikedOfficialWishIds] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = window.localStorage.getItem('pkchat_official_wish_likes_v1');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
   });
+  const [officialOwnerReplies, setOfficialOwnerReplies] = useState<
+    Array<{ id: string; wishId: string; wishTitle: string; replyText: string; sentAt: string }>
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem('pkchat_official_owner_replies_v1');
+      return raw
+        ? (JSON.parse(raw) as Array<{
+            id: string;
+            wishId: string;
+            wishTitle: string;
+            replyText: string;
+            sentAt: string;
+          }>)
+        : [];
+    } catch {
+      return [];
+    }
+  });
+  const [officialWishHeartShower, setOfficialWishHeartShower] = useState<HeartShowerParticle[]>([]);
+  const officialWishShowerTimerRef = useRef<number | null>(null);
+  const handleToggleOfficialWishLike = useCallback((wishId: string) => {
+    setLikedOfficialWishIds((prev) => {
+      const nextLiked = !prev[wishId];
+      const updated = { ...prev, [wishId]: nextLiked };
+      try {
+        window.localStorage.setItem('pkchat_official_wish_likes_v1', JSON.stringify(updated));
+      } catch {
+        // Ignore storage errors
+      }
+      if (nextLiked) {
+        if (officialWishShowerTimerRef.current) {
+          window.clearTimeout(officialWishShowerTimerRef.current);
+        }
+        setOfficialWishHeartShower(createBlueGlassHeartShower(16, `wish_${wishId}`));
+        officialWishShowerTimerRef.current = window.setTimeout(() => {
+          setOfficialWishHeartShower([]);
+          officialWishShowerTimerRef.current = null;
+        }, 2150);
+      }
+      return updated;
+    });
+  }, []);
+  const handleSendOfficialQuickReply = useCallback(
+    (wishId: string, wishTitle: string, replyText: 'Same to you' | 'Thanks' | 'Welcome') => {
+      const entry = {
+        id: `off_reply_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        wishId,
+        wishTitle,
+        replyText,
+        sentAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      };
+      setOfficialOwnerReplies((prev) => {
+        const next = [...prev.slice(-24), entry];
+        try {
+          window.localStorage.setItem('pkchat_official_owner_replies_v1', JSON.stringify(next));
+        } catch {
+          // Ignore storage errors
+        }
+        return next;
+      });
+    },
+    []
+  );
+  const [emergencyAlertInboxOpen, setEmergencyAlertInboxOpen] = useState(false);
+  // Default strictly to English; user switches language via single Globe switcher next to English
+  const [emergencyAlertLang, setEmergencyAlertLang] = useState<DisasterAlertLanguageCode>('en');
+  const [emergencyGlobeMenuOpen, setEmergencyGlobeMenuOpen] = useState(false);
   const [supabaseDisasterAlerts, setSupabaseDisasterAlerts] = useState<MessengerDisasterAlertItem[]>([]);
   const [emergencyReadVersion, setEmergencyReadVersion] = useState<number>(0);
   const pendingConsentPresetRef = useRef(false);
@@ -1845,11 +2006,73 @@ export function ChatWorkspace() {
     });
   }, [activeScreen, activeDirectChat, userProfile?.uid]);
 
+  const triggerChatBoxWaterEffect = useCallback(() => {
+    // Independent 2-second 3D water pouring & sliding inside the chat box:
+    // never interrupted or aborted if another message is sent during its 2-second window.
+    setChatBoxWaterEffect((prev) =>
+      prev ? prev : { id: `water_${Date.now()}_${Math.random().toString(36).slice(2, 6)}` }
+    );
+    if (waterEffectTimerRef.current === null) {
+      waterEffectTimerRef.current = window.setTimeout(() => {
+        setChatBoxWaterEffect(null);
+        waterEffectTimerRef.current = null;
+      }, 2050);
+    }
+  }, []);
+
+  const triggerPlaneFlightEffect = useCallback(
+    (mode: 'sender_takeoff' | 'recipient_landing', messageId?: string) => {
+      // Strict animation isolation: clear unrelated festival/ambient overlays
+      setChatAnimation(null);
+      setAnimatedGreetingText(null);
+      setActiveEffectOverlay(null);
+      setPlaneFlightOverlay({
+        id: `plane_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        mode,
+        messageId,
+      });
+      if (planeOverlayTimerRef.current !== null) {
+        window.clearTimeout(planeOverlayTimerRef.current);
+      }
+      planeOverlayTimerRef.current = window.setTimeout(() => {
+        if (mode === 'recipient_landing' && messageId) {
+          markPlaneMessageLanded(messageId);
+        }
+        setPlaneFlightOverlay(null);
+        planeOverlayTimerRef.current = null;
+      }, 2250);
+    },
+    [markPlaneMessageLanded]
+  );
+
   const launchFullScreenEffectOverlay = useCallback(
-    (type: FullScreenEffectType, emoji: string, soundmojiId?: string) => {
+    (
+      type: FullScreenEffectType,
+      emoji: string,
+      soundmojiId?: string,
+      planeMode: 'sender_takeoff' | 'recipient_landing' = 'sender_takeoff',
+      planeMessageId?: string
+    ) => {
       if (soundmojiId) {
         playSoundmojiAudio(soundmojiId);
       }
+      // Strict animation isolation: never let an unrelated FestivalCanvasOverlay intrude mid-way
+      setChatAnimation(null);
+      setAnimatedGreetingText(null);
+      if (animationTimerRef.current !== null) {
+        window.clearTimeout(animationTimerRef.current);
+        animationTimerRef.current = null;
+      }
+
+      if (type === 'rain') {
+        triggerChatBoxWaterEffect();
+        return;
+      }
+      if (type === 'plane') {
+        triggerPlaneFlightEffect(planeMode, planeMessageId);
+        return;
+      }
+
       setActiveEffectOverlay({
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type,
@@ -1858,13 +2081,13 @@ export function ChatWorkspace() {
       if (effectOverlayTimerRef.current !== null) {
         window.clearTimeout(effectOverlayTimerRef.current);
       }
-      const durationMs = FULL_SCREEN_EFFECT_CONFIG[type]?.durationMs ?? 3800;
+      const durationMs = FULL_SCREEN_EFFECT_CONFIG[type]?.durationMs ?? 2200;
       effectOverlayTimerRef.current = window.setTimeout(() => {
         setActiveEffectOverlay(null);
         effectOverlayTimerRef.current = null;
       }, durationMs);
     },
-    []
+    [triggerChatBoxWaterEffect, triggerPlaneFlightEffect]
   );
 
   // Live RTDB subscriptions for Shared Chat Theme, Reactions/Edits/Polls, Pin/Disappearing, and Full-Screen Emoji Effects
@@ -1880,7 +2103,12 @@ export function ChatWorkspace() {
     const unsubSettings = subscribeChatSettingsFromRtdb(currentChatId, setChatSettings);
     const unsubEffects = subscribeChatEffectsFromRtdb(currentChatId, (ev: RtdbChatEffectEvent) => {
       if (ev.senderUid && ev.senderUid === userProfile?.uid) return;
-      launchFullScreenEffectOverlay(ev.effectType, ev.emoji, ev.soundmojiId);
+      launchFullScreenEffectOverlay(
+        ev.effectType,
+        ev.emoji,
+        ev.soundmojiId,
+        ev.effectType === 'plane' ? 'recipient_landing' : 'sender_takeoff'
+      );
     });
     return () => {
       unsubTheme();
@@ -1911,8 +2139,8 @@ export function ChatWorkspace() {
     });
   }, [activeMessages, activeScreen, markMessageRead, userProfile?.uid]);
 
-  // Auto-play realistic receiver ambient display effects (Rain on glass, Good Morning Sunrise,
-  // Good Night starry sky) smoothly once when opening/receiving matching incoming messages.
+  // Auto-play realistic ~2s 3D receiver ambient display effects (Water/Rain inside chat box,
+  // Lifelike Plane arriving & landing and remaining landed, Sunrise, Good Night) once on open.
   useEffect(() => {
     if (
       (activeScreen !== 'individual_chat' && activeScreen !== 'group_chat') ||
@@ -1924,7 +2152,7 @@ export function ChatWorkspace() {
     }
     const myUid = userProfile.uid;
     const recentIncoming = [...activeMessages]
-      .slice(-6)
+      .slice(-8)
       .reverse()
       .find((msg) => {
         if (!msg || msg.senderId === myUid) return false;
@@ -1939,7 +2167,21 @@ export function ChatWorkspace() {
     const effect = detectReceiverAmbientEffect(recentIncoming.originalText || '');
     if (!effect) return;
     playedReceiverAmbientIdsRef.current.add(recentIncoming.messageId);
-    launchFullScreenEffectOverlay(effect, (recentIncoming.originalText || '').trim().slice(0, 4));
+    try {
+      window.sessionStorage.setItem(
+        'pkchat_played_ambient_v1',
+        JSON.stringify(Array.from(playedReceiverAmbientIdsRef.current).slice(-120))
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    launchFullScreenEffectOverlay(
+      effect,
+      (recentIncoming.originalText || '').trim().slice(0, 4),
+      undefined,
+      effect === 'plane' ? 'recipient_landing' : 'sender_takeoff',
+      recentIncoming.messageId
+    );
   }, [activeMessages, activeScreen, currentChatId, launchFullScreenEffectOverlay, messageMetaMap, userProfile?.uid]);
 
   useEffect(() => {
@@ -1953,13 +2195,29 @@ export function ChatWorkspace() {
       if (animationTimerRef.current !== null) {
         window.clearTimeout(animationTimerRef.current);
       }
+      if (officialWishShowerTimerRef.current !== null) {
+        window.clearTimeout(officialWishShowerTimerRef.current);
+      }
+      if (globeHoldTimerRef.current !== null) {
+        window.clearTimeout(globeHoldTimerRef.current);
+      }
+      if (waterEffectTimerRef.current !== null) {
+        window.clearTimeout(waterEffectTimerRef.current);
+      }
+      if (planeOverlayTimerRef.current !== null) {
+        window.clearTimeout(planeOverlayTimerRef.current);
+      }
     };
   }, []);
 
   const triggerAnimationEffect = useCallback(
     (text: string, forced?: Exclude<ChatAnimationType, null>, manual = false) => {
       const detected = forced ?? detectChatKeywordAnimation(text);
-      if (!detected) return;
+      // Keep Take Care calm in English without an oversized flashing popup card
+      if (!detected || detected === 'takecare') return;
+      // Strict animation isolation: if this message already maps to a dedicated 3D ambient/plane/water effect
+      // and wasn't explicitly manually triggered, do not open a competing festival popup mid-way.
+      if (!manual && !forced && detectFullScreenEmojiEffect(text)) return;
       setAnimatedGreetingText(text.trim() ? text.trim() : null);
       setChatAnimation(detected);
       if (animationTimerRef.current !== null) {
@@ -1971,7 +2229,7 @@ export function ChatWorkspace() {
           setChatAnimation(null);
           setAnimatedGreetingText(null);
           animationTimerRef.current = null;
-        }, 6500);
+        }, 2300);
       }
     },
     []
@@ -1988,11 +2246,14 @@ export function ChatWorkspace() {
     const latest = activeMessages[activeMessages.length - 1];
     if (!latest || latest.deleted) return;
 
+    // Never intrude with unrelated keyword animations when a dedicated 3D effect handles the message
+    const hasDedicated3DEffect = Boolean(detectFullScreenEmojiEffect(latest.originalText || ''));
+
     // Auto-trigger festival/love animation once upon opening a chat whose latest card is a greeting
     if (autoOpenedChatRef.current !== currentChatId) {
       autoOpenedChatRef.current = currentChatId;
       lastAnimatedMsgIdRef.current = latest.messageId;
-      if (detectChatKeywordAnimation(latest.originalText)) {
+      if (!hasDedicated3DEffect && detectChatKeywordAnimation(latest.originalText)) {
         triggerAnimationEffect(latest.originalText);
       }
       return;
@@ -2000,7 +2261,9 @@ export function ChatWorkspace() {
 
     if (latest.messageId === lastAnimatedMsgIdRef.current) return;
     lastAnimatedMsgIdRef.current = latest.messageId;
-    triggerAnimationEffect(latest.originalText);
+    if (!hasDedicated3DEffect) {
+      triggerAnimationEffect(latest.originalText);
+    }
   }, [activeMessages, activeScreen, currentChatId, triggerAnimationEffect]);
 
   useEffect(() => {
@@ -2029,13 +2292,17 @@ export function ChatWorkspace() {
       return;
     }
 
-    const rawText = scanResult.sanitizedText;
+    const rawText =
+      !pendingAttachment && composerEmojiLang !== 'en'
+        ? localizeGreetingEmojiMessage(scanResult.sanitizedText, composerEmojiLang)
+        : scanResult.sanitizedText;
     const attachmentToSend = pendingAttachment;
     const styledText = !attachmentToSend ? applyStylishFont(rawText, fontStyle) : rawText;
     setMessageInput('');
     setPendingAttachment(null);
     setShowAttachMenu(false);
     setShowStickers(false);
+    setGlobeLangSidebarOpen(false);
     setSkinTonePickerTarget(null);
     setEmojiSearchQuery('');
     if (rawText && isLarge3DEmojiMessage(rawText)) {
@@ -2047,15 +2314,18 @@ export function ChatWorkspace() {
     }
 
     if (rawText) {
-      triggerAnimationEffect(rawText);
       const detectedEffect = detectFullScreenEmojiEffect(rawText);
       if (detectedEffect && userProfile?.uid) {
-        launchFullScreenEffectOverlay(detectedEffect, rawText.slice(0, 4));
+        // Strict isolation: play ONLY the chosen message's effect (never intrude with FestivalCanvasOverlay)
+        launchFullScreenEffectOverlay(detectedEffect, rawText.slice(0, 4), undefined, 'sender_takeoff');
         void triggerChatEffectInRtdb(currentChatId, {
           effectType: detectedEffect,
           emoji: rawText.slice(0, 4),
           senderUid: userProfile.uid,
         });
+      } else {
+        // Plain/festival text never cancels an active 2-second water pouring effect inside the chat box
+        triggerAnimationEffect(rawText);
       }
     }
 
@@ -2160,9 +2430,18 @@ export function ChatWorkspace() {
   };
 
   const handleSelectPkExclusiveMoment = async (moment: PkExclusiveMomentEmoji) => {
+    const baseText =
+      pkMomentSendMode === 'normal' ? moment.normalText : moment.animatedText;
+    const localizedText =
+      moment.id === 'take_care_pk' || moment.id === 'pkz_i_love_you' || moment.id === 'plane_flight'
+        ? baseText
+        : composerEmojiLang !== 'en'
+          ? localizeGreetingEmojiMessage(baseText, composerEmojiLang)
+          : baseText;
+
     if (pkMomentSendMode === 'normal') {
       setMessageInput((prev) =>
-        prev.trim().length > 0 ? `${prev.trimEnd()} ${moment.normalText}` : moment.normalText
+        prev.trim().length > 0 ? `${prev.trimEnd()} ${localizedText}` : localizedText
       );
       setShowStickers(false);
       return;
@@ -2178,29 +2457,27 @@ export function ChatWorkspace() {
     setSkinTonePickerTarget(null);
     setEmojiSearchQuery('');
 
-    const effectToTrigger = moment.effect || detectFullScreenEmojiEffect(moment.animatedText);
-    spawnViberEmoji(moment.glyph);
+    const effectToTrigger = moment.effect || detectFullScreenEmojiEffect(localizedText);
     if (effectToTrigger && userProfile?.uid) {
-      launchFullScreenEffectOverlay(effectToTrigger, moment.glyph);
+      launchFullScreenEffectOverlay(effectToTrigger, moment.glyph, undefined, 'sender_takeoff');
       void triggerChatEffectInRtdb(currentChatId, {
         effectType: effectToTrigger,
         emoji: moment.glyph,
         senderUid: userProfile.uid,
       });
     }
-
     try {
       await sendMessage({
         chatId: currentChatId,
         chatType: activeScreen === 'group_chat' ? 'group' : 'direct',
         participantIds,
-        text: moment.animatedText,
+        text: localizedText,
         messageType: 'text',
         e2eeEnabled:
           activeScreen === 'individual_chat' ? Boolean(activeDirectChat?.e2eeEnabled) : false,
       });
     } catch (err) {
-      setChatActionError(err instanceof Error ? err.message : 'Unable to send PK Moment.');
+      setChatActionError(err instanceof Error ? err.message : 'Unable to send moment.');
     }
   };
 
@@ -2718,8 +2995,21 @@ export function ChatWorkspace() {
     targetPhone?: string;
   }) => {
     setChatActionError(null);
+    const rawName = (params.targetName || '').trim();
+    const safeTargetName = !rawName || rawName.includes('@') ? 'PK Chat Contact' : rawName;
+    const rawPhone = (params.targetPhone || '').trim();
+    const matchedContactPhone =
+      !rawPhone && params.targetUid
+        ? contacts.find((c) => c.contactUid === params.targetUid)?.phoneMasked?.trim() || ''
+        : '';
+    const candidatePhone = rawPhone || matchedContactPhone;
+    const safeTargetPhone =
+      candidatePhone && !candidatePhone.includes('@') ? candidatePhone : undefined;
+
     const payload = {
       ...params,
+      targetName: safeTargetName,
+      targetPhone: safeTargetPhone,
       startedAtMs: Date.now(),
     };
     (window as unknown as { __pkPendingOutgoingCall?: typeof payload }).__pkPendingOutgoingCall = payload;
@@ -4881,58 +5171,103 @@ export function ChatWorkspace() {
             </div>
           )}
 
-          {/* Official Verified Read-Only System Broadcast Card */}
-          {chatFilter !== 'groups' &&
-            (chatFilter !== 'unread' || unreadOfficialCount > 0) && (
-            <button
-              type="button"
-              onClick={openOfficialInboxAndMarkRead}
-              className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
-            >
-              <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                <div className="relative shrink-0">
-                  <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0EA5E9] to-[#0284C7] text-white flex items-center justify-center shadow-xs">
-                    <ShieldCheck className="w-6 h-6" />
-                  </div>
-                  <span
-                    aria-hidden="true"
-                    className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#38BDF8] border-2 border-white dark:border-[#111B21]"
-                  />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
-                    PK Chat Official 🛡️✓
-                  </p>
-                  <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
-                    <span className="truncate">
-                      {localizedRedAlerts.length > 0
-                        ? `${localizedRedAlerts[0].redAlertBadge}: ${localizedRedAlerts[0].localizedTitle}`
-                        : notifications[0]?.title
-                          ? `${notifications[0].title} — ${notifications[0].body}`
-                          : officialGreetings[0]?.title ||
-                            'Birthday, New Year & Official Gov Alerts'}
-                    </span>
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                <span className="text-[12px] font-medium text-[#0284C7] dark:text-[#38BDF8] tabular-nums">
-                  Now
-                </span>
-                {unreadOfficialCount > 0 && (
-                  <span
-                    aria-label={`${unreadOfficialCount} unread official alerts`}
-                    className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
+          {/* Unified Chronological WhatsApp Chat List: Newest messages ALWAYS move to the top (including PK Chat Official & Emergency Alerts) */}
+          {(() => {
+            const myUid = userProfile?.uid || '';
+            const q = chatSearchQuery.trim().toLowerCase();
+
+            type UnifiedChatEntry = {
+              key: string;
+              sortTs: number;
+              node: React.ReactNode;
+            };
+
+            const unifiedEntries: UnifiedChatEntry[] = [];
+
+            // 1) PK Chat Official — dynamically ordered by its latest event/notification timestamp (never permanently stuck above newer chats!)
+            if (
+              chatFilter !== 'groups' &&
+              (chatFilter !== 'unread' || unreadOfficialCount > 0) &&
+              (!q ||
+                'pk chat official'.includes(q) ||
+                (officialGreetings[0]?.title || '').toLowerCase().includes(q) ||
+                (notifications[0]?.title || '').toLowerCase().includes(q))
+            ) {
+              const latestNotifMs = parseAnyTimestampDate(notifications[0]?.createdAt)?.getTime() || 0;
+              const latestRedAlertMs =
+                parseAnyTimestampDate(
+                  (localizedRedAlerts[0] as { issuedAt?: unknown; timestamp?: unknown } | undefined)?.issuedAt ??
+                    (localizedRedAlerts[0] as { timestamp?: unknown } | undefined)?.timestamp
+                )?.getTime() || 0;
+              const latestGreetingActiveMs = officialGreetings.some((g) => g.activeToday)
+                ? new Date().setHours(0, 5, 0, 0)
+                : new Date().setHours(0, 0, 0, 0) - 86400000;
+              const officialSortTs = Math.max(latestNotifMs, latestRedAlertMs, latestGreetingActiveMs);
+              const officialTimeLabel =
+                officialSortTs > 0 ? formatMsgTime(new Date(officialSortTs).toISOString()) : 'Today';
+
+              unifiedEntries.push({
+                key: '__pk_chat_official__',
+                sortTs: officialSortTs,
+                node: (
+                  <button
+                    key="__pk_chat_official__"
+                    type="button"
+                    onClick={openOfficialInboxAndMarkRead}
+                    className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
                   >
-                    {unreadOfficialCount}
-                  </span>
-                )}
-              </div>
-            </button>
-          )}
-          {/* Dedicated Separate Read-Only Chat Box: PK Emergency Alert Official (Gov, Quake, Tsunami, Weather, NASA & Virus/Medical) */}
-          {chatFilter !== 'groups' &&
-            (chatFilter !== 'unread' || unreadEmergencyAlertCount > 0) && (() => {
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                      <div className="relative shrink-0">
+                        <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0EA5E9] to-[#0284C7] text-white flex items-center justify-center shadow-xs">
+                          <ShieldCheck className="w-6 h-6" />
+                        </div>
+                        <span
+                          aria-label="Online"
+                          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-[#111B21]"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
+                          PK Chat Official 🛡️✓
+                        </p>
+                        <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
+                          <span className="truncate">
+                            {localizedRedAlerts.length > 0
+                              ? `${localizedRedAlerts[0].redAlertBadge}: ${localizedRedAlerts[0].localizedTitle}`
+                              : notifications[0]?.title
+                                ? `${notifications[0].title} — ${notifications[0].body}`
+                                : officialGreetings[0]?.title ||
+                                  'Official Occasions, Birthday & System Updates'}
+                          </span>
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+                      <span className="text-[12px] font-medium text-[#667781] dark:text-[#8696A0] tabular-nums whitespace-nowrap">
+                        {officialTimeLabel}
+                      </span>
+                      {unreadOfficialCount > 0 && (
+                        <span
+                          aria-label={`${unreadOfficialCount} unread official alerts`}
+                          className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
+                        >
+                          {unreadOfficialCount}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ),
+              });
+            }
+
+            // 2) PK Emergency Alert Official — dynamically ordered by latest alert issuedAt timestamp
+            if (
+              chatFilter !== 'groups' &&
+              (chatFilter !== 'unread' || unreadEmergencyAlertCount > 0) &&
+              (!q ||
+                PK_EMERGENCY_ALERT_OFFICIAL_NAME.toLowerCase().includes(q) ||
+                (globalEmergencyAlerts[0]?.title || '').toLowerCase().includes(q))
+            ) {
               const latestEmergency = globalEmergencyAlerts[0] || null;
               const latestBadge = latestEmergency
                 ? getEmergencyAlertCategoryLabel(latestEmergency, emergencyAlertLang)
@@ -4946,56 +5281,64 @@ export function ChatWorkspace() {
                     })
                     .join(' · ')
                 : '';
-              return (
-                <button
-                  type="button"
-                  onClick={openEmergencyAlertInboxAndMarkRead}
-                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
-                >
-                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                    <div className="relative shrink-0">
-                      <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0284c7] via-[#0369a1] to-rose-600 text-white flex items-center justify-center shadow-xs">
-                        <ShieldAlert className="w-6 h-6" />
+              const emergencySortTs =
+                parseAnyTimestampDate(latestEmergency?.issuedAt)?.getTime() || Date.now() - 86400000;
+
+              unifiedEntries.push({
+                key: '__pk_emergency_alert_official__',
+                sortTs: emergencySortTs,
+                node: (
+                  <button
+                    key="__pk_emergency_alert_official__"
+                    type="button"
+                    onClick={openEmergencyAlertInboxAndMarkRead}
+                    className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                      <div className="relative shrink-0">
+                        <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0284c7] via-[#0369a1] to-rose-600 text-white flex items-center justify-center shadow-xs">
+                          <ShieldAlert className="w-6 h-6" />
+                        </div>
+                        <span
+                          aria-label="Live"
+                          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 border-2 border-white dark:border-[#111B21]"
+                        />
                       </div>
-                      <span
-                        aria-hidden="true"
-                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-rose-500 border-2 border-white dark:border-[#111B21]"
-                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
+                          {PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓
+                        </p>
+                        <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
+                          {latestEmergency && latestBadge
+                            ? `${latestBadge.emoji} ${latestPlace ? `${latestPlace} — ` : ''}${latestEmergency.title}`
+                            : '🚨 Gov · 🌋 Quake · 🌊 Tsunami · 🛰️ NASA · 🦠 Virus & 🏥 Medical Alerts'}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
-                        {PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓
-                      </p>
-                      <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
-                        {latestEmergency && latestBadge
-                          ? `${latestBadge.emoji} ${latestPlace ? `${latestPlace} — ` : ''}${latestEmergency.title}`
-                          : '🚨 Gov · 🌋 Quake · 🌊 Tsunami · 🛰️ NASA · 🦠 Virus & 🏥 Medical Alerts'}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                    <span className="text-[12px] font-medium text-[#0284C7] dark:text-[#38BDF8] tabular-nums">
-                      {latestEmergency
-                        ? formatMessengerAlertTimeLabel(latestEmergency.issuedAt)
-                        : 'Live'}
-                    </span>
-                    {unreadEmergencyAlertCount > 0 && (
-                      <span
-                        aria-label={`${unreadEmergencyAlertCount} unread emergency alerts`}
-                        className="bg-gradient-to-br from-rose-500 to-rose-600 text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-xs"
-                      >
-                        {unreadEmergencyAlertCount}
+                    <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+                      <span className="text-[12px] font-medium text-[#0284C7] dark:text-[#38BDF8] tabular-nums whitespace-nowrap">
+                        {latestEmergency
+                          ? formatMessengerAlertTimeLabel(latestEmergency.issuedAt)
+                          : 'Live'}
                       </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })()}
-          {chatFilter !== 'groups' &&
-            directChats
-              .map((chat) => {
+                      {unreadEmergencyAlertCount > 0 && (
+                        <span
+                          aria-label={`${unreadEmergencyAlertCount} unread emergency alerts`}
+                          className="bg-gradient-to-br from-rose-500 to-rose-600 text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-xs"
+                        >
+                          {unreadEmergencyAlertCount}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                ),
+              });
+            }
+
+            // 3) Direct Chats — sorted by latest message / chat updatedAt timestamp
+            if (chatFilter !== 'groups') {
+              directChats.forEach((chat) => {
                 const partner = resolveDirectChatPartner(chat);
-                const myUid = userProfile?.uid || '';
                 const unreadCount = messages.filter(
                   (m) =>
                     m.chatId === chat.chatId &&
@@ -5003,132 +5346,139 @@ export function ChatWorkspace() {
                     m.senderId !== myUid &&
                     !(m.readBy || []).includes(myUid)
                 ).length;
-                return { chat, partner, unreadCount };
-              })
-              .filter(({ chat, partner, unreadCount }) => {
                 const isLocked = lockedChatIds.includes(chat.chatId);
-                if (isLocked && !showLockedChatsFolder) return false;
-                if (chatFilter === 'unread' && unreadCount === 0) return false;
-                const q = chatSearchQuery.trim().toLowerCase();
-                if (!q) return true;
-                return (
-                  partner.name.toLowerCase().includes(q) ||
-                  (chat.lastMessage || '').toLowerCase().includes(q)
-                );
-              })
-              .map(({ chat, partner, unreadCount }) => {
-              const isChatMuted = mutedChatIds.includes(chat.chatId);
-              const isChatLocked = lockedChatIds.includes(chat.chatId);
-              const latestOutgoing =
-                chat.lastSenderId === userProfile?.uid
-                  ? messages
-                      .filter((m) => m.chatId === chat.chatId && m.senderId === userProfile?.uid)
-                      .slice(-1)[0]
-                  : null;
-              const latestChatMessage = messages
-                .filter((m) => m.chatId === chat.chatId && !m.deleted)
-                .slice(-1)[0];
-              const isSensitiveLastMessage =
-                Boolean(chat.lastMessage?.includes(CONSENT_BLUR_PREFIX)) ||
-                Boolean(latestChatMessage?.originalText?.includes(CONSENT_BLUR_PREFIX));
-              const isSafeScannedMedia =
-                !isSensitiveLastMessage &&
-                Boolean(latestChatMessage) &&
-                (latestChatMessage.messageType === 'image' ||
-                  latestChatMessage.messageType === 'video' ||
-                  latestChatMessage.messageType === 'document' ||
-                  latestChatMessage.messageType === 'voice');
-              const previewSeen = Boolean(
-                latestOutgoing?.readBy?.some((id) => id !== latestOutgoing.senderId)
-              );
-              const partnerStatus = partner.uid ? activeStatusByUid.get(partner.uid) || null : null;
-              const openChatRow = () => {
-                setActiveChat(chat.chatId, 'direct');
-                setActiveScreen('individual_chat');
-              };
-              return (
-                <div
-                  key={chat.chatId}
-                  role="button"
-                  tabIndex={0}
-                  onClick={openChatRow}
-                  onKeyDown={(ev) => {
-                    if (ev.key === 'Enter' || ev.key === ' ') {
-                      ev.preventDefault();
-                      openChatRow();
-                    }
-                  }}
-                  className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <ChatListAvatarWithStatusRing
-                      src={partner.avatar}
-                      name={partner.name}
-                      blocked={partner.blocked}
-                      isOnline={partner.isOnline}
-                      statusInfo={partnerStatus}
-                      size="md"
-                      onOpenStatus={
-                        partnerStatus ? () => openAuthorStatusViewer(partnerStatus.authorUid, 'chat_list') : undefined
-                      }
-                    />
-                    <div className="min-w-0 flex-1">
-                      <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5">
-                        <span className="truncate">{partner.name}</span>
-                        {isChatLocked && <Lock className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />}
-                        {isChatMuted && <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                      </p>
-                      <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
-                        {chat.lastSenderId === userProfile?.uid && (
-                          <PkReadReceiptTick isSeen={previewSeen} />
-                        )}
-                        <span className="truncate">
-                          {chat.typingUserId ? (
-                            <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">typing...</span>
-                          ) : isSensitiveLastMessage ? (
-                            '⬛ Sensitive Media (Tap with Age Verification)'
-                          ) : isSafeScannedMedia ? (
-                            `📷 Photo${chat.lastMessage ? ` · ${chat.lastMessage}` : ''}`
-                          ) : (
-                            chat.lastMessage || 'Ready for encrypted messaging'
-                          )}
-                        </span>
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                    {Boolean(chat.updatedAt) ? (
-                      <span
-                        className={`text-[12px] tabular-nums whitespace-nowrap ${
-                          unreadCount > 0
-                            ? 'text-[#0284C7] dark:text-[#38BDF8] font-semibold'
-                            : 'text-[#667781] dark:text-[#8696A0]'
-                        }`}
-                      >
-                        {formatMsgTime(chat.updatedAt)}
-                      </span>
-                    ) : partner.presenceLabel ? (
-                      <span className="text-[12px] text-[#667781] dark:text-[#8696A0] tabular-nums whitespace-nowrap">
-                        {partner.presenceLabel}
-                      </span>
-                    ) : null}
-                    {unreadCount > 0 && (
-                      <span
-                        aria-label={`${unreadCount} unread messages`}
-                        className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
-                      >
-                        {unreadCount}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
+                if (isLocked && !showLockedChatsFolder) return;
+                if (chatFilter === 'unread' && unreadCount === 0) return;
+                if (
+                  q &&
+                  !partner.name.toLowerCase().includes(q) &&
+                  !(chat.lastMessage || '').toLowerCase().includes(q)
+                ) {
+                  return;
+                }
 
-          {chatFilter !== 'direct' &&
-            groupChats
-              .map((grp) => {
-                const myUid = userProfile?.uid || '';
+                const isChatMuted = mutedChatIds.includes(chat.chatId);
+                const latestOutgoing =
+                  chat.lastSenderId === userProfile?.uid
+                    ? messages
+                        .filter((m) => m.chatId === chat.chatId && m.senderId === userProfile?.uid)
+                        .slice(-1)[0]
+                    : null;
+                const latestChatMessage = messages
+                  .filter((m) => m.chatId === chat.chatId && !m.deleted)
+                  .slice(-1)[0];
+                const isSensitiveLastMessage =
+                  Boolean(chat.lastMessage?.includes(CONSENT_BLUR_PREFIX)) ||
+                  Boolean(latestChatMessage?.originalText?.includes(CONSENT_BLUR_PREFIX));
+                const isSafeScannedMedia =
+                  !isSensitiveLastMessage &&
+                  Boolean(latestChatMessage) &&
+                  (latestChatMessage.messageType === 'image' ||
+                    latestChatMessage.messageType === 'video' ||
+                    latestChatMessage.messageType === 'document' ||
+                    latestChatMessage.messageType === 'voice');
+                const previewSeen = Boolean(
+                  latestOutgoing?.readBy?.some((id) => id !== latestOutgoing.senderId)
+                );
+                const partnerStatus = partner.uid ? activeStatusByUid.get(partner.uid) || null : null;
+                const sortTs = Math.max(
+                  parseAnyTimestampDate(chat.updatedAt)?.getTime() || 0,
+                  parseAnyTimestampDate(latestChatMessage?.createdAt)?.getTime() || 0
+                );
+                const openChatRow = () => {
+                  setActiveChat(chat.chatId, 'direct');
+                  setActiveScreen('individual_chat');
+                };
+
+                unifiedEntries.push({
+                  key: chat.chatId,
+                  sortTs,
+                  node: (
+                    <div
+                      key={chat.chatId}
+                      role="button"
+                      tabIndex={0}
+                      onClick={openChatRow}
+                      onKeyDown={(ev) => {
+                        if (ev.key === 'Enter' || ev.key === ' ') {
+                          ev.preventDefault();
+                          openChatRow();
+                        }
+                      }}
+                      className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                    >
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <ChatListAvatarWithStatusRing
+                          src={partner.avatar}
+                          name={partner.name}
+                          blocked={partner.blocked}
+                          isOnline={partner.isOnline}
+                          statusInfo={partnerStatus}
+                          size="md"
+                          onOpenStatus={
+                            partnerStatus
+                              ? () => openAuthorStatusViewer(partnerStatus.authorUid, 'chat_list')
+                              : undefined
+                          }
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5">
+                            <span className="truncate">{partner.name}</span>
+                            {isLocked && <Lock className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />}
+                            {isChatMuted && <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
+                          </p>
+                          <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
+                            {chat.lastSenderId === userProfile?.uid && (
+                              <PkReadReceiptTick isSeen={previewSeen} />
+                            )}
+                            <span className="truncate">
+                              {chat.typingUserId ? (
+                                <span className="font-semibold text-[#0284C7] dark:text-[#38BDF8]">typing...</span>
+                              ) : isSensitiveLastMessage ? (
+                                '⬛ Sensitive Media (Tap with Age Verification)'
+                              ) : isSafeScannedMedia ? (
+                                `📷 Photo${chat.lastMessage ? ` · ${chat.lastMessage}` : ''}`
+                              ) : (
+                                chat.lastMessage || 'Ready for encrypted messaging'
+                              )}
+                            </span>
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+                        {Boolean(chat.updatedAt) ? (
+                          <span
+                            className={`text-[12px] tabular-nums whitespace-nowrap ${
+                              unreadCount > 0
+                                ? 'text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                                : 'text-[#667781] dark:text-[#8696A0]'
+                            }`}
+                          >
+                            {formatMsgTime(chat.updatedAt)}
+                          </span>
+                        ) : partner.presenceLabel ? (
+                          <span className="text-[12px] text-[#667781] dark:text-[#8696A0] tabular-nums whitespace-nowrap">
+                            {partner.presenceLabel}
+                          </span>
+                        ) : null}
+                        {unreadCount > 0 && (
+                          <span
+                            aria-label={`${unreadCount} unread messages`}
+                            className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
+                          >
+                            {unreadCount}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  ),
+                });
+              });
+            }
+
+            // 4) Group Chats — sorted by latest message / group timestamp
+            if (chatFilter !== 'direct') {
+              groupChats.forEach((grp) => {
                 const groupUnreadCount = messages.filter(
                   (m) =>
                     m.chatId === grp.groupId &&
@@ -5136,62 +5486,79 @@ export function ChatWorkspace() {
                     m.senderId !== myUid &&
                     !(m.readBy || []).includes(myUid)
                 ).length;
-                return { grp, groupUnreadCount };
-              })
-              .filter(({ grp, groupUnreadCount }) => {
                 const isLocked = lockedChatIds.includes(grp.groupId);
-                if (isLocked && !showLockedChatsFolder) return false;
-                if (chatFilter === 'unread' && groupUnreadCount === 0) return false;
-                const q = chatSearchQuery.trim().toLowerCase();
-                if (!q) return true;
-                return (
-                  grp.name.toLowerCase().includes(q) ||
-                  (grp.lastMessage || '').toLowerCase().includes(q)
+                if (isLocked && !showLockedChatsFolder) return;
+                if (chatFilter === 'unread' && groupUnreadCount === 0) return;
+                if (
+                  q &&
+                  !grp.name.toLowerCase().includes(q) &&
+                  !(grp.lastMessage || '').toLowerCase().includes(q)
+                ) {
+                  return;
+                }
+                const latestGroupMsg = messages
+                  .filter((m) => m.chatId === grp.groupId && !m.deleted)
+                  .slice(-1)[0];
+                const sortTs = Math.max(
+                  parseAnyTimestampDate(grp.updatedAt)?.getTime() || 0,
+                  parseAnyTimestampDate(latestGroupMsg?.createdAt)?.getTime() || 0
                 );
-              })
-              .map(({ grp, groupUnreadCount }) => (
-              <button
-                key={grp.groupId}
-                onClick={() => {
-                  setActiveChat(grp.groupId, 'group');
-                  setActiveScreen('group_chat');
-                }}
-                className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
-              >
-                <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                  <UserAvatar isGroup name={grp.name} size="md" className="!w-[48px] !h-[48px]" />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5">
-                      <span className="truncate">{grp.name}</span>
-                      {lockedChatIds.includes(grp.groupId) && <Lock className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />}
-                      {mutedChatIds.includes(grp.groupId) && <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />}
-                    </p>
-                    <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
-                      {grp.memberIds.length} members · {grp.lastMessage || 'Group active'}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                  <span
-                    className={`text-[12px] font-medium ${
-                      groupUnreadCount > 0
-                        ? 'text-[#0284C7] dark:text-[#38BDF8] font-semibold'
-                        : 'text-[#667781] dark:text-[#8696A0]'
-                    }`}
-                  >
-                    Group
-                  </span>
-                  {groupUnreadCount > 0 && (
-                    <span
-                      aria-label={`${groupUnreadCount} unread group messages`}
-                      className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
+
+                unifiedEntries.push({
+                  key: grp.groupId,
+                  sortTs,
+                  node: (
+                    <button
+                      key={grp.groupId}
+                      onClick={() => {
+                        setActiveChat(grp.groupId, 'group');
+                        setActiveScreen('group_chat');
+                      }}
+                      className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
                     >
-                      {groupUnreadCount}
-                    </span>
-                  )}
-                </div>
-              </button>
-              ))}
+                      <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                        <UserAvatar isGroup name={grp.name} size="md" className="!w-[48px] !h-[48px]" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug flex items-center gap-1.5">
+                            <span className="truncate">{grp.name}</span>
+                            {isLocked && <Lock className="w-3.5 h-3.5 text-[#0284C7] shrink-0" />}
+                            {mutedChatIds.includes(grp.groupId) && (
+                              <BellOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
+                          </p>
+                          <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
+                            {grp.memberIds.length} members · {grp.lastMessage || 'Group active'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex flex-col items-end justify-center gap-1 shrink-0">
+                        <span
+                          className={`text-[12px] font-medium tabular-nums whitespace-nowrap ${
+                            groupUnreadCount > 0
+                              ? 'text-[#0284C7] dark:text-[#38BDF8] font-semibold'
+                              : 'text-[#667781] dark:text-[#8696A0]'
+                          }`}
+                        >
+                          {grp.updatedAt ? formatMsgTime(grp.updatedAt) : 'Group'}
+                        </span>
+                        {groupUnreadCount > 0 && (
+                          <span
+                            aria-label={`${groupUnreadCount} unread group messages`}
+                            className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
+                          >
+                            {groupUnreadCount}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  ),
+                });
+              });
+            }
+
+            unifiedEntries.sort((a, b) => b.sortTs - a.sortTs);
+            return unifiedEntries.map((entry) => entry.node);
+          })()}
 
           {directChats.length === 0 && groupChats.length === 0 && (
             <div className="p-8 rounded-[14px] pk-glass-row text-center text-sm text-[#475569] dark:text-[#8696A0]">
@@ -5292,16 +5659,18 @@ export function ChatWorkspace() {
           }
         />
 
-        {/* Official Verified System Broadcast Modal (Greetings + 100% Gov Red Alerts, Auto-Marked Read on Open) */}
+        {/* PK Chat Official — Natural Upward-Scrolling Event/Occasion Chat (Zero Top Box Tabs, Zero Storage Bloat) */}
         {officialInboxOpen && (
           <div
             role="dialog"
             aria-modal="true"
-            aria-label="PK Chat Official System Broadcasts"
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+            aria-label="PK Chat Official Messages"
+            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
           >
-            <div className="max-w-lg w-full max-h-[85vh] flex flex-col rounded-3xl bg-[#e3f3ff]/92 dark:bg-[#111b21] backdrop-blur-2xl border border-[#7dd3fc] dark:border-[#2a3942] shadow-2xl overflow-hidden">
-              <div className="px-5 py-4 bg-[#0284c7] dark:bg-[#202c33] text-white flex items-center justify-between gap-3">
+            <div className="relative max-w-lg w-full max-h-[88vh] flex flex-col rounded-3xl bg-[#e3f3ff]/95 dark:bg-[#111b21] backdrop-blur-2xl border border-[#7dd3fc] dark:border-[#2a3942] shadow-2xl overflow-hidden">
+              <PkzHeartShowerOverlay particles={officialWishHeartShower} className="z-30" />
+
+              <div className="px-4 py-3.5 bg-[#0284c7] dark:bg-[#202c33] text-white flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
                   <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#33b3ff] to-[#0369a1] text-white flex items-center justify-center shrink-0">
                     <ShieldCheck className="w-5 h-5" />
@@ -5311,14 +5680,14 @@ export function ChatWorkspace() {
                       <span>PK Chat Official 🛡️✓</span>
                     </h3>
                     <p className="text-[11px] text-sky-100/90 truncate">
-                      Official Greetings, Gov Red Alerts ({activeCountryName}) &amp; Security Inbox
+                      Official Occasions, Wishes &amp; Verified Updates ({activeCountryName})
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setOfficialInboxOpen(false)}
-                  className="p-1.5 rounded-xl hover:bg-white/15"
+                  className="p-1.5 rounded-xl hover:bg-white/15 shrink-0"
                   aria-label="Close Official System Inbox"
                 >
                   <X className="w-5 h-5" />
@@ -5341,97 +5710,168 @@ export function ChatWorkspace() {
                   <div className="absolute inset-0 bg-gradient-to-b from-[#e8f6ff]/55 via-[#dff1ff]/40 to-[#e8f6ff]/60 dark:from-slate-950/70 dark:via-slate-950/60 dark:to-slate-950/75" />
                 </div>
 
-                <div className="relative z-10 p-4 overflow-y-auto space-y-3 flex-1">
-                <div className="max-w-[90%] rounded-2xl rounded-tl-sm p-3.5 bg-[#eef8ff]/92 dark:bg-[#202c33]/92 backdrop-blur-xl border border-[#7dd3fc]/75 text-xs space-y-1.5 shadow-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-[#0284c7] dark:text-[#33b3ff] flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 shrink-0" />
-                      <span>PK Chat Official 🛡️✓ · Cyber Shield Active</span>
-                    </p>
-                    <span className="text-[10px] font-bold text-[#0284c7] dark:text-[#38bdf8]">✓✓ Read</span>
-                  </div>
-                  <p className="text-slate-700 dark:text-[#e9edef] leading-relaxed">
-                    Your messages, voice calls, and country emergency alerts are verified and protected by official agencies.
-                  </p>
-                </div>
-
-                {/* Country Emergency Alerts Delivered as Regular PK Chat Official Chat Messages */}
-                <MessengerDisasterAlerts variant="chat_message" maxVisible={5} />
-
-                {/* Birthday, Christmas, New Year, Ramzan & Official Founder Wishes Inside Official PK Chat */}
-                <div className="space-y-2">
-                  <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#0369a1] dark:text-[#38bdf8] px-1">
-                    Official PK Chat Greetings · Birthday, Christmas, New Year &amp; Ramzan
-                  </p>
-                  {officialGreetings.map((g) => (
-                    <div
-                      key={g.id}
-                      className={`p-3.5 rounded-2xl border text-xs space-y-1.5 ${
-                        g.activeToday
-                          ? 'bg-gradient-to-br from-[#cceaff] to-[#eef8ff] dark:from-[#0a2342] dark:to-[#132238] border-[#38bdf8] shadow-sm'
-                          : 'bg-[#eef8ff]/88 dark:bg-[#202c33] backdrop-blur-xl border-[#7dd3fc]/75 dark:border-[#2a3942]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-extrabold text-[#0284c7] dark:text-[#38bdf8]">
-                          {g.badge}
-                        </span>
-                        <span className="text-[10px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                          ✓✓ Read
+                {/* Natural Upward-Scrolling Chat Thread (Oldest -> Newest at Bottom, Compact Date & Time Below Each Message) */}
+                <div className="relative z-10 p-3.5 sm:p-4 overflow-y-auto flex-1 flex flex-col justify-end space-y-3">
+                  {/* Verified Protection Welcome Bubble */}
+                  {(() => {
+                    const todayLabel = new Date().toLocaleDateString(undefined, {
+                      month: 'short',
+                      day: 'numeric',
+                      year: 'numeric',
+                    });
+                    const nowTimeLabel = new Date().toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    });
+                    return (
+                      <div className="flex flex-col items-start">
+                        <div className="max-w-[90%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-white/92 dark:bg-[#202c33]/94 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-[#2a3942] text-xs space-y-1 shadow-xs">
+                          <p className="font-bold text-[#0284c7] dark:text-[#33b3ff] flex items-center gap-1.5">
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>PK Chat Official 🛡️✓ · Cyber Shield Active</span>
+                          </p>
+                          <p className="text-slate-700 dark:text-[#e9edef] leading-relaxed">
+                            Your chats, calls, and official wishes are verified and delivered seamlessly without using extra device storage.
+                          </p>
+                        </div>
+                        <span className="mt-1 px-1.5 text-[10px] font-medium text-slate-500 dark:text-[#8696a0] tabular-nums">
+                          {todayLabel} · {nowTimeLabel} · ✓✓ Read
                         </span>
                       </div>
-                      <p className="font-bold text-slate-900 dark:text-white">
-                        {g.title}
-                        {g.founderName && (
-                          <>
-                            {' · '}
-                            <span translate="no">{g.founderName}</span>
-                          </>
-                        )}
-                      </p>
-                      <p className="text-slate-600 dark:text-[#aebac1] leading-relaxed">{g.body}</p>
-                    </div>
-                  ))}
-                </div>
+                    );
+                  })()}
 
-                {notifications.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-1">
-                      System &amp; Security Log
-                    </p>
-                    {notifications.map((n) => {
+                  {/* Notifications rendered as natural chat messages */}
+                  {notifications
+                    .slice()
+                    .reverse()
+                    .map((n) => {
+                      const dt = parseAnyTimestampDate(n.createdAt) || new Date();
+                      const datePart = Number.isNaN(dt.getTime())
+                        ? ''
+                        : dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+                      const timePart = Number.isNaN(dt.getTime())
+                        ? ''
+                        : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                       const isRead = n.read || getReadOfficialIds(userProfile?.uid).includes(n.id);
                       return (
-                        <div
-                          key={n.id}
-                          className="p-3.5 rounded-2xl bg-[#eef8ff]/88 dark:bg-[#202c33] border border-[#7dd3fc]/75 dark:border-[#2a3942] text-xs space-y-1.5"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-slate-900 dark:text-white">{n.title}</span>
-                            <span className="px-2 py-0.5 rounded bg-slate-100 dark:bg-[#111b21] text-[10px] uppercase font-semibold text-slate-500">
-                              {n.category}
-                            </span>
+                        <div key={n.id} className="flex flex-col items-start">
+                          <div className="max-w-[90%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-white/92 dark:bg-[#202c33]/94 border border-[#7dd3fc]/70 dark:border-[#2a3942] text-xs space-y-1 shadow-xs">
+                            <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
+                            <p className="text-slate-600 dark:text-[#aebac1] leading-relaxed">{n.body}</p>
                           </div>
-                          <p className="text-slate-600 dark:text-[#aebac1]">{n.body}</p>
-                          <span className="inline-block text-[10px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                            {isRead ? '✓✓ Read' : 'Delivered'}
+                          <span className="mt-1 px-1.5 text-[10px] font-medium text-slate-500 dark:text-[#8696a0] tabular-nums">
+                            {[datePart, timePart].filter(Boolean).join(' · ')} · {isRead ? '✓✓ Read' : 'Delivered'}
                           </span>
                         </div>
                       );
                     })}
-                  </div>
-                )}
+
+                  {/* Official Event & Occasion Wishes Flowing Upward Naturally (Chronological to Latest at Bottom) */}
+                  {officialGreetings
+                    .slice()
+                    .reverse()
+                    .map((g, idx) => {
+                      const isWishLiked = Boolean(likedOfficialWishIds[g.id]);
+                      const repliesForWish = officialOwnerReplies.filter((r) => r.wishId === g.id);
+                      const msgDate = new Date(Date.now() - (officialGreetings.length - 1 - idx) * 60_000);
+                      const compactDate = msgDate.toLocaleDateString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        year: 'numeric',
+                      });
+                      const compactTime = msgDate.toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      });
+                      return (
+                        <div key={g.id} className="flex flex-col items-start space-y-1.5">
+                          <div
+                            className={`max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 border text-xs space-y-2 shadow-xs ${
+                              g.activeToday
+                                ? 'bg-gradient-to-br from-[#d9f0ff] to-[#f4fbff] dark:from-[#0a2342] dark:to-[#132238] border-[#38bdf8]'
+                                : 'bg-white/92 dark:bg-[#202c33]/94 backdrop-blur-xl border-[#7dd3fc]/75 dark:border-[#2a3942]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-extrabold text-[#0284c7] dark:text-[#38bdf8]">
+                                {g.badge}
+                              </span>
+                            </div>
+                            <p className="font-bold text-slate-900 dark:text-white leading-snug">
+                              {g.title}
+                              {g.founderName && (
+                                <>
+                                  {' · '}
+                                  <span translate="no">{g.founderName}</span>
+                                </>
+                              )}
+                            </p>
+                            <p className="text-slate-700 dark:text-[#d1d7db] leading-relaxed">{g.body}</p>
+
+                            {/* Glossy Cyan-Blue 3D Glass Heart Like + Quick Replies to PK Chat Owner */}
+                            <div className="pt-1.5 border-t border-sky-200/70 dark:border-slate-700/80 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleOfficialWishLike(g.id)}
+                                aria-label={isWishLiked ? `Unlike ${g.title}` : `Like ${g.title}`}
+                                className={`min-h-[32px] px-2.5 py-1 rounded-full flex items-center gap-1.5 text-[11px] font-bold transition-all active:scale-95 ${
+                                  isWishLiked
+                                    ? 'bg-gradient-to-r from-cyan-500/20 to-sky-500/25 border border-cyan-400 text-[#0369a1] dark:text-cyan-200 shadow-xs'
+                                    : 'bg-white/85 dark:bg-slate-800/85 border border-sky-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-cyan-400'
+                                }`}
+                              >
+                                <PkzBlueGlassHeart size={16} filled={isWishLiked} glow={isWishLiked} />
+                                <span>{isWishLiked ? 'Liked' : 'Like'}</span>
+                              </button>
+
+                              {(['Same to you', 'Thanks', 'Welcome'] as const).map((replyLabel) => (
+                                <button
+                                  key={`${g.id}_${replyLabel}`}
+                                  type="button"
+                                  onClick={() => handleSendOfficialQuickReply(g.id, g.title, replyLabel)}
+                                  className="min-h-[32px] px-2.5 py-1 rounded-full bg-white/85 dark:bg-slate-800/85 hover:bg-[#0284c7] hover:text-white border border-sky-200/90 dark:border-slate-700 text-[11px] font-semibold text-[#0369a1] dark:text-sky-200 transition-colors active:scale-95"
+                                >
+                                  {replyLabel}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          {/* Compact Date & Time Right Below Each Official Message */}
+                          <span className="px-1.5 text-[10px] font-medium text-slate-500 dark:text-[#8696a0] tabular-nums">
+                            {compactDate} · {compactTime} · ✓✓ Read
+                          </span>
+
+                          {/* Routed Replies Shown Naturally Right Below */}
+                          {repliesForWish.length > 0 && (
+                            <div className="w-full space-y-1">
+                              {repliesForWish.slice(-3).map((rep) => (
+                                <div key={rep.id} className="flex flex-col items-end">
+                                  <div className="px-3 py-1.5 rounded-2xl rounded-br-sm bg-[#0284c7] text-white text-[11px] font-semibold shadow-xs">
+                                    {rep.replyText}
+                                  </div>
+                                  <span className="mt-0.5 px-1 text-[9px] text-slate-500 dark:text-[#8696a0] tabular-nums">
+                                    {rep.sentAt} · Sent to PK Chat Owner ✓✓
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                 </div>
               </div>
 
-              <div className="px-4 py-3 bg-[#dff1ff]/90 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] text-[11px] text-center text-slate-600 dark:text-[#8696a0]">
-                🔒 Official Read-Only System Thread · Replies &amp; user blocking disabled · All alerts auto-marked read
+              <div className="px-4 py-2 bg-[#dff1ff]/90 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] text-[11px] text-center text-slate-600 dark:text-[#8696a0]">
+                PK Chat Official · Verified Occasion &amp; Event Messages
               </div>
             </div>
           </div>
         )}
 
-        {/* Dedicated Global Emergency Alert Chat Box: PK Emergency Alert Official */}
+        {/* Dedicated Global Emergency Alert Chat Box: PK Emergency Alert Official (English Default + Single Globe Switcher) */}
         {emergencyAlertInboxOpen && (
           <div
             role="dialog"
@@ -5440,8 +5880,8 @@ export function ChatWorkspace() {
             className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
           >
             <div className="max-w-lg w-full max-h-[88vh] flex flex-col rounded-3xl bg-[#e3f3ff]/95 dark:bg-[#111b21] backdrop-blur-2xl border border-[#7dd3fc] dark:border-[#2a3942] shadow-2xl overflow-hidden">
-              {/* Classic Blue Official Chat Header + Instant தமிழ் / English / සිංහල Switcher */}
-              <div className="px-4 py-3.5 bg-[#0284c7] dark:bg-[#202c33] text-white space-y-2.5">
+              {/* Classic Blue Official Chat Header + Single English & Globe Language Switcher */}
+              <div className="px-4 py-3.5 bg-[#0284c7] dark:bg-[#202c33] text-white space-y-2">
                 <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#38bdf8] via-[#0284c7] to-rose-600 text-white flex items-center justify-center shrink-0 border border-white/25">
@@ -5458,7 +5898,10 @@ export function ChatWorkspace() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setEmergencyAlertInboxOpen(false)}
+                    onClick={() => {
+                      setEmergencyGlobeMenuOpen(false);
+                      setEmergencyAlertInboxOpen(false);
+                    }}
                     className="p-1.5 rounded-xl hover:bg-white/15 shrink-0"
                     aria-label="Close PK Emergency Alert Official"
                   >
@@ -5466,38 +5909,59 @@ export function ChatWorkspace() {
                   </button>
                 </div>
 
-                {/* Top Global Language Switcher: தமிழ் | English | සිංහල */}
-                <div className="flex items-center justify-between gap-2">
+                {/* Single English + Globe (🌐) Language Switcher (No Hardcoded 3-Language Bar) */}
+                <div className="relative flex items-center justify-between gap-2">
                   <span className="text-[11px] text-sky-100/90 font-medium">
                     Global Live Alerts ({globalEmergencyAlerts.length})
                   </span>
-                  <div
-                    role="group"
-                    aria-label="Emergency Alert Chat Language Switcher"
-                    className="inline-flex items-center gap-1 rounded-xl bg-white/15 p-0.5 border border-white/20"
-                  >
-                    {EMERGENCY_CHANNEL_PRIMARY_LANGUAGES.map((lang) => {
-                      const active = emergencyAlertLang === lang.code;
-                      return (
-                        <button
-                          key={lang.code}
-                          type="button"
-                          onClick={() => setEmergencyAlertLang(lang.code)}
-                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
-                            active
-                              ? 'bg-white text-[#0284c7] shadow-xs'
-                              : 'text-white/90 hover:bg-white/15'
-                          }`}
-                        >
-                          {lang.label}
-                        </button>
-                      );
-                    })}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setEmergencyGlobeMenuOpen((o) => !o)}
+                      aria-expanded={emergencyGlobeMenuOpen}
+                      aria-label="Switch emergency alert language"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/18 hover:bg-white/25 border border-white/25 text-[11px] font-bold text-white transition-colors"
+                    >
+                      <span>
+                        {DISASTER_ALERT_LANGUAGES.find((l) => l.code === emergencyAlertLang)?.label || 'English'}
+                      </span>
+                      <Globe className="w-3.5 h-3.5" />
+                    </button>
+                    {emergencyGlobeMenuOpen && (
+                      <div
+                        role="menu"
+                        aria-label="Emergency alert languages"
+                        className="absolute right-0 mt-1.5 w-44 max-h-56 overflow-y-auto rounded-2xl bg-white dark:bg-[#182229] text-slate-800 dark:text-slate-100 border border-sky-200 dark:border-slate-700 shadow-xl py-1 z-30"
+                      >
+                        {DISASTER_ALERT_LANGUAGES.map((lang) => {
+                          const active = emergencyAlertLang === lang.code;
+                          return (
+                            <button
+                              key={lang.code}
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setEmergencyAlertLang(lang.code);
+                                setEmergencyGlobeMenuOpen(false);
+                              }}
+                              className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
+                                active
+                                  ? 'bg-sky-50 dark:bg-sky-950/60 font-bold text-[#0284c7] dark:text-[#38bdf8]'
+                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              <span className="truncate">{lang.label}</span>
+                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
 
-              {/* Chat Wallpaper + Sequential Incoming Chat Bubbles */}
+              {/* Chat Wallpaper + Sequential Incoming Normal Chat Bubbles */}
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#dff1ff] dark:bg-[#0b141a]">
                 <div
                   aria-hidden="true"
@@ -6243,137 +6707,298 @@ export function ChatWorkspace() {
                 </div>
               )}
 
-              {/* Synchronized Ambient Chat Effects Overlay (Raindrops & Glass Trickles, Good Morning Sunrise, Good Night Moon & Starlight, Car Arriving, Hearts, Confetti, Sparks — Synced to BOTH users & auto-closes cleanly without blocking chat controls) */}
+              {/* Independent 2-Second Realistic 3D Water Pouring & Rain Sliding Effect INSIDE the Chat Box (Never Canceled by Sending Another Message) */}
+              {chatBoxWaterEffect && (
+                <div
+                  key={chatBoxWaterEffect.id}
+                  aria-hidden="true"
+                  data-chatbox-water-effect="active"
+                  className="pointer-events-none absolute inset-0 z-[45] overflow-hidden"
+                >
+                  {/* Translucent 3D Cascading Water Sheet Pouring Down the Chat Box Glass */}
+                  <div
+                    className="animate-pk-water-pour-sheet absolute inset-x-0 -top-12 h-[125%] backdrop-blur-[1.5px]"
+                    style={{
+                      background:
+                        'linear-gradient(180deg, rgba(186,230,253,0.42) 0%, rgba(56,189,248,0.22) 38%, rgba(14,165,233,0.16) 72%, rgba(255,255,255,0.04) 100%)',
+                    }}
+                  />
+                  {/* Slanted Falling 3D Rain Streaks Inside Chat Box */}
+                  {Array.from({ length: 34 }).map((_, idx) => {
+                    const leftPct = (idx * 11 + (idx % 5) * 3) % 98;
+                    const durationSec = 0.48 + (idx % 5) * 0.09;
+                    const delaySec = ((idx * 13) % 9) * 0.09;
+                    const heightPx = 22 + (idx % 4) * 11;
+                    return (
+                      <span
+                        key={`${chatBoxWaterEffect.id}_streak_${idx}`}
+                        className="animate-pk-rain-3d-streak absolute -top-10 rounded-full bg-gradient-to-b from-white/10 via-[#e0f2fe]/88 to-[#38bdf8] shadow-[0_0_8px_rgba(56,189,248,0.45)]"
+                        style={{
+                          left: `${leftPct}%`,
+                          width: idx % 3 === 0 ? '2.5px' : '1.5px',
+                          height: `${heightPx}px`,
+                          animationDuration: `${durationSec}s`,
+                          animationDelay: `${delaySec}s`,
+                        }}
+                      />
+                    );
+                  })}
+                  {/* Refractive 3D Water Rivulets & Glossy Droplets Sliding Down Inside Chat Box */}
+                  {Array.from({ length: 18 }).map((_, idx) => {
+                    const leftPct = 4 + ((idx * 19 + (idx % 4) * 5) % 90);
+                    const topPct = 4 + ((idx * 17) % 36);
+                    const widthPx = 7 + (idx % 4) * 3;
+                    const delaySec = (idx % 6) * 0.12;
+                    return (
+                      <React.Fragment key={`${chatBoxWaterEffect.id}_riv_${idx}`}>
+                        <span
+                          className="animate-pk-water-rivulet-slide absolute rounded-full border border-white/80 shadow-[inset_2px_2px_4px_rgba(255,255,255,0.95),0_4px_12px_rgba(2,132,199,0.4)]"
+                          style={{
+                            left: `${leftPct}%`,
+                            top: `${topPct}%`,
+                            width: `${widthPx}px`,
+                            height: `${Math.round(widthPx * 1.95)}px`,
+                            background:
+                              'radial-gradient(circle at 32% 28%, rgba(255,255,255,0.96) 0%, rgba(186,230,253,0.76) 46%, rgba(2,132,199,0.42) 100%)',
+                            animationDelay: `${delaySec}s`,
+                          }}
+                        />
+                        {idx % 3 === 0 && (
+                          <span
+                            className="animate-pk-water-splash-ripple absolute rounded-full border border-sky-200/85"
+                            style={{
+                              left: `${leftPct}%`,
+                              bottom: `${8 + (idx % 4) * 6}%`,
+                              width: `${widthPx + 8}px`,
+                              height: `${widthPx + 4}px`,
+                              animationDelay: `${0.35 + delaySec}s`,
+                            }}
+                          />
+                        )}
+                      </React.Fragment>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Lifelike 3D Plane Takeoff & Arrival/Landing Overlay Inside Chat Box */}
+              {planeFlightOverlay && (
+                <div
+                  key={planeFlightOverlay.id}
+                  aria-hidden="true"
+                  data-plane-flight-mode={planeFlightOverlay.mode}
+                  className="pointer-events-none absolute inset-0 z-[48] overflow-hidden"
+                >
+                  {planeFlightOverlay.mode === 'sender_takeoff' ? (
+                    <div className="absolute inset-0 flex items-center">
+                      {/* Soft Sky Contrail Behind Climbing Plane */}
+                      <div
+                        className="animate-pk-plane-contrail absolute left-[8%] top-[54%] w-[78%] h-[4px] rounded-full -rotate-[12deg]"
+                        style={{
+                          background:
+                            'linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(224,242,254,0.82) 55%, rgba(255,255,255,0.96) 100%)',
+                          filter: 'blur(1.5px)',
+                        }}
+                      />
+                      <div className="animate-pk-plane-takeoff-fly w-full flex items-center">
+                        <svg
+                          viewBox="0 0 96 44"
+                          className="w-24 sm:w-28 h-12 drop-shadow-[0_12px_18px_rgba(2,132,199,0.42)]"
+                        >
+                          <defs>
+                            <linearGradient id="pkPlaneBodyGrad" x1="0" y1="0" x2="1" y2="1">
+                              <stop offset="0%" stopColor="#ffffff" />
+                              <stop offset="55%" stopColor="#e0f2fe" />
+                              <stop offset="100%" stopColor="#94a3b8" />
+                            </linearGradient>
+                            <linearGradient id="pkPlaneWingGrad" x1="0" y1="0" x2="1" y2="0">
+                              <stop offset="0%" stopColor="#0284c7" />
+                              <stop offset="100%" stopColor="#38bdf8" />
+                            </linearGradient>
+                          </defs>
+                          {/* Back Wing */}
+                          <path d="M44 19 L58 6 L66 7 L54 20 Z" fill="#7dd3fc" opacity="0.88" />
+                          {/* Tail Fin */}
+                          <path d="M12 22 L6 8 L15 8 L24 20 Z" fill="url(#pkPlaneWingGrad)" />
+                          {/* Fuselage */}
+                          <path
+                            d="M10 23 C22 19, 64 17, 86 21 C91 22, 92 25, 86 27 C66 29, 26 28, 12 26 Z"
+                            fill="url(#pkPlaneBodyGrad)"
+                            stroke="#0369a1"
+                            strokeWidth="0.9"
+                          />
+                          {/* Cockpit Window */}
+                          <path d="M77 20.5 L84 21.5 L82 23.5 L76 23 Z" fill="#0f172a" opacity="0.85" />
+                          {/* Cabin Windows */}
+                          <circle cx="67" cy="22.5" r="1.1" fill="#0284c7" />
+                          <circle cx="61" cy="22.5" r="1.1" fill="#0284c7" />
+                          <circle cx="55" cy="22.5" r="1.1" fill="#0284c7" />
+                          <circle cx="49" cy="22.5" r="1.1" fill="#0284c7" />
+                          <circle cx="43" cy="22.5" r="1.1" fill="#0284c7" />
+                          {/* Main Front Wing + Engine */}
+                          <path d="M40 25 L26 39 L36 39 L56 26 Z" fill="url(#pkPlaneWingGrad)" />
+                          <ellipse cx="44" cy="30" rx="5.5" ry="2.2" fill="#334155" />
+                        </svg>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="absolute inset-0 flex flex-col justify-end pb-10">
+                      {/* Runway Strip Inside Recipient Chat Box */}
+                      <div className="relative mx-auto w-[86%] max-w-md h-10 flex items-center justify-center">
+                        <div className="absolute inset-x-0 bottom-1 h-2.5 rounded-full bg-gradient-to-r from-transparent via-slate-700/65 to-transparent backdrop-blur-xs" />
+                        <div className="absolute inset-x-8 bottom-2 h-[1.5px] border-b border-dashed border-sky-200/90" />
+                        <div className="animate-pk-plane-arrive-land flex items-center">
+                          <svg
+                            viewBox="0 0 96 44"
+                            className="w-24 sm:w-28 h-12 drop-shadow-[0_8px_12px_rgba(15,23,42,0.45)]"
+                          >
+                            <defs>
+                              <linearGradient id="pkPlaneLandBody" x1="0" y1="0" x2="1" y2="1">
+                                <stop offset="0%" stopColor="#ffffff" />
+                                <stop offset="60%" stopColor="#e0f2fe" />
+                                <stop offset="100%" stopColor="#94a3b8" />
+                              </linearGradient>
+                              <linearGradient id="pkPlaneLandWing" x1="0" y1="0" x2="1" y2="0">
+                                <stop offset="0%" stopColor="#0284c7" />
+                                <stop offset="100%" stopColor="#38bdf8" />
+                              </linearGradient>
+                            </defs>
+                            <path d="M44 19 L58 6 L66 7 L54 20 Z" fill="#7dd3fc" opacity="0.88" />
+                            <path d="M12 22 L6 8 L15 8 L24 20 Z" fill="url(#pkPlaneLandWing)" />
+                            <path
+                              d="M10 23 C22 19, 64 17, 86 21 C91 22, 92 25, 86 27 C66 29, 26 28, 12 26 Z"
+                              fill="url(#pkPlaneLandBody)"
+                              stroke="#0369a1"
+                              strokeWidth="0.9"
+                            />
+                            <path d="M77 20.5 L84 21.5 L82 23.5 L76 23 Z" fill="#0f172a" opacity="0.85" />
+                            <path d="M40 25 L26 37 L36 37 L56 26 Z" fill="url(#pkPlaneLandWing)" />
+                            {/* Landing Gear Wheels */}
+                            <line x1="76" y1="27" x2="76" y2="32" stroke="#334155" strokeWidth="1.4" />
+                            <circle cx="76" cy="33" r="1.8" fill="#0f172a" />
+                            <line x1="48" y1="28" x2="48" y2="33" stroke="#334155" strokeWidth="1.6" />
+                            <circle cx="48" cy="34" r="2" fill="#0f172a" />
+                          </svg>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Synchronized ~2-Second Realistic 3D Ambient Display Effects (Sunrise, Good Night Moon & Stars, Glossy Blue Glass Hearts, On the way) */}
               {activeEffectOverlay && (
                 <div
                   key={activeEffectOverlay.id}
                   aria-hidden="true"
                   data-ambient-effect={activeEffectOverlay.type}
-                  className={`pointer-events-none fixed inset-0 z-[68] overflow-hidden ${
-                    activeEffectOverlay.type === 'rain' ||
-                    activeEffectOverlay.type === 'sunrise' ||
-                    activeEffectOverlay.type === 'night'
-                      ? 'animate-pk-ambient-veil-long'
-                      : 'animate-pk-ambient-veil'
-                  } bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`}
+                  className={`pointer-events-none fixed inset-0 z-[68] overflow-hidden animate-pk-ambient-veil-long bg-gradient-to-b ${FULL_SCREEN_EFFECT_CONFIG[activeEffectOverlay.type].accentGradient}`}
                 >
-                  {activeEffectOverlay.type === 'rain' ? (
+                  {activeEffectOverlay.type === 'sunrise' ? (
                     <>
-                      {/* Realistic Falling Raindrops across the Chat View */}
-                      {Array.from({ length: 38 }).map((_, idx) => {
-                        const leftPct = (idx * 13 + (idx % 5) * 4) % 100;
-                        const durationSec = 0.62 + (idx % 6) * 0.1;
-                        const delaySec = ((idx * 19) % 14) * 0.12;
-                        const heightPx = 18 + (idx % 4) * 7;
-                        return (
-                          <span
-                            key={`${activeEffectOverlay.id}_drop_${idx}`}
-                            className="animate-pk-raindrop-fall absolute -top-10 rounded-full bg-gradient-to-b from-white/10 via-[#bae6fd]/85 to-[#38bdf8]/95 shadow-[0_0_6px_rgba(56,189,248,0.45)]"
-                            style={{
-                              left: `${leftPct}%`,
-                              width: idx % 3 === 0 ? '2.5px' : '1.5px',
-                              height: `${heightPx}px`,
-                              animationDuration: `${durationSec}s`,
-                              animationDelay: `${delaySec}s`,
-                            }}
-                          />
-                        );
-                      })}
-                      {/* Gentle Rainwater Streaks / Droplets trickling along the Chat Box Glass */}
-                      {Array.from({ length: 10 }).map((_, idx) => {
-                        const edgeLeftPct = idx < 5 ? 2 + idx * 5.5 : 72 + (idx - 5) * 5.5;
-                        const trickleSec = 2.6 + (idx % 4) * 0.45;
-                        const delaySec = (idx % 5) * 0.25;
-                        return (
-                          <span
-                            key={`${activeEffectOverlay.id}_trickle_${idx}`}
-                            className="animate-pk-rain-trickle absolute top-4 rounded-full bg-gradient-to-b from-white/5 via-sky-200/70 to-white/95 shadow-[0_2px_8px_rgba(14,165,233,0.45)]"
-                            style={{
-                              left: `${edgeLeftPct}%`,
-                              width: '4px',
-                              height: `${28 + (idx % 3) * 14}px`,
-                              animationDuration: `${trickleSec}s`,
-                              animationDelay: `${delaySec}s`,
-                            }}
-                          />
-                        );
-                      })}
-                    </>
-                  ) : activeEffectOverlay.type === 'sunrise' ? (
-                    <>
-                      {/* Spreading Golden-Sky Morning Sunlight Rays */}
+                      {/* Realistic Golden Dawn Horizon Atmospheric Gradient */}
                       <div
-                        className="animate-pk-sunrise-rays absolute left-1/2 bottom-0 w-[135vw] max-w-[920px] aspect-square rounded-full"
+                        className="absolute inset-0"
                         style={{
                           background:
-                            'radial-gradient(circle at 50% 62%, rgba(254,240,138,0.68) 0%, rgba(251,191,36,0.36) 28%, rgba(251,146,60,0.16) 54%, rgba(56,189,248,0) 76%)',
+                            'linear-gradient(180deg, rgba(14,116,144,0.16) 0%, rgba(56,189,248,0.16) 36%, rgba(251,191,36,0.34) 72%, rgba(249,115,22,0.46) 100%)',
                         }}
                       />
-                      {/* Rising Warm Sunrise Orb */}
+                      {/* Volumetric Realistic Solar Halo & Horizon Light Shafts */}
+                      <div
+                        className="animate-pk-sunrise-rays absolute left-1/2 bottom-0 w-[145vw] max-w-[980px] aspect-square rounded-full"
+                        style={{
+                          background:
+                            'radial-gradient(circle at 50% 62%, rgba(255,251,235,0.92) 0%, rgba(253,224,71,0.52) 24%, rgba(251,146,60,0.28) 48%, rgba(56,189,248,0) 74%)',
+                        }}
+                      />
+                      {/* Photorealistic 3D Rising Sun Disc */}
                       <div className="animate-pk-sunrise-orb absolute left-1/2 bottom-16 flex items-center justify-center">
-                        <div className="w-40 h-40 sm:w-52 sm:h-52 rounded-full bg-gradient-to-t from-orange-400/75 via-amber-300/85 to-yellow-100/95 blur-xl absolute" />
-                        <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-full bg-gradient-to-b from-yellow-100 via-amber-300 to-orange-400 shadow-[0_0_52px_rgba(251,191,36,0.92)] flex items-center justify-center">
-                          <span className="pk-emoji-glyph text-5xl sm:text-6xl select-none drop-shadow-[0_0_16px_rgba(255,255,255,0.9)]">
-                            ☀️
-                          </span>
-                        </div>
+                        <div className="w-52 h-52 sm:w-64 sm:h-64 rounded-full bg-gradient-to-t from-orange-500/65 via-amber-300/75 to-yellow-100/90 blur-2xl absolute" />
+                        <div
+                          className="w-28 h-28 sm:w-32 sm:h-32 rounded-full shadow-[0_0_72px_rgba(253,224,71,0.96),0_0_120px_rgba(249,115,22,0.65),inset_-6px_-8px_22px_rgba(234,88,12,0.42),inset_8px_8px_20px_rgba(255,255,255,0.95)]"
+                          style={{
+                            background:
+                              'radial-gradient(circle at 38% 34%, #ffffff 0%, #fef9c3 30%, #fde047 58%, #fb923c 86%, #ea580c 100%)',
+                          }}
+                        />
                       </div>
-                      {/* Floating Morning Light Motes */}
-                      {Array.from({ length: 16 }).map((_, idx) => {
-                        const leftPct = 8 + ((idx * 17 + (idx % 3) * 6) % 84);
-                        const delayMs = (idx % 6) * 190;
-                        const sym = idx % 3 === 0 ? '✨' : idx % 3 === 1 ? '🌤️' : '🌅';
-                        return (
-                          <span
-                            key={`${activeEffectOverlay.id}_sun_${idx}`}
-                            className="animate-pk-heart-rise pk-emoji-glyph absolute bottom-10 text-2xl sm:text-3xl select-none drop-shadow-[0_0_10px_rgba(251,191,36,0.75)]"
-                            style={{
-                              left: `${leftPct}%`,
-                              animationDelay: `${delayMs}ms`,
-                            }}
-                          >
-                            {sym}
-                          </span>
-                        );
-                      })}
+                      {/* Subtle Soft Warm Horizon Mist */}
+                      <div
+                        className="absolute inset-x-0 bottom-0 h-24"
+                        style={{
+                          background:
+                            'linear-gradient(180deg, rgba(255,237,213,0) 0%, rgba(255,237,213,0.48) 55%, rgba(251,146,60,0.34) 100%)',
+                        }}
+                      />
                     </>
                   ) : activeEffectOverlay.type === 'night' ? (
                     <>
-                      {/* Luminous Crescent Moon Halo */}
-                      <div className="animate-pk-moon-glow absolute top-16 right-8 sm:right-14 flex items-center justify-center">
-                        <div className="w-24 h-24 rounded-full bg-[#38bdf8]/20 blur-2xl absolute" />
-                        <span className="pk-emoji-glyph text-5xl sm:text-6xl drop-shadow-[0_0_24px_rgba(186,230,253,0.9)] select-none">
-                          🌙
-                        </span>
+                      {/* Deep Realistic Midnight Sky Gradient */}
+                      <div
+                        className="absolute inset-0"
+                        style={{
+                          background:
+                            'radial-gradient(ellipse at 78% 18%, rgba(56,189,248,0.16) 0%, rgba(15,23,42,0.62) 48%, rgba(2,6,23,0.82) 100%)',
+                        }}
+                      />
+                      {/* Lifelike Luminous 3D Shaded Crescent Moon with Lunar Texture */}
+                      <div className="animate-pk-moon-glow absolute top-14 right-8 sm:right-14 flex items-center justify-center">
+                        <div className="w-36 h-36 rounded-full bg-sky-200/20 blur-2xl absolute" />
+                        <svg
+                          viewBox="0 0 100 100"
+                          className="w-24 h-24 sm:w-28 sm:h-28 drop-shadow-[0_0_28px_rgba(224,242,254,0.85)]"
+                        >
+                          <defs>
+                            <radialGradient id="pkRealMoonGrad" cx="35%" cy="32%" r="68%">
+                              <stop offset="0%" stopColor="#ffffff" />
+                              <stop offset="48%" stopColor="#e2e8f0" />
+                              <stop offset="82%" stopColor="#bae6fd" />
+                              <stop offset="100%" stopColor="#94a3b8" />
+                            </radialGradient>
+                            <mask id="pkCrescentMask">
+                              <rect width="100" height="100" fill="black" />
+                              <circle cx="50" cy="50" r="36" fill="white" />
+                              <circle cx="64" cy="40" r="30" fill="black" />
+                            </mask>
+                          </defs>
+                          <g mask="url(#pkCrescentMask)">
+                            <circle cx="50" cy="50" r="36" fill="url(#pkRealMoonGrad)" />
+                            {/* Subtle Realistic Lunar Maria / Craters */}
+                            <circle cx="34" cy="42" r="5" fill="#94a3b8" opacity="0.28" />
+                            <circle cx="42" cy="64" r="7" fill="#94a3b8" opacity="0.22" />
+                            <circle cx="29" cy="57" r="3.2" fill="#64748b" opacity="0.26" />
+                            <circle cx="48" cy="76" r="4" fill="#94a3b8" opacity="0.2" />
+                          </g>
+                        </svg>
                       </div>
-                      {/* Twinkling Starlight Field */}
-                      {Array.from({ length: 28 }).map((_, idx) => {
-                        const leftPct = 3 + ((idx * 19 + (idx % 3) * 7) % 94);
-                        const topPct = 6 + ((idx * 13 + (idx % 4) * 9) % 72);
-                        const sizePx = idx % 4 === 0 ? 5 : idx % 2 === 0 ? 3.5 : 2.5;
+                      {/* Multi-Depth Realistic Twinkling Starfield */}
+                      {Array.from({ length: 38 }).map((_, idx) => {
+                        const leftPct = 2 + ((idx * 17 + (idx % 5) * 6) % 95);
+                        const topPct = 4 + ((idx * 11 + (idx % 4) * 8) % 74);
+                        const sizePx = idx % 7 === 0 ? 4.5 : idx % 3 === 0 ? 2.8 : 1.8;
                         return (
                           <span
                             key={`${activeEffectOverlay.id}_star_${idx}`}
-                            className="animate-pk-star-twinkle absolute rounded-full bg-white shadow-[0_0_10px_rgba(186,230,253,0.95)]"
+                            className="animate-pk-star-twinkle absolute rounded-full bg-white shadow-[0_0_10px_rgba(224,242,254,0.96)]"
                             style={{
                               left: `${leftPct}%`,
                               top: `${topPct}%`,
                               width: `${sizePx}px`,
                               height: `${sizePx}px`,
-                              animationDelay: `${(idx % 8) * 190}ms`,
+                              animationDelay: `${(idx % 7) * 85}ms`,
                             }}
                           />
                         );
                       })}
-                      {/* Delicate Shooting Star Streaks */}
+                      {/* Graceful Shooting Star Streaks */}
                       {[
-                        { top: '18%', right: '14%', delay: '0.35s' },
-                        { top: '34%', right: '28%', delay: '1.35s' },
-                        { top: '24%', right: '42%', delay: '2.25s' },
+                        { top: '18%', right: '16%', delay: '0.22s' },
+                        { top: '34%', right: '32%', delay: '0.78s' },
                       ].map((s, idx) => (
                         <span
                           key={`${activeEffectOverlay.id}_shoot_${idx}`}
-                          className="animate-pk-shooting-star absolute h-[2px] w-24 rounded-full bg-gradient-to-r from-white via-[#bae6fd] to-transparent"
+                          className="animate-pk-shooting-star absolute h-[1.5px] w-28 rounded-full bg-gradient-to-r from-white via-[#e0f2fe] to-transparent"
                           style={{
                             top: s.top,
                             right: s.right,
@@ -6382,25 +7007,26 @@ export function ChatWorkspace() {
                         />
                       ))}
                     </>
+                  ) : activeEffectOverlay.type === 'hearts' ? (
+                    <PkzHeartShowerOverlay
+                      particles={createBlueGlassHeartShower(20, activeEffectOverlay.id)}
+                      className="z-10"
+                    />
                   ) : activeEffectOverlay.type === 'arrive' ? (
                     <>
-                      {/* PK Chat Exclusive Car Arriving ("வந்தேன்") Drive-Across Banner */}
+                      {/* On the way Smooth Drive-Across (Strictly English Default, Localized Only When Language Changed) */}
                       <div className="absolute inset-x-0 bottom-28 sm:bottom-32 h-24 flex items-center">
                         <div className="absolute inset-x-0 bottom-2 h-[2px] bg-gradient-to-r from-transparent via-sky-300/80 to-transparent" />
                         <div className="animate-pk-car-arrive flex items-center gap-2">
                           <div className="w-16 h-6 rounded-full bg-gradient-to-l from-amber-200/80 via-sky-200/45 to-transparent blur-md -mr-5" />
                           <span className="pk-emoji-glyph text-5xl sm:text-6xl drop-shadow-[0_6px_16px_rgba(2,132,199,0.55)] select-none">
-                            {activeEffectOverlay.emoji.includes('🏍')
-                              ? '🏍️💨'
-                              : activeEffectOverlay.emoji.includes('🚙')
-                                ? '🚙📍'
-                                : '🚗💨'}
+                            🚗
                           </span>
                         </div>
                       </div>
                       <div className="absolute inset-x-0 bottom-20 flex justify-center">
                         <span className="px-4 py-1.5 rounded-full bg-[#0284c7]/90 text-white text-xs font-bold shadow-lg border border-white/50 backdrop-blur-md">
-                          🚗 வந்தேன்! · On the way
+                          🚗 {getLocalizedGreeting('on_the_way', composerEmojiLang)}
                         </span>
                       </div>
                     </>
@@ -7163,8 +7789,177 @@ export function ChatWorkspace() {
                             </div>
                           );
                         }
+                        // Signature Glossy Cyan-Blue 3D Glass Heart (Strictly "PK I love you" only — no Z, no Chat)
+                        if (
+                          displayedText.toLowerCase().includes('pk i love you') ||
+                          displayedText.toLowerCase().includes('pkz i love you') ||
+                          displayedText.trim() === '🩵'
+                        ) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => launchFullScreenEffectOverlay('hearts', '🩵')}
+                              className="flex flex-col items-center justify-center gap-1 py-1 px-2 rounded-2xl transition-transform active:scale-95"
+                              title="Tap to replay glossy cyan-blue 3D glass heart shower"
+                            >
+                              <PkzBlueGlassHeart size={52} filled glow />
+                              <span className="text-xs font-extrabold tracking-wide text-[#0369a1] dark:text-cyan-200">
+                                PK I love you
+                              </span>
+                            </button>
+                          );
+                        }
+
+                        // Lifelike Plane Flight Bubble: Compact Sender Indicator (✓ Delivered / ✓✓ Read) & Landed Plane for Recipient
+                        if (isPlaneFlightMessage(displayedText)) {
+                          const planeReadByRecipient = Boolean(
+                            msg.readBy?.some((id) => id !== msg.senderId)
+                          );
+                          const isLandedForRecipient =
+                            !isMine &&
+                            (Boolean(landedPlaneIds[msg.messageId]) ||
+                              playedReceiverAmbientIdsRef.current.has(msg.messageId));
+                          if (isMine) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  launchFullScreenEffectOverlay('plane', '✈️', undefined, 'sender_takeoff', msg.messageId)
+                                }
+                                className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-gradient-to-r from-sky-50 via-white to-cyan-50 dark:from-sky-950/60 dark:to-slate-900 border border-sky-300/75 dark:border-sky-600/50 text-left transition-transform active:scale-95"
+                                title="Tap to replay 3D plane takeoff"
+                              >
+                                <span className="pk-emoji-glyph text-2xl leading-none">
+                                  {planeReadByRecipient ? '🛬' : '✈️'}
+                                </span>
+                                <div className="min-w-0">
+                                  <p className="text-xs font-extrabold text-[#0369a1] dark:text-sky-200 leading-tight flex items-center gap-1">
+                                    <span>{planeReadByRecipient ? 'Landed · Read' : 'Plane Sent'}</span>
+                                    {planeReadByRecipient ? (
+                                      <CheckCheck className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8]" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                                    )}
+                                  </p>
+                                  <p className="text-[10px] text-slate-600 dark:text-slate-300 leading-tight">
+                                    {planeReadByRecipient
+                                      ? 'Arrived in recipient chat'
+                                      : 'Delivered · Flying to recipient'}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                launchFullScreenEffectOverlay(
+                                  'plane',
+                                  '🛬',
+                                  undefined,
+                                  'recipient_landing',
+                                  msg.messageId
+                                )
+                              }
+                              className="w-full max-w-[230px] px-3 py-2.5 rounded-2xl bg-gradient-to-br from-sky-50 via-white to-blue-50 dark:from-slate-900 dark:to-sky-950/70 border border-sky-300/80 dark:border-sky-600/50 text-left transition-transform active:scale-95 space-y-1.5"
+                              title="Tap to replay plane arrival and landing"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="pk-emoji-glyph text-2xl leading-none">🛬</span>
+                                <span className="text-[11px] font-extrabold text-[#0369a1] dark:text-sky-200">
+                                  {isLandedForRecipient ? 'Landed' : 'Arriving'}
+                                </span>
+                              </div>
+                              {/* Mini Runway Strip Showing Plane Remaining Landed */}
+                              <div className="relative h-2 rounded-full bg-slate-700/75 dark:bg-slate-800 overflow-hidden flex items-center px-2">
+                                <div className="w-full border-b border-dashed border-sky-200/90" />
+                              </div>
+                              <p className="text-[10px] font-medium text-slate-600 dark:text-slate-300">
+                                {isLandedForRecipient
+                                  ? 'Plane landed safely · Tap to replay'
+                                  : 'Tap to watch arrival & landing'}
+                              </p>
+                            </button>
+                          );
+                        }
+
+                        const matchingAmbient = detectFullScreenEmojiEffect(displayedText);
+                        // Lifelike Sunrise & Good Night Settled Visual Cards (Realistic in both Normal & Animation modes)
+                        if (
+                          (matchingAmbient === 'sunrise' || matchingAmbient === 'night') &&
+                          !isLarge3DEmojiMessage(displayedText)
+                        ) {
+                          const isSunrise = matchingAmbient === 'sunrise';
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                launchFullScreenEffectOverlay(
+                                  matchingAmbient,
+                                  isSunrise ? '🌅' : '🌙'
+                                )
+                              }
+                              className={`w-full max-w-[260px] text-left rounded-2xl p-3 transition-transform active:scale-[0.98] ${
+                                isSunrise
+                                  ? 'bg-gradient-to-b from-sky-100 via-amber-100/90 to-orange-200/85 dark:from-amber-950/75 dark:via-orange-950/60 dark:to-sky-950/70 border border-amber-300/75 dark:border-amber-500/40'
+                                  : 'bg-gradient-to-br from-[#030a1c] via-[#0a1d3d] to-[#112a52] border border-sky-400/45 text-sky-50'
+                              }`}
+                              title={isSunrise ? 'Tap to replay 3D Sunrise' : 'Tap to replay 3D Moon & Stars'}
+                            >
+                              <div className="flex items-center gap-2.5">
+                                {isSunrise ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="w-10 h-10 rounded-full shrink-0 shadow-[0_0_20px_rgba(251,191,36,0.9)]"
+                                    style={{
+                                      background:
+                                        'radial-gradient(circle at 38% 36%, #ffffff 0%, #fef08a 36%, #fbbf24 68%, #f97316 100%)',
+                                    }}
+                                  />
+                                ) : (
+                                  <svg viewBox="0 0 44 44" className="w-10 h-10 shrink-0 drop-shadow-[0_0_10px_rgba(186,230,253,0.8)]">
+                                    <defs>
+                                      <mask id={`cardMoon_${msg.messageId}`}>
+                                        <rect width="44" height="44" fill="black" />
+                                        <circle cx="22" cy="22" r="14" fill="white" />
+                                        <circle cx="28" cy="18" r="11.5" fill="black" />
+                                      </mask>
+                                    </defs>
+                                    <circle cx="22" cy="22" r="14" fill="#e2e8f0" mask={`url(#cardMoon_${msg.messageId})`} />
+                                    <circle cx="34" cy="11" r="1.4" fill="#ffffff" />
+                                    <circle cx="10" cy="12" r="1.1" fill="#bae6fd" />
+                                    <circle cx="36" cy="30" r="1" fill="#e0f2fe" />
+                                  </svg>
+                                )}
+                                <div className="min-w-0">
+                                  <p
+                                    className={`text-xs font-extrabold tracking-tight ${
+                                      isSunrise
+                                        ? 'text-amber-950 dark:text-amber-200'
+                                        : 'text-sky-100'
+                                    }`}
+                                  >
+                                    {isSunrise ? 'Good Morning' : 'Good Night'}
+                                  </p>
+                                  <p
+                                    className={`text-[12px] leading-snug mt-0.5 ${
+                                      isSunrise
+                                        ? 'text-slate-800 dark:text-amber-100/90'
+                                        : 'text-sky-200/90'
+                                    }`}
+                                  >
+                                    {displayedText.replace(/^(🌅|☀️|🌄|🌙|🌌|✨|\s)+/u, '').trim() ||
+                                      displayedText}
+                                  </p>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        }
+
                         const detectedFestival = detectChatKeywordAnimation(baseOriginal);
-                        if (detectedFestival) {
+                        if (detectedFestival && detectedFestival !== 'takecare') {
                           const festivalMeta = CHAT_ANIMATION_META[detectedFestival];
                           const alreadyOpened = openedGreetingIds.includes(msg.messageId);
                           return (
@@ -7174,7 +7969,7 @@ export function ChatWorkspace() {
                                 markGreetingOpened(msg.messageId);
                                 triggerAnimationEffect(baseOriginal, detectedFestival, true);
                               }}
-                              className="w-full text-left rounded-2xl bg-[#00c6ff]/10 hover:bg-[#00c6ff]/15 border border-[#00c6ff]/40 p-3.5 backdrop-blur-xl transition-transform hover:scale-[1.01] cursor-pointer space-y-1.5"
+                              className="w-full text-left rounded-2xl bg-[#00c6ff]/10 hover:bg-[#00c6ff]/15 border border-[#00c6ff]/40 p-3 backdrop-blur-xl transition-transform hover:scale-[1.01] cursor-pointer space-y-1"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <p className="text-sm font-bold text-[#0284c7] dark:text-[#38bdf8]">
@@ -7186,16 +7981,13 @@ export function ChatWorkspace() {
                                 {displayedText}
                               </p>
                               <p className="text-[11px] font-semibold italic text-[#0284c7] dark:text-[#38bdf8] pt-0.5">
-                                {alreadyOpened
-                                  ? '✓✓ Viewed · 👆 மீண்டும் பார்க்க தொடுங்கள் (Replay 3D Animation)'
-                                  : '👆 திறக்க இதைத் தொடுங்கள் (Tap to View Animation)'}
+                                {alreadyOpened ? '✓✓ Viewed · Tap to replay 3D' : 'Tap to view 3D animation'}
                               </p>
                             </button>
                           );
                         }
                         const isLarge3D = isLarge3DEmojiMessage(displayedText);
                         const matchingSoundmoji = SOUNDMOJIS.find((sm) => displayedText.trim() === sm.emoji);
-                        const matchingAmbient = detectFullScreenEmojiEffect(displayedText);
                         if (isLarge3D) {
                           return (
                             <div className="py-0.5 flex items-center">
@@ -7207,7 +7999,7 @@ export function ChatWorkspace() {
                                 className={`pk-emoji-glyph inline-block text-[54px] sm:text-[60px] leading-none select-none cursor-pointer transition-transform active:scale-95 ${
                                   matchingAmbient ? 'animate-pk-3d-emoji' : ''
                                 }`}
-                                title={matchingAmbient ? 'Tap to replay ambient effect' : undefined}
+                                title={matchingAmbient ? 'Tap to replay 3D effect' : undefined}
                               >
                                 {displayedText.trim()}
                               </span>
@@ -7233,7 +8025,7 @@ export function ChatWorkspace() {
                                     )
                                   }
                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0284c7]/15 hover:bg-[#0284c7]/25 dark:bg-sky-400/20 text-[10px] font-bold text-[#0369a1] dark:text-[#7dd3fc] transition-colors"
-                                  title="Replay ambient display effect"
+                                  title="Replay 2s 3D effect"
                                 >
                                   <span>
                                     {matchingAmbient === 'rain'
@@ -7244,7 +8036,7 @@ export function ChatWorkspace() {
                                           ? '🌙'
                                           : '🚗'}
                                   </span>
-                                  <span>Replay Effect</span>
+                                  <span>Replay 3D</span>
                                 </button>
                               )}
                           </div>
@@ -8022,23 +8814,24 @@ export function ChatWorkspace() {
           )}
 
           {showStickers && (
-            <div className="max-w-4xl mx-auto mb-2.5 p-3 rounded-2xl bg-[#dff1ff]/88 dark:bg-slate-950/92 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 space-y-2.5 shadow-lg">
-              {/* Next-Gen Picker Tabs: 3D Live Emojis · Soundmojis · Emojis · Stickers · Stylish Text */}
+            <div className="max-w-4xl mx-auto mb-2.5 p-3 rounded-2xl bg-[#dff1ff]/90 dark:bg-slate-950/92 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-slate-800 space-y-2.5 shadow-lg">
+              {/* Clean Organized Picker Tabs: Emojis · 3D Emoji · Sound Emoji · Sticker Emoji · Occasions · Stylish Text */}
               <div className="flex items-center justify-between gap-2 pb-2 border-b border-[#7dd3fc]/60 dark:border-slate-800">
                 <div className="flex items-center gap-1.5 overflow-x-auto">
                   {(
                     [
-                      { id: 'pk_moments', label: '🚗 PK Moments' },
-                      { id: '3d', label: '✨ 3D Live Emojis' },
-                      { id: 'soundmojis', label: '🔊 Soundmojis' },
                       { id: 'emojis', label: '😊 Emojis' },
-                      { id: 'stickers', label: '🎨 Stickers' },
+                      { id: '3d', label: '✨ 3D Emoji' },
+                      { id: 'soundmojis', label: '🔊 Sound Emoji' },
+                      { id: 'stickers', label: '🎨 Sticker Emoji' },
+                      { id: 'occasions', label: '🎆 Occasions' },
                       { id: 'fonts', label: '𝓕 Stylish Text' },
                     ] as const
                   ).map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => setEmojiPickerTab(tab.id)}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
                         emojiPickerTab === tab.id
@@ -8052,6 +8845,7 @@ export function ChatWorkspace() {
                 </div>
                 <button
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => setShowStickers(false)}
                   aria-label="Close emoji picker"
                   className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-black/10 shrink-0"
@@ -8060,7 +8854,7 @@ export function ChatWorkspace() {
                 </button>
               </div>
 
-              {/* WhatsApp-Style Per-Emoji Skin-Tone Popover (Only for Eligible Hand/Gesture Emojis like 🖕, 👍, 👏, 🙏 — Never Forced on 😂) */}
+              {/* WhatsApp-Style Per-Emoji Skin-Tone Popover */}
               {skinTonePickerTarget && isSkinToneEligibleEmoji(skinTonePickerTarget.baseEmoji) && (
                 <div
                   role="dialog"
@@ -8076,12 +8870,12 @@ export function ChatWorkspace() {
                         <button
                           key={tone.id}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={() => {
                             const updated = saveEmojiSkinTone(skinTonePickerTarget.baseEmoji, tone.modifier);
                             setSavedEmojiSkinTones(updated);
                             setRecentEmojis(recordRecentEmoji(variant));
-                            if (skinTonePickerTarget.mode === 'send') {
-                              spawnViberEmoji(variant);
+                            if (skinTonePickerTarget.mode === 'send' || messageInput.trim() === '') {
                               void handleSendSticker(variant);
                             } else {
                               setMessageInput((prev) => `${prev}${variant}`);
@@ -8112,84 +8906,195 @@ export function ChatWorkspace() {
                 </div>
               )}
 
-              {emojiPickerTab === 'pk_moments' && (
-                <div className="space-y-2.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-                      PK Chat Exclusive Daily Moments — works in Normal &amp; Animation modes:
-                    </p>
-                    <div
-                      role="group"
-                      aria-label="PK Moments send mode"
-                      className="inline-flex items-center rounded-xl bg-white/85 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 p-0.5 text-[11px] font-bold"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setPkMomentSendMode('normal')}
-                        className={`px-2.5 py-1 rounded-lg transition-colors ${
-                          pkMomentSendMode === 'normal'
-                            ? 'bg-[#0284c7] text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-[#0284c7]'
-                        }`}
+              {emojiPickerTab === 'occasions' && (() => {
+                const partner = activeDirectChat ? resolveDirectChatPartner(activeDirectChat) : null;
+                const partnerProfile = partner?.uid
+                  ? directoryProfiles.find((p) => p.uid === partner.uid)
+                  : null;
+                const tailoredIndependence = getTailoredIndependenceGreetings(
+                  undefined,
+                  partnerProfile?.countryCode,
+                  userAccount?.phoneNumber || userAccount?.countryDialCode,
+                  userProfile?.countryCode || selectedCountry?.code
+                );
+                return (
+                  <div className="space-y-3 max-h-64 overflow-y-auto pr-1">
+                    {/* Mode Switcher: Normal vs Animation */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
+                        Christmas, New Year, Birthday, Daily Wishes &amp; Independence Day
+                      </p>
+                      <div
+                        role="group"
+                        aria-label="Occasion send mode"
+                        className="inline-flex items-center rounded-xl bg-white/85 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 p-0.5 text-[11px] font-bold"
                       >
-                        Normal Emoji
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPkMomentSendMode('animated')}
-                        className={`px-2.5 py-1 rounded-lg transition-colors ${
-                          pkMomentSendMode === 'animated'
-                            ? 'bg-[#0284c7] text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-300 hover:text-[#0284c7]'
-                        }`}
-                      >
-                        ✨ Animation
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => setPkMomentSendMode('normal')}
+                          className={`px-2.5 py-1 rounded-lg transition-colors ${
+                            pkMomentSendMode === 'normal'
+                              ? 'bg-[#0284c7] text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-[#0284c7]'
+                          }`}
+                        >
+                          Normal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPkMomentSendMode('animated')}
+                          className={`px-2.5 py-1 rounded-lg transition-colors ${
+                            pkMomentSendMode === 'animated'
+                              ? 'bg-[#0284c7] text-white shadow-xs'
+                              : 'text-slate-600 dark:text-slate-300 hover:text-[#0284c7]'
+                          }`}
+                        >
+                          ✨ Animation
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Christmas, New Year, Birthday & Daily Expressions */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        {
+                          id: 'occ_xmas',
+                          emoji: '🎄',
+                          label: 'Merry Christmas',
+                          sub: 'Festive greeting',
+                          msg: localizeGreetingEmojiMessage('🎄 Merry Christmas! Peace, warmth, and joy to your home.', composerEmojiLang),
+                          fx: 'confetti' as FullScreenEffectType,
+                        },
+                        {
+                          id: 'occ_ny',
+                          emoji: '🎆',
+                          label: 'Happy New Year',
+                          sub: 'New Year wish',
+                          msg: localizeGreetingEmojiMessage('🎆 Happy New Year! Wishing you joy, health, and prosperity.', composerEmojiLang),
+                          fx: 'confetti' as FullScreenEffectType,
+                        },
+                        {
+                          id: 'occ_bday',
+                          emoji: '🎂',
+                          label: 'Happy Birthday',
+                          sub: 'Birthday wish',
+                          msg: localizeGreetingEmojiMessage('🎂🎉 Happy Birthday! May your year ahead shine brightly.', composerEmojiLang),
+                          fx: 'confetti' as FullScreenEffectType,
+                        },
+                        {
+                          id: 'occ_otw',
+                          emoji: '🚗',
+                          label: 'On the way',
+                          sub: 'Arriving soon',
+                          msg:
+                            composerEmojiLang !== 'en'
+                              ? `🚗 ${getLocalizedGreeting('on_the_way', composerEmojiLang)}`
+                              : '🚗 On the way',
+                          fx: 'arrive' as FullScreenEffectType,
+                        },
+                      ].map((occ) => (
+                        <button
+                          key={occ.id}
+                          type="button"
+                          onClick={() => {
+                            if (pkMomentSendMode === 'normal') {
+                              setMessageInput((prev) =>
+                                prev.trim().length > 0 ? `${prev.trimEnd()} ${occ.msg}` : occ.msg
+                              );
+                              setShowStickers(false);
+                            } else {
+                              void handleSendSticker(occ.msg, undefined, occ.fx);
+                            }
+                          }}
+                          className="p-2.5 rounded-2xl bg-[#eef8ff]/95 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0284c7] flex flex-col items-start gap-0.5 text-left transition-transform active:scale-95 shadow-xs"
+                        >
+                          <span className="pk-emoji-glyph text-2xl leading-none">{occ.emoji}</span>
+                          <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-full mt-0.5">
+                            {occ.label}
+                          </span>
+                          <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-full">
+                            {occ.sub}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Tailored Country-Specific & Global Independence Day Greetings */}
+                    <div className="space-y-1.5 pt-1 border-t border-sky-200/70 dark:border-slate-800">
+                      <p className="text-[11px] font-extrabold text-[#0369a1] dark:text-[#38bdf8]">
+                        🌍 Independence Day Wishes (Tailored by Country &amp; Global)
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                        {tailoredIndependence.map((ind) => {
+                          const finalMsg =
+                            composerEmojiLang !== 'en'
+                              ? localizeGreetingEmojiMessage(ind.messageText, composerEmojiLang)
+                              : ind.messageText;
+                          return (
+                            <button
+                              key={ind.id}
+                              type="button"
+                              onClick={() => {
+                                if (pkMomentSendMode === 'normal') {
+                                  setMessageInput((prev) =>
+                                    prev.trim().length > 0 ? `${prev.trimEnd()} ${finalMsg}` : finalMsg
+                                  );
+                                  setShowStickers(false);
+                                } else {
+                                  void handleSendSticker(finalMsg, undefined, 'confetti');
+                                }
+                              }}
+                              className="p-2 rounded-xl bg-white/90 dark:bg-slate-900 border border-sky-200/80 dark:border-slate-700 hover:border-[#0284c7] flex items-center gap-2 text-left transition-transform active:scale-95"
+                            >
+                              <span className="pk-emoji-glyph text-xl leading-none shrink-0">{ind.flag}</span>
+                              <div className="min-w-0">
+                                <p className="text-[11px] font-bold text-slate-900 dark:text-white truncate">
+                                  {ind.countryName}
+                                </p>
+                                <p className="text-[9px] text-slate-500 dark:text-slate-400 truncate">
+                                  {ind.dateLabel} · Independence Day
+                                </p>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Daily Realistic Expressions (Sunrise, Good Night, Rain, Plane, PK I love you) */}
+                    <div className="space-y-1.5 pt-1 border-t border-sky-200/70 dark:border-slate-800">
+                      <p className="text-[11px] font-extrabold text-[#0369a1] dark:text-[#38bdf8]">
+                        Daily Realistic Expressions
+                      </p>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {PK_EXCLUSIVE_MOMENTS.map((moment) => (
+                          <button
+                            key={moment.id}
+                            type="button"
+                            onClick={() => void handleSelectPkExclusiveMoment(moment)}
+                            className="p-2 rounded-2xl bg-[#eef8ff]/95 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0284c7] flex flex-col items-start gap-0.5 text-left transition-transform active:scale-95 shadow-xs"
+                          >
+                            <span className="pk-emoji-glyph text-2xl leading-none">{moment.glyph}</span>
+                            <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-full mt-0.5">
+                              {moment.label}
+                            </span>
+                            <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-full">
+                              {moment.sublabel}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
-
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-h-56 overflow-y-auto pr-1">
-                    {PK_EXCLUSIVE_MOMENTS.map((moment) => (
-                      <button
-                        key={moment.id}
-                        type="button"
-                        onClick={() => void handleSelectPkExclusiveMoment(moment)}
-                        className="p-2.5 rounded-2xl bg-[#eef8ff]/95 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0284c7] flex flex-col items-start gap-0.5 text-left transition-transform hover:scale-[1.02] active:scale-95 shadow-xs"
-                        aria-label={`${moment.label} (${pkMomentSendMode === 'normal' ? 'insert normal text' : 'send animated moment'})`}
-                        title={
-                          pkMomentSendMode === 'normal'
-                            ? `Insert: ${moment.normalText}`
-                            : `Send with animation: ${moment.animatedText}`
-                        }
-                      >
-                        <div className="w-full flex items-center justify-between gap-1">
-                          <span className="pk-emoji-glyph text-2xl leading-none">
-                            {moment.glyph}
-                          </span>
-                          {moment.effect && (
-                            <span className="px-1.5 py-0.5 rounded-md bg-sky-100 dark:bg-sky-950/70 text-[9px] font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                              {pkMomentSendMode === 'animated' ? 'LIVE FX' : 'FX'}
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-xs font-bold text-slate-900 dark:text-white truncate max-w-full mt-0.5">
-                          {moment.label}
-                        </span>
-                        <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate max-w-full">
-                          {moment.sublabel}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {emojiPickerTab === '3d' && (
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8]">
-                    Tap to send clean box-free emojis (🌧️ rain · 🌅 sunrise · 🌙 night · 🚗 வந்தேன் · ❤️ 🎉 🔥 sync effects on both phones · Hold gestures like 🖕 for skin tones!)
+                    Tap to send 3D Emoji (✈️ Plane · 🌧️ Water Glass · 🌅 Sunrise · 🌙 Good Night · 🚗 On the way · 🩵 PK I love you)
                   </p>
-                  <div className="grid grid-cols-5 sm:grid-cols-8 gap-2">
+                  <div className="grid grid-cols-5 sm:grid-cols-8 gap-2 max-h-56 overflow-y-auto pr-1">
                     {THREE_D_LIVE_EMOJIS.map((item) => {
                       const eligible = isSkinToneEligibleEmoji(item.emoji);
                       const baseKey = stripSkinToneModifier(item.emoji);
@@ -8200,6 +9105,7 @@ export function ChatWorkspace() {
                         <button
                           key={item.emoji}
                           type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onPointerDown={() => {
                             if (!eligible) return;
                             emojiHoldTriggeredRef.current = false;
@@ -8233,14 +9139,25 @@ export function ChatWorkspace() {
                               emojiHoldTriggeredRef.current = false;
                               return;
                             }
-                            spawnViberEmoji(displayEmoji);
-                            void handleSendSticker(displayEmoji, undefined, item.effect);
+                            const payloadToSend =
+                              item.emoji === '🩵'
+                                ? '🩵 PK I love you'
+                                : item.emoji === '🚗'
+                                  ? composerEmojiLang !== 'en'
+                                    ? `🚗 ${getLocalizedGreeting('on_the_way', composerEmojiLang)}`
+                                    : '🚗 On the way'
+                                  : displayEmoji;
+                            void handleSendSticker(payloadToSend, undefined, item.effect);
                           }}
-                          className="relative min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-110 active:scale-95 transition-transform shadow-xs px-1 py-1.5 select-none"
+                          className="relative min-h-[52px] rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-white/80 dark:border-slate-700 flex flex-col items-center justify-center gap-0.5 hover:scale-105 active:scale-95 transition-transform shadow-xs px-1 py-1.5 select-none"
                           aria-label={`Send ${item.label} emoji ${displayEmoji}`}
-                          title={eligible ? `${item.label} · Hold or right-click for skin tones` : `Send ${item.label}`}
+                          title={eligible ? `${item.label} · Hold for skin tones` : `Send ${item.label}`}
                         >
-                          <span className="pk-emoji-glyph text-2xl">{displayEmoji}</span>
+                          {item.emoji === '🩵' ? (
+                            <PkzBlueGlassHeart size={24} filled glow />
+                          ) : (
+                            <span className="pk-emoji-glyph text-2xl">{displayEmoji}</span>
+                          )}
                           <span className="text-[9px] font-semibold text-[#0369a1] dark:text-sky-300 truncate max-w-full">
                             {item.label}
                           </span>
@@ -8261,19 +9178,19 @@ export function ChatWorkspace() {
                 <div className="space-y-2">
                   <p className="text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8] flex items-center gap-1.5">
                     <Volume2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>Tap any Soundmoji to play live audio &amp; send it to the chat!</span>
+                    <span>Tap any Sound Emoji to play live audio &amp; send it immediately</span>
                   </p>
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                     {SOUNDMOJIS.map((sm) => (
                       <button
                         key={sm.id}
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => {
-                          spawnViberEmoji(sm.emoji);
                           void handleSendSticker(sm.emoji, sm.id);
                         }}
                         className="p-2.5 rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-700 hover:border-[#0EA5E9] flex flex-col items-center justify-center gap-1 transition-transform hover:scale-105 active:scale-95 shadow-xs"
-                        aria-label={`Send ${sm.label} soundmoji`}
+                        aria-label={`Send ${sm.label} sound emoji`}
                       >
                         <span className="pk-emoji-glyph text-3xl animate-pk-3d-emoji">{sm.emoji}</span>
                         <span className="text-[11px] font-bold text-[#0369a1] dark:text-[#38BDF8] flex items-center gap-1">
@@ -8296,9 +9213,79 @@ export function ChatWorkspace() {
                 const visibleEmojis = isSearching
                   ? searchWhatsAppEmojis(emojiSearchQuery)
                   : activeCategoryMeta.emojis;
+                const activeGlobeLangMeta =
+                  globeLanguageOptions.find((l) => l.code === composerEmojiLang) ||
+                  globeLanguageOptions[0];
 
                 return (
                   <div className="space-y-2">
+                    {/* Strictly "PK I love you" Blue Glass Heart + Send as Sticker Emoji Toggle + Globe Switcher */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-sky-200/70 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => {
+                          void handleSendSticker('🩵 PK I love you', undefined, 'hearts');
+                        }}
+                        className="px-3 py-1.5 rounded-2xl bg-gradient-to-br from-cyan-50 via-sky-100 to-blue-100 dark:from-cyan-950/60 dark:to-sky-900/60 border border-cyan-300/80 dark:border-cyan-600/50 flex flex-col items-center justify-center gap-0.5 hover:scale-[1.03] active:scale-95 transition-transform shadow-xs"
+                        aria-label="Send PK I love you glossy cyan-blue 3D glass heart"
+                      >
+                        <PkzBlueGlassHeart size={30} filled glow />
+                        <span className="text-[10px] font-extrabold text-[#0369a1] dark:text-cyan-200 leading-tight">
+                          PK I love you
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setSendAsStickerEmojiMode((v) => !v)}
+                          aria-pressed={sendAsStickerEmojiMode}
+                          className={`min-h-[34px] px-3 py-1.5 rounded-full text-[11px] font-bold border transition-colors ${
+                            sendAsStickerEmojiMode
+                              ? 'bg-[#0284c7] text-white border-[#0284c7] shadow-xs'
+                              : 'bg-white/90 dark:bg-slate-900 border-sky-200 dark:border-slate-700 text-[#0369a1] dark:text-sky-200 hover:border-[#0284c7]'
+                          }`}
+                        >
+                          {sendAsStickerEmojiMode ? '✓ Send as Sticker Emoji' : 'Send as Sticker Emoji'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setGlobeLangSidebarOpen((o) => !o)}
+                          className="min-h-[34px] px-2.5 py-1.5 rounded-full bg-white/90 dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-[11px] font-semibold text-[#0369a1] dark:text-sky-200 flex items-center gap-1 hover:border-[#0284c7]"
+                          title="Choose language for greeting emojis"
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                          <span>{activeGlobeLangMeta.label}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Localized Greeting & Year-Time Emojis Strip (Good Morning, Good Night, New Year, Seasonal) */}
+                    {!isSearching && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                        {YEAR_TIME_GREETING_EMOJIS.map((yt) => {
+                          const localizedBody = getLocalizedGreeting(yt.key, composerEmojiLang);
+                          const fullMsg = `${yt.emoji} ${localizedBody}`;
+                          return (
+                            <button
+                              key={yt.id}
+                              type="button"
+                              onClick={() => {
+                                const fx = detectFullScreenEmojiEffect(fullMsg) || undefined;
+                                void handleSendSticker(fullMsg, undefined, fx);
+                              }}
+                              className="shrink-0 px-2.5 py-1.5 rounded-xl bg-white/90 dark:bg-slate-900 border border-sky-200/80 dark:border-slate-700 hover:border-[#0284c7] flex items-center gap-1.5 text-[11px] font-semibold text-slate-800 dark:text-slate-100 transition-transform active:scale-95"
+                              title={`Send in ${activeGlobeLangMeta.label}: ${fullMsg}`}
+                            >
+                              <span className="pk-emoji-glyph text-base leading-none">{yt.emoji}</span>
+                              <span>{yt.shortLabel}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {/* WhatsApp-Style Search Bar + Backspace */}
                     <div className="flex items-center gap-1.5">
                       <div className="flex-1 flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-slate-900/90 border border-sky-200/80 dark:border-slate-700">
@@ -8307,7 +9294,7 @@ export function ChatWorkspace() {
                           type="text"
                           value={emojiSearchQuery}
                           onChange={(e) => setEmojiSearchQuery(e.target.value)}
-                          placeholder="Search emojis (laugh, middle, rain, night, flag)..."
+                          placeholder="Search emojis (rain, morning, night, love, flag)..."
                           aria-label="Search emojis"
                           className="w-full bg-transparent text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
                         />
@@ -8383,7 +9370,7 @@ export function ChatWorkspace() {
                       </div>
                     )}
 
-                    {/* Category Title + Skin-Tone Hint */}
+                    {/* Category Title + Hint */}
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-bold text-[#0369a1] dark:text-[#38bdf8]">
                         {isSearching
@@ -8391,7 +9378,9 @@ export function ChatWorkspace() {
                           : activeCategoryMeta.label}
                       </span>
                       <span className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-                        Hold or right-click hand/people emojis (blue dot) for skin tones
+                        {sendAsStickerEmojiMode
+                          ? 'Tap any emoji to send as a big Sticker Emoji'
+                          : 'Hold hand/people emojis (blue dot) for skin tones'}
                       </span>
                     </div>
 
@@ -8401,7 +9390,7 @@ export function ChatWorkspace() {
                         No matching emojis found for &ldquo;{emojiSearchQuery}&rdquo;.
                       </p>
                     ) : (
-                      <div className="grid grid-cols-8 sm:grid-cols-11 gap-1 max-h-52 overflow-y-auto overscroll-contain pr-1">
+                      <div className="grid grid-cols-8 sm:grid-cols-11 gap-1 max-h-48 overflow-y-auto overscroll-contain pr-1">
                         {visibleEmojis.map((em, idx) => {
                           const eligible = isSkinToneEligibleEmoji(em);
                           const baseKey = stripSkinToneModifier(em);
@@ -8440,20 +9429,34 @@ export function ChatWorkspace() {
                                 ev.preventDefault();
                                 setSkinTonePickerTarget({ baseEmoji: baseKey, mode: 'insert' });
                               }}
+                              onMouseDown={(e) => e.preventDefault()}
                               onClick={() => {
                                 if (emojiHoldTriggeredRef.current) {
                                   emojiHoldTriggeredRef.current = false;
                                   return;
                                 }
                                 setRecentEmojis(recordRecentEmoji(displayEmoji));
-                                setMessageInput((prev) => `${prev}${displayEmoji}`);
+                                // Tapping a standalone emoji when the chat box is empty sends it IMMEDIATELY;
+                                // when composing text/emojis, appends cleanly to the draft.
+                                if (sendAsStickerEmojiMode || messageInput.trim() === '') {
+                                  const fx = detectFullScreenEmojiEffect(displayEmoji) || undefined;
+                                  void handleSendSticker(displayEmoji, undefined, fx);
+                                } else {
+                                  setMessageInput((prev) => `${prev}${displayEmoji}`);
+                                }
                               }}
                               className="relative min-h-[40px] rounded-xl hover:bg-white/75 dark:hover:bg-slate-800 pk-emoji-glyph text-[26px] flex items-center justify-center transition-transform active:scale-90 select-none"
-                              aria-label={`Insert ${displayEmoji}`}
-                              title={
-                                eligible
-                                  ? 'Tap to insert · Hold or right-click for skin tones'
+                              aria-label={
+                                sendAsStickerEmojiMode || messageInput.trim() === ''
+                                  ? `Send ${displayEmoji} immediately`
                                   : `Insert ${displayEmoji}`
+                              }
+                              title={
+                                sendAsStickerEmojiMode || messageInput.trim() === ''
+                                  ? `Tap to send ${displayEmoji} immediately`
+                                  : eligible
+                                    ? 'Tap to insert · Hold for skin tones'
+                                    : `Insert ${displayEmoji}`
                               }
                             >
                               {displayEmoji}
@@ -8473,17 +9476,78 @@ export function ChatWorkspace() {
               })()}
 
               {emojiPickerTab === 'stickers' && (
-                <div className="flex flex-wrap gap-2">
-                  {STICKERS.map((s) => (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-bold text-[#0369a1] dark:text-[#38bdf8]">
+                      Viber-Style Stickers &amp; Greeting Cards
+                    </span>
                     <button
-                      key={s}
                       type="button"
-                      onClick={() => void handleSendSticker(s)}
-                      className="px-3 py-1.5 rounded-xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/75 dark:border-slate-800 text-xs font-medium hover:border-[#0284c7]"
+                      onClick={() => setGlobeLangSidebarOpen((o) => !o)}
+                      className="px-2 py-0.5 rounded-full bg-white/90 dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-[10px] font-bold text-[#0369a1] dark:text-sky-200 flex items-center gap-1"
                     >
-                      {s}
+                      <Globe className="w-3 h-3" />
+                      <span>
+                        {(
+                          globeLanguageOptions.find((l) => l.code === composerEmojiLang) ||
+                          globeLanguageOptions[0]
+                        ).label}
+                      </span>
                     </button>
-                  ))}
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 max-h-56 overflow-y-auto pr-1">
+                    {VIBER_STYLE_STICKERS.map((st) => {
+                      const localizedMsg =
+                        st.key === 'pkz_love' ||
+                        st.key === 'take_care' ||
+                        st.key === 'thanks' ||
+                        st.key === 'congrats' ||
+                        st.emoji === '✈️'
+                          ? st.messageText
+                          : composerEmojiLang !== 'en'
+                            ? localizeGreetingEmojiMessage(st.messageText, composerEmojiLang)
+                            : st.messageText;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => {
+                            const fx =
+                              st.key === 'take_care'
+                                ? undefined
+                                : detectFullScreenEmojiEffect(localizedMsg) || undefined;
+                            void handleSendSticker(localizedMsg, undefined, fx);
+                          }}
+                          className={`p-2.5 rounded-2xl bg-gradient-to-br ${st.gradient} border ${st.border} flex flex-col items-center justify-center gap-1 text-center hover:scale-[1.03] active:scale-95 transition-transform shadow-xs`}
+                        >
+                          {st.isBlueHeart ? (
+                            <PkzBlueGlassHeart size={34} filled glow />
+                          ) : (
+                            <span className="pk-emoji-glyph text-3xl leading-none">{st.emoji}</span>
+                          )}
+                          <span className={`text-[11px] font-extrabold leading-tight ${st.accentText}`}>
+                            {st.title}
+                          </span>
+                          <span className="text-[9px] opacity-75 truncate max-w-full">
+                            {st.subtitle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-sky-200/70 dark:border-slate-800">
+                    {STICKERS.map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => void handleSendSticker(localizeGreetingEmojiMessage(s, composerEmojiLang))}
+                        className="px-2.5 py-1 rounded-xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/75 dark:border-slate-800 text-xs font-medium hover:border-[#0284c7]"
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 
@@ -8625,7 +9689,9 @@ export function ChatWorkspace() {
                         onClick={async () => {
                           if (!currentChatId) return;
                           setShowTanglishCards(false);
-                          triggerAnimationEffect(card.text, card.animation);
+                          if (card.animation) {
+                            triggerAnimationEffect(card.text, card.animation);
+                          }
                           const participantIds =
                             activeScreen === 'group_chat'
                               ? activeGroupChat?.memberIds || [userProfile?.uid || '']
@@ -8773,7 +9839,64 @@ export function ChatWorkspace() {
             className="hidden"
           />
 
-          {/* Exact WhatsApp Bottom Composer: 48px Rounded Glass Pill (Emoji | Message | Paperclip | Camera) + 48x48 Sky-Blue Glass Mic/Send */}
+          {/* Press-and-Hold Globe (🌐) Language Side Bar — English first, followed by country/regional language */}
+          {globeLangSidebarOpen && (
+            <div
+              role="dialog"
+              aria-label="Greeting Emoji Language Bar"
+              className="max-w-4xl mx-auto mb-2 flex justify-start"
+            >
+              <div className="w-64 max-w-[85vw] rounded-2xl bg-[#eaf6ff]/95 dark:bg-[#111b21]/95 backdrop-blur-2xl border border-[#7dd3fc]/85 dark:border-slate-700 shadow-[0_10px_30px_rgba(2,132,199,0.2)] p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between px-1.5 pb-1 border-b border-sky-200/70 dark:border-slate-800">
+                  <span className="text-[11px] font-extrabold text-[#0369a1] dark:text-[#38bdf8] flex items-center gap-1.5">
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Emoji Language</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setGlobeLangSidebarOpen(false)}
+                    aria-label="Close Language Bar"
+                    className="p-0.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <p className="px-1.5 text-[10px] text-slate-600 dark:text-slate-400 leading-snug">
+                  Translates Good Morning, Good Night, New Year &amp; seasonal greeting emojis when sent.
+                </p>
+                <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
+                  {globeLanguageOptions.map((opt) => {
+                    const active = composerEmojiLang === opt.code;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        onClick={() => handleSelectComposerEmojiLang(opt.code)}
+                        className={`w-full min-h-[40px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-xs transition-colors ${
+                          active
+                            ? 'bg-[#0284c7] text-white font-bold shadow-xs'
+                            : 'bg-white/80 dark:bg-slate-900/80 hover:bg-sky-100/80 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 font-medium'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="pk-emoji-glyph text-base">{opt.flag}</span>
+                          <span className="truncate">
+                            {opt.label}
+                            <span className={`ml-1.5 text-[10px] ${active ? 'text-sky-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                              {opt.nativeLabel}
+                            </span>
+                          </span>
+                        </span>
+                        {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Exact WhatsApp Bottom Composer: 48px Rounded Glass Pill (Emoji | Globe | Message | Paperclip | Camera) + 48x48 Sky-Blue Glass Mic/Send */}
           {!(recording && recordLocked) && (
           <form onSubmit={handleSendText} className="max-w-4xl mx-auto flex items-center gap-[8px]">
             <button
@@ -8782,6 +9905,7 @@ export function ChatWorkspace() {
               onClick={() => {
                 setShowStickers(false);
                 setShowTanglishCards(false);
+                setGlobeLangSidebarOpen(false);
                 setShowAttachMenu((v) => !v);
               }}
               aria-label="Open attachment menu"
@@ -8794,23 +9918,73 @@ export function ChatWorkspace() {
             >
               <Plus className="w-[22px] h-[22px]" />
             </button>
-            <div className="flex-1 min-w-0 min-h-[48px] flex items-center gap-1 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]">
+            <div className="flex-1 min-w-0 min-h-[48px] flex items-center gap-0.5 px-1.5 py-1 rounded-[24px] bg-white/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-200/80 dark:border-white/10 shadow-[0_2px_10px_rgba(14,165,233,0.12)]">
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setShowAttachMenu(false);
                   setShowTanglishCards(false);
                   setShowStickers((s) => !s);
                 }}
-                className={`w-[40px] h-[40px] flex items-center justify-center rounded-full shrink-0 transition-colors ${
+                className={`w-[38px] h-[38px] flex items-center justify-center rounded-full shrink-0 transition-colors ${
                   showStickers
                     ? 'bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]'
                     : 'hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]'
                 }`}
-                aria-label="Open 3D emojis, soundmojis, and stickers"
-                title="3D Emojis & Soundmojis"
+                aria-label="Open emojis, 3D emojis, sound emojis, and stickers"
+                title="Emojis & Stickers"
               >
-                <Smile className="w-[22px] h-[22px]" />
+                <Smile className="w-[21px] h-[21px]" />
+              </button>
+
+              {/* WhatsApp-Style Globe (🌐) Press-and-Hold Language Bar Button */}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onPointerDown={() => {
+                  globeHoldTriggeredRef.current = false;
+                  if (globeHoldTimerRef.current !== null) {
+                    window.clearTimeout(globeHoldTimerRef.current);
+                  }
+                  globeHoldTimerRef.current = window.setTimeout(() => {
+                    globeHoldTriggeredRef.current = true;
+                    setGlobeLangSidebarOpen(true);
+                  }, 320);
+                }}
+                onPointerUp={() => {
+                  if (globeHoldTimerRef.current !== null) {
+                    window.clearTimeout(globeHoldTimerRef.current);
+                    globeHoldTimerRef.current = null;
+                  }
+                }}
+                onPointerLeave={() => {
+                  if (globeHoldTimerRef.current !== null) {
+                    window.clearTimeout(globeHoldTimerRef.current);
+                    globeHoldTimerRef.current = null;
+                  }
+                }}
+                onClick={() => {
+                  if (globeHoldTriggeredRef.current) {
+                    globeHoldTriggeredRef.current = false;
+                    return;
+                  }
+                  setGlobeLangSidebarOpen((o) => !o);
+                }}
+                aria-label="Press and hold or tap to choose greeting emoji language"
+                title="Hold or tap for Language Switcher (English default)"
+                className={`relative w-[36px] h-[36px] flex items-center justify-center rounded-full shrink-0 transition-colors select-none ${
+                  globeLangSidebarOpen || composerEmojiLang !== 'en'
+                    ? 'bg-sky-100 text-[#0284C7] dark:bg-sky-900/50 dark:text-[#38BDF8]'
+                    : 'hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0]'
+                }`}
+              >
+                <Globe className="w-[19px] h-[19px]" />
+                {composerEmojiLang !== 'en' && (
+                  <span className="pointer-events-none absolute -bottom-0.5 -right-0.5 px-1 rounded-full bg-[#0284c7] text-[8px] font-black uppercase text-white leading-tight">
+                    {composerEmojiLang.slice(0, 2)}
+                  </span>
+                )}
               </button>
 
               <input
@@ -8831,9 +10005,41 @@ export function ChatWorkspace() {
                 className="flex-1 min-w-0 bg-transparent px-1.5 py-1.5 text-[15px] pk-emoji-glyph text-[#111B21] dark:text-[#E9EDEF] placeholder:text-[#667781] dark:placeholder:text-[#8696A0] focus:outline-none"
               />
 
+              {/* WhatsApp-Style Cut / Backspace & Clear Symbol When Composing Text/Emojis */}
+              {messageInput.length > 0 && (
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setMessageInput((prev) => Array.from(prev).slice(0, -1).join(''));
+                    }}
+                    aria-label="Remove last character or emoji"
+                    title="Cut / Backspace"
+                    className="w-[34px] h-[34px] flex items-center justify-center rounded-full hover:bg-sky-50 dark:hover:bg-white/10 text-[#54656F] dark:text-[#8696A0] transition-colors"
+                  >
+                    <Delete className="w-[18px] h-[18px]" />
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setMessageInput('');
+                      if (currentChatId) setTypingStatus(currentChatId, false);
+                    }}
+                    aria-label="Clear message box"
+                    title="Clear text"
+                    className="w-[30px] h-[30px] flex items-center justify-center rounded-full hover:bg-rose-50 dark:hover:bg-rose-950/40 text-slate-400 hover:text-rose-500 transition-colors"
+                  >
+                    <X className="w-[16px] h-[16px]" />
+                  </button>
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={attachingBusy}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setShowStickers(false);
                   setShowTanglishCards(false);

@@ -144,6 +144,13 @@ import {
   markReminderDone,
   snoozeReminder,
 } from '../lib/rememberReminders';
+import {
+  ENABLE_QA_BOT,
+  QA_BOT_TOGGLE_EVENT,
+  buildQaBotProfile,
+  isQaBotEnabled,
+  setQaBotEnabled,
+} from '../lib/qaTestBot';
 
 const AVATAR_MONOGRAM_THEMES = [
   { id: 'sky_crystal', label: 'Sky Crystal', bgStart: '#0284c7', bgEnd: '#38bdf8', accent: '#ffffff' },
@@ -209,6 +216,7 @@ export function SettingsAndBillingView() {
     intentionalDataOff,
     toggleIntentionalDataOff,
     weatherSnapshot,
+    startDirectChat,
   } = usePkChat();
 
   const [shieldBusy, setShieldBusy] = useState(false);
@@ -220,6 +228,9 @@ export function SettingsAndBillingView() {
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
   const [inviteToast, setInviteToast] = useState<string | null>(null);
   const [activeFeaturePanel, setActiveFeaturePanel] = useState<SettingsFeaturePanelId | null>(null);
+  const [showLogoutConfirmModal, setShowLogoutConfirmModal] = useState(false);
+  const [loggingOutBusy, setLoggingOutBusy] = useState(false);
+  const [qaBotEnabled, setQaBotEnabledState] = useState<boolean>(() => isQaBotEnabled());
   const [reservedUsername, setReservedUsername] = useState<string>(() => {
     try {
       return window.localStorage.getItem(`pk_reserved_username_${userProfile?.uid || 'local'}`) || '';
@@ -227,6 +238,24 @@ export function SettingsAndBillingView() {
       return '';
     }
   });
+
+  useEffect(() => {
+    if (!ENABLE_QA_BOT || typeof window === 'undefined') return;
+    const onQaToggle = () => setQaBotEnabledState(isQaBotEnabled());
+    window.addEventListener(QA_BOT_TOGGLE_EVENT, onQaToggle);
+    return () => window.removeEventListener(QA_BOT_TOGGLE_EVENT, onQaToggle);
+  }, []);
+
+  const handleConfirmLogout = async () => {
+    if (loggingOutBusy) return;
+    setLoggingOutBusy(true);
+    try {
+      setShowLogoutConfirmModal(false);
+      await logoutUser();
+    } finally {
+      setLoggingOutBusy(false);
+    }
+  };
 
   const { t, isRtl, loadingPack } = useAppI18n();
   const [langSearchQuery, setLangSearchQuery] = useState('');
@@ -702,6 +731,53 @@ export function SettingsAndBillingView() {
         )}
         {children}
       </div>
+      {/* In-app Confirmed Log Out Modal (iframe-safe, never uses window.confirm) */}
+      {showLogoutConfirmModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pk-logout-confirm-title"
+          className="fixed inset-0 z-[95] bg-slate-950/55 backdrop-blur-md flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm rounded-3xl bg-[#eef8ff]/95 dark:bg-slate-900/95 backdrop-blur-2xl border border-[#7dd3fc]/85 dark:border-sky-500/30 shadow-2xl p-6 space-y-4">
+            <div className="flex items-center gap-3">
+              <span className="w-11 h-11 rounded-2xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0">
+                <LogOut className="w-5 h-5" />
+              </span>
+              <div>
+                <h3
+                  id="pk-logout-confirm-title"
+                  className="text-base font-bold text-slate-900 dark:text-white"
+                >
+                  Log Out of PK Chat?
+                </h3>
+                <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+                  You will return to the Welcome screen and can sign back in anytime with Email OTP or Old User photo verification.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={loggingOutBusy}
+                onClick={() => setShowLogoutConfirmModal(false)}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-white/90 dark:bg-slate-800 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-sky-50 dark:hover:bg-slate-700 transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loggingOutBusy}
+                onClick={() => void handleConfirmLogout()}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{loggingOutBusy ? 'Logging Out...' : 'Yes, Log Out'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 
@@ -1436,7 +1512,7 @@ export function SettingsAndBillingView() {
           {
             key: 'account',
             title: 'Account',
-            subtitle: 'Security notifications, change number, phone discovery',
+            subtitle: 'Security notifications, change number, switch account',
             icon: KeyRound,
             onClick: () => openProfileDetailSection('profile-dob-input'),
           },
@@ -1446,6 +1522,15 @@ export function SettingsAndBillingView() {
             subtitle: 'Block contacts, disappearing messages, app lock',
             icon: Lock,
             onClick: () => setActiveScreen('privacy_security'),
+          },
+          {
+            key: 'app_locking',
+            title: 'App Locking',
+            subtitle: userSettings?.pinLockEnabled
+              ? 'Active · PIN / Biometric lock enabled · Lock now or switch account'
+              : 'Set PIN, lock PK Chat now, or switch / open new account',
+            icon: ShieldCheck,
+            onClick: () => setActiveScreen('app_lock'),
           },
           {
             key: 'chats',
@@ -1654,6 +1739,97 @@ export function SettingsAndBillingView() {
 
           {/* Complete Grouped PK Chat Settings Sections */}
           <div className="flex-1 py-2 space-y-2.5">
+            {/* Restored App Locking, Lock Now & Account Switch Section (WhatsApp Privacy/Account Placement) */}
+            {(!normalizedSearch ||
+              'app lock locking pin biometric switch account open new account lock now'.includes(
+                normalizedSearch
+              )) && (
+              <div
+                aria-label="App Locking and Account Switch"
+                className="mx-2.5 sm:mx-3 rounded-2xl p-3.5 bg-[#e6f5ff]/88 dark:bg-[#111b21]/92 backdrop-blur-xl border border-[#7dd3fc]/80 dark:border-white/10 shadow-[0_6px_20px_rgba(2,132,199,0.1)] space-y-3"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span className="w-[38px] h-[38px] rounded-full bg-gradient-to-br from-[#38bdf8] to-[#0284c7] text-white flex items-center justify-center shadow-xs shrink-0">
+                      <Lock className="w-[18px] h-[18px]" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-[15px] font-semibold text-slate-900 dark:text-white leading-tight truncate">
+                        App Locking
+                      </p>
+                      <p className="text-[12px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                        {userSettings?.pinLockEnabled
+                          ? 'Active · PIN / Biometric protection enabled'
+                          : 'Lock PK Chat with PIN or switch to a new account'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={Boolean(userSettings?.pinLockEnabled)}
+                    aria-label="Toggle App Locking"
+                    onClick={async () => {
+                      if (userSettings?.pinLockEnabled) {
+                        try {
+                          await setPinLock(null);
+                        } catch {
+                          setActiveScreen('app_lock');
+                        }
+                      } else {
+                        setActiveScreen('app_lock');
+                      }
+                    }}
+                    className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0284c7] ${
+                      userSettings?.pinLockEnabled
+                        ? 'bg-[#0284c7]'
+                        : 'bg-slate-300 dark:bg-slate-700'
+                    }`}
+                  >
+                    <span
+                      className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition ${
+                        userSettings?.pinLockEnabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (userSettings?.pinLockEnabled) {
+                        lockAppNow();
+                      } else {
+                        setActiveScreen('app_lock');
+                      }
+                    }}
+                    className="min-h-[38px] px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>{userSettings?.pinLockEnabled ? 'Lock Now' : 'Set PIN & Lock'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveScreen('app_lock')}
+                    className="min-h-[38px] px-3 py-2 rounded-xl bg-white/92 dark:bg-slate-800/90 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-semibold text-[#0369a1] dark:text-[#38bdf8] hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    <span>PIN &amp; Biometrics</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowLogoutConfirmModal(true)}
+                    className="min-h-[38px] px-3 py-2 rounded-xl bg-white/92 dark:bg-slate-800/90 border border-sky-300/80 dark:border-slate-700 text-xs font-semibold text-[#0284c7] dark:text-[#38bdf8] hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                    title="Lock session and switch to or open a new PK Chat account"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Switch / Open New Account</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {filteredSettingsGroups.map((group) => (
               <div
                 key={group.groupId}
@@ -1685,6 +1861,99 @@ export function SettingsAndBillingView() {
                 })}
               </div>
             ))}
+
+            {/* Removable Solo QA Test Bot Control Card (Gated strictly by ENABLE_QA_BOT in src/lib/qaTestBot.ts) */}
+            {ENABLE_QA_BOT &&
+              (!normalizedSearch ||
+                'qa bot test helper loopback solo testing'.includes(normalizedSearch)) && (
+                <div
+                  aria-label="PK QA Test Bot"
+                  className="mx-2.5 sm:mx-3 rounded-2xl p-3.5 bg-[#e6f5ff]/88 dark:bg-[#111b21]/92 backdrop-blur-xl border border-[#7dd3fc]/80 dark:border-sky-500/25 shadow-xs space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-[38px] h-[38px] rounded-full bg-gradient-to-br from-[#0B57D0] to-[#38bdf8] text-white flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-[18px] h-[18px]" />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[14px] font-bold text-slate-900 dark:text-white leading-tight truncate">
+                          PK QA Test Bot (Solo QA Mode)
+                        </p>
+                        <p className="text-[11.5px] text-slate-600 dark:text-slate-400 truncate mt-0.5">
+                          Test chats, dual ticks, 3D animations, voice notes &amp; loopback calls solo
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={qaBotEnabled}
+                      aria-label="Toggle PK QA Test Bot"
+                      onClick={() => {
+                        const next = !qaBotEnabled;
+                        setQaBotEnabled(next);
+                        setQaBotEnabledState(next);
+                      }}
+                      className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        qaBotEnabled ? 'bg-[#0284c7]' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition ${
+                          qaBotEnabled ? 'translate-x-5' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  {qaBotEnabled && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void startDirectChat(buildQaBotProfile());
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold flex items-center gap-1.5 transition-colors"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Open QA Bot Chat</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveScreen('class_room')}
+                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/92 dark:bg-slate-800 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-semibold text-[#0284c7] dark:text-[#38bdf8] hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                      >
+                        <Radio className="w-3.5 h-3.5" />
+                        <span>Test PK Chat Live Room</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+            {/* Dedicated Confirmed Log Out Section in Settings Hub */}
+            {(!normalizedSearch ||
+              'log out logout sign out exit switch account welcome'.includes(normalizedSearch)) && (
+              <div className="mx-2.5 sm:mx-3 rounded-2xl bg-white/75 dark:bg-[#111b21]/90 border border-rose-200/80 dark:border-rose-900/40 overflow-hidden shadow-xs">
+                <button
+                  type="button"
+                  onClick={() => setShowLogoutConfirmModal(true)}
+                  className="w-full min-h-[60px] px-3.5 py-3 flex items-center gap-3.5 text-left hover:bg-rose-50/85 dark:hover:bg-rose-950/30 active:bg-rose-100/70 transition-colors"
+                >
+                  <span className="w-[38px] h-[38px] rounded-full bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+                    <LogOut className="w-[19px] h-[19px]" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-bold text-rose-600 dark:text-rose-400 leading-tight truncate">
+                      Log Out
+                    </p>
+                    <p className="text-[12px] text-slate-600 dark:text-slate-400 leading-snug truncate mt-0.5">
+                      Clear active session and return to Welcome screen for fresh Email OTP login
+                    </p>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-rose-400 shrink-0" />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* PK Chat Brand Footer */}
@@ -2048,6 +2317,87 @@ export function SettingsAndBillingView() {
               </div>
             </div>
 
+            {/* Working App Locking (App Lock) Control Card */}
+            <div
+              aria-label="App Locking Controls"
+              className="rounded-2xl p-4 bg-[#e6f5ff]/88 dark:bg-slate-900/90 backdrop-blur-xl border border-[#7dd3fc]/80 dark:border-slate-700 shadow-[0_6px_22px_rgba(2,132,199,0.1)] space-y-3"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#38bdf8] to-[#0284c7] text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                      Locking (App Lock)
+                    </p>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                      {userSettings?.pinLockEnabled
+                        ? 'Active · PIN / Biometric protection enabled'
+                        : 'Protect chats with PIN or Fingerprint / Face lock'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={Boolean(userSettings?.pinLockEnabled)}
+                  aria-label="Toggle App Locking"
+                  onClick={async () => {
+                    if (userSettings?.pinLockEnabled) {
+                      try {
+                        await setPinLock(null);
+                      } catch {
+                        setActiveScreen('app_lock');
+                      }
+                    } else {
+                      setActiveScreen('app_lock');
+                    }
+                  }}
+                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0284c7] ${
+                    userSettings?.pinLockEnabled
+                      ? 'bg-[#0284c7]'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow transition ${
+                      userSettings?.pinLockEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('app_lock')}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/90 dark:bg-slate-800 border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-bold text-[#0369a1] dark:text-[#38bdf8] hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>{userSettings?.pinLockEnabled ? 'Manage PIN & Biometrics' : 'Set Up App Lock PIN'}</span>
+                </button>
+                {userSettings?.pinLockEnabled && (
+                  <button
+                    type="button"
+                    onClick={lockAppNow}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Lock App Now</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowLogoutConfirmModal(true)}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white/95 dark:bg-slate-800 border border-sky-300/80 dark:border-slate-700 text-xs font-bold text-[#0284c7] dark:text-[#38bdf8] hover:bg-sky-50 dark:hover:bg-slate-700 flex items-center gap-1.5 transition-colors"
+                  title="Lock current session and switch to or open a new PK Chat account"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>Switch / Open New Account</span>
+                </button>
+              </div>
+            </div>
+
             {/* WhatsApp-Exact Interactive Settings List */}
             <div
               aria-label="PK Chat Settings Directory"
@@ -2057,6 +2407,10 @@ export function SettingsAndBillingView() {
                 {
                   label: 'QR Code · Share & Scan Profile Code',
                   action: () => setQrModalTab('my_code'),
+                },
+                {
+                  label: `🔐 Locking (App Lock · ${userSettings?.pinLockEnabled ? 'Enabled' : 'Off'})`,
+                  action: () => setActiveScreen('app_lock'),
                 },
                 {
                   label: '🔑 Account (Profile, Country Phone, DOB & Face/Eye Recovery)',
@@ -2084,7 +2438,7 @@ export function SettingsAndBillingView() {
                       ?.scrollIntoView({ behavior: 'smooth', block: 'start' }),
                 },
                 {
-                  label: '💬 Business Auto-Reply (ஆட்டோ-ரிப்ளை செய்தி)',
+                  label: '💬 Business Auto-Reply',
                   action: () =>
                     document
                       .getElementById('auto-reply-settings-section')
@@ -3414,11 +3768,11 @@ export function SettingsAndBillingView() {
               </button>
               <button
                 type="button"
-                onClick={logoutUser}
-                className="px-4 py-2.5 rounded-xl border border-rose-300 dark:border-rose-900 text-rose-600 text-sm font-semibold flex items-center gap-2"
+                onClick={() => setShowLogoutConfirmModal(true)}
+                className="px-4 py-2.5 rounded-xl border border-rose-300 dark:border-rose-900 text-rose-600 text-sm font-semibold flex items-center gap-2 hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors"
               >
                 <LogOut className="w-4 h-4" />
-                <span>Secure Sign Out</span>
+                <span>Log Out</span>
               </button>
             </div>
           </div>
@@ -3681,6 +4035,40 @@ export function SettingsAndBillingView() {
               );
             })()}
 
+            <div className="p-3.5 rounded-2xl bg-[#eef8ff]/90 dark:bg-slate-950 border border-[#7dd3fc]/75 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-full bg-sky-100 dark:bg-sky-950/60 text-[#0284c7] dark:text-[#38bdf8] flex items-center justify-center shrink-0">
+                  <Lock className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-bold text-slate-900 dark:text-white">App Locking &amp; Account Switch</p>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {userSettings?.pinLockEnabled
+                      ? 'PIN Lock Enabled · Lock screen or switch account anytime'
+                      : 'Configure 4–6 digit PIN, biometrics, or switch account'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {userSettings?.pinLockEnabled && (
+                  <button
+                    type="button"
+                    onClick={lockAppNow}
+                    className="px-3 py-1.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white font-semibold"
+                  >
+                    Lock Now
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setActiveScreen('app_lock')}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-[#7dd3fc] dark:border-slate-700 text-[#0369a1] dark:text-[#38bdf8] font-semibold"
+                >
+                  Open App Lock
+                </button>
+              </div>
+            </div>
+
             <h3 className="text-sm font-bold pt-2">Trusted Devices ({userDevices.length})</h3>
             <div className="space-y-2">
               {userDevices.map((d) => (
@@ -3792,7 +4180,25 @@ export function SettingsAndBillingView() {
   if (activeScreen === 'app_lock') {
     return renderSettingsShell(
       <div className="p-4 lg:p-8 max-w-xl space-y-6">
-        <h1 className="text-2xl font-bold">App Lock &amp; Biometrics</h1>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsViewMode('hub');
+              setActiveScreen('profile');
+            }}
+            aria-label="Back to Settings"
+            className="w-[40px] h-[40px] rounded-full hover:bg-sky-200/60 dark:hover:bg-white/10 flex items-center justify-center text-[#0284C7] dark:text-[#38BDF8] shrink-0"
+          >
+            <ArrowLeft className="w-[22px] h-[22px]" />
+          </button>
+          <div>
+            <h1 className="text-2xl font-bold">App Locking &amp; Biometrics</h1>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Lock PK Chat with a PIN or biometrics, or switch to another account
+            </p>
+          </div>
+        </div>
         <div className="bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 rounded-3xl p-6 space-y-5 shadow-[0_8px_28px_rgba(2,132,199,0.12)]">
           <div className="flex items-center justify-between">
             <div>
@@ -3956,6 +4362,25 @@ export function SettingsAndBillingView() {
           </div>
 
           {pinMsg && <p className="text-xs text-[#0284c7] dark:text-[#38bdf8]">{pinMsg}</p>}
+
+          <div className="pt-4 border-t border-[#bae6fd]/70 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-bold text-slate-900 dark:text-white">
+                Switch / Open New Account
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Safely lock this session and sign in or create another PK Chat account.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowLogoutConfirmModal(true)}
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-white/95 dark:bg-slate-800 border border-[#7dd3fc] dark:border-slate-700 hover:bg-sky-50 dark:hover:bg-slate-700 text-[#0284c7] dark:text-[#38bdf8] text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>Log Out / Switch Account</span>
+            </button>
+          </div>
         </div>
       </div>
     );

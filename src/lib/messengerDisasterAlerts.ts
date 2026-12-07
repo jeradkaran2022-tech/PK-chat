@@ -482,7 +482,7 @@ export function mapSupabaseDisasterAlertRow(
 
 /**
  * Fetches verified, active, non-expired emergency alerts from Supabase `public.disaster_alerts`
- * (project: pkchat calls / qhyicdzlwtfhpacglxfs).
+ * (project: pkchat calls / qhyicdzlwtfhpaeglxfs).
  */
 export async function fetchSupabaseDisasterAlerts(): Promise<MessengerDisasterAlertItem[]> {
   try {

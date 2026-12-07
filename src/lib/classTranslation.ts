@@ -120,7 +120,10 @@ export function evaluateSameLanguagePassThrough(
 
 export function buildClassMeetingUrl(roomId: string): string {
   const safeId = sanitizeClassRoomId(roomId);
-  return `https://pkchat.app/class/${safeId}`;
+  if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+    return `${window.location.origin}/?liveRoom=${encodeURIComponent(safeId)}`;
+  }
+  return `https://pkchat.app/?liveRoom=${encodeURIComponent(safeId)}`;
 }
 
 export function sanitizeClassRoomId(raw?: string | null): string {
@@ -136,6 +139,7 @@ export function sanitizeClassRoomId(raw?: string | null): string {
 
 /**
  * Extracts a Class Room ID from either:
+ * - https://<origin>/?liveRoom=<roomId>
  * - https://pkchat.app/class/<roomId>
  * - pkchat://class/<roomId>
  * - /class/<roomId>
@@ -147,7 +151,7 @@ export function parseClassRoomFromInput(input?: string | null): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
 
-  const queryMatch = trimmed.match(/[?&](?:classRoom|room|class)=([^&#]+)/i);
+  const queryMatch = trimmed.match(/[?&](?:liveRoom|classRoom|room|class)=([^&#]+)/i);
   if (queryMatch?.[1]) {
     return sanitizeClassRoomId(decodeURIComponent(queryMatch[1]));
   }

@@ -95,7 +95,21 @@ import {
   buildRtcPeerConfiguration,
   waitForIceGatheringComplete,
 } from '../lib/webrtcConfig';
+import {
+  acquireCrystalClearMediaStream,
+  attachPeerAutoReconnect,
+  stopAndReleaseMediaStream,
+} from '../lib/mediaCallEngine';
+import {
+  ENABLE_QA_BOT,
+  QA_BOT_NAME,
+  QA_BOT_PHONE,
+  QaBotCallLoopbackSession,
+  createQaBotLoopbackCallMedia,
+  isQaBotTarget,
+} from '../lib/qaTestBot';
 import { resolveOrderedCallParticipants } from '../lib/callSignaling';
+import { isValidVerifiedPhone } from '../lib/phoneAuth';
 import { LiveCallTurnEntry, SpeakingSpeedOption } from '../types/pkchat';
 
 const ACCENT_HINTS = [
@@ -113,11 +127,27 @@ function sanitizeCallLabel(raw?: string | null): string {
   return trimmed;
 }
 
+function sanitizeCallPhone(raw?: string | null): string {
+  const trimmed = (raw || '').trim();
+  if (
+    !trimmed ||
+    trimmed.includes('@') ||
+    trimmed === 'PK Chat Secure Line' ||
+    trimmed === 'PK Chat Member'
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
 export function CallsView() {
   const {
     activeScreen,
     setActiveScreen,
     userProfile,
+    userAccount,
+    supabaseUser,
+    firebaseUser,
     languagePref,
     updatePreferredLanguage,
     callRecords,
@@ -312,6 +342,9 @@ export function CallsView() {
   const isUnmountedRef = useRef(false);
   const audioChunksRef = useRef<Blob[]>([]);
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const peerReconnectDetachRef = useRef<(() => void) | null>(null);
+  const qaBotLoopbackRef = useRef<QaBotCallLoopbackSession | null>(null);
+  const qaBotRingTimerRef = useRef<number | null>(null);
   const sessionCallIdRef = useRef<string | null>(null);
   const iceUnsubRef = useRef<(() => void) | null>(null);
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
@@ -1341,29 +1374,53 @@ export function CallsView() {
     stopCallRecording();
     stopContinuousSpeechRecognition();
     stopTrickleIceSync();
+    if (qaBotRingTimerRef.current !== null) {
+      window.clearTimeout(qaBotRingTimerRef.current);
+      qaBotRingTimerRef.current = null;
+    }
+    if (qaBotLoopbackRef.current) {
+      try {
+        qaBotLoopbackRef.current.cleanup();
+      } catch {
+        // ignore loopback cleanup error
+      }
+      qaBotLoopbackRef.current = null;
+    }
+    if (peerReconnectDetachRef.current) {
+      try {
+        peerReconnectDetachRef.current();
+      } catch {
+        // ignore reconnect detach error
+      }
+      peerReconnectDetachRef.current = null;
+    }
     if (screenFallbackTimerRef.current !== null) {
       window.clearInterval(screenFallbackTimerRef.current);
       screenFallbackTimerRef.current = null;
     }
-    screenStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    stopAndReleaseMediaStream(screenStreamRef.current);
     screenStreamRef.current = null;
     setIsScreenSharing(false);
     setScreenShareFallbackActive(false);
-    streamRef.current?.getTracks().forEach((tr) => tr.stop());
+    stopAndReleaseMediaStream(streamRef.current, localVideoRef.current, overlayVideoRef.current);
     streamRef.current = null;
-    remoteStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    stopAndReleaseMediaStream(remoteStreamRef.current, remoteVideoRef.current, remoteAudioRef.current);
     remoteStreamRef.current = null;
     setHasRemoteVideo(false);
-    if (remoteAudioRef.current) {
-      remoteAudioRef.current.srcObject = null;
-    }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = null;
-    }
-    recorderOwnStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+    stopAndReleaseMediaStream(recorderOwnStreamRef.current);
     recorderOwnStreamRef.current = null;
-    pcRef.current?.close();
-    pcRef.current = null;
+    if (pcRef.current) {
+      try {
+        pcRef.current.onicecandidate = null;
+        pcRef.current.ontrack = null;
+        pcRef.current.oniceconnectionstatechange = null;
+        pcRef.current.onconnectionstatechange = null;
+        pcRef.current.close();
+      } catch {
+        // ignore close error
+      }
+      pcRef.current = null;
+    }
     awaitingInitialOfferCallIdRef.current = null;
     audioQueueRef.current?.stopAll();
     sentenceBufferRef.current?.reset();
@@ -1538,8 +1595,8 @@ export function CallsView() {
   const lastSentAnswerSdpRef = useRef<string | null>(null);
   const lastAppliedAnswerSdpRef = useRef<string | null>(null);
 
-  // Requests Android runtime permissions automatically and acquires audio/video tracks
-  // with progressive fallback so calls still connect smoothly even if HD constraints or camera fail.
+  // Requests Android runtime permissions automatically and acquires crystal-clear AEC/NS/AGC audio
+  // + adaptive HD video tracks with progressive fallback so repeated calls never fail.
   const acquireCallMediaStream = useCallback(
     async (
       wantVideo: boolean,
@@ -1555,83 +1612,28 @@ export function CallsView() {
       }
 
       const permCheck = await ensureFeaturePermissions(wantVideo ? 'call_video' : 'call_audio');
-      const conn = (navigator as unknown as { connection?: { effectiveType?: string } }).connection;
-      const effective = conn?.effectiveType;
-      const adaptiveLowBw =
-        lowBandwidth || effective === '2g' || effective === 'slow-2g';
-
-      const primaryVideo: MediaTrackConstraints | boolean =
-        wantVideo && !adaptiveLowBw
-          ? effective === '3g'
-            ? {
-                facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
-                width: { ideal: 640 },
-                height: { ideal: 480 },
-                frameRate: { ideal: 24, max: 30 },
-              }
-            : {
-                facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
-                width: { ideal: 1280, min: 640 },
-                height: { ideal: 720, min: 480 },
-                frameRate: { ideal: 24, max: 30 },
-              }
-          : false;
-
-      const audioConstraints: MediaTrackConstraints = {
+      const result = await acquireCrystalClearMediaStream({
+        wantVideo,
+        wantAudio: true,
+        facingMode: facing === 'front' ? 'user' : 'environment',
+        lowBandwidth,
         noiseSuppression: noiseReduction,
-        echoCancellation: true,
-        autoGainControl: true,
-      };
+        retryDelayMs: 180,
+      });
 
-      const attempts: MediaStreamConstraints[] = [
-        { audio: audioConstraints, video: primaryVideo },
-      ];
-      if (wantVideo) {
-        attempts.push({
-          audio: audioConstraints,
-          video: {
-            facingMode: { ideal: facing === 'front' ? 'user' : 'environment' },
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-            frameRate: { ideal: 24, max: 30 },
-          },
-        });
-        attempts.push({ audio: true, video: true });
-        attempts.push({ audio: true, video: false });
-      } else {
-        attempts.push({ audio: true, video: false });
-      }
-
-      let lastErr: unknown = null;
-      for (let i = 0; i < attempts.length; i += 1) {
-        try {
-          const stream = await navigator.mediaDevices.getUserMedia(attempts[i]);
-          return {
-            stream,
-            errorMessage:
-              wantVideo && stream.getVideoTracks().length === 0
-                ? 'Camera unavailable — connected with voice audio.'
-                : null,
-          };
-        } catch (err) {
-          lastErr = err;
-          // Brief pause on first failure in case Android WebView just finished granting runtime permission
-          if (i === 0) {
-            await new Promise((resolve) => window.setTimeout(resolve, 180));
-            try {
-              const retried = await navigator.mediaDevices.getUserMedia(attempts[0]);
-              return { stream: retried, errorMessage: null };
-            } catch (retryErr) {
-              lastErr = retryErr;
-            }
-          }
-        }
+      if (result.stream) {
+        return {
+          stream: result.stream,
+          errorMessage: result.degradedToAudioOnly
+            ? 'Camera unavailable — connected with crystal-clear voice audio.'
+            : null,
+        };
       }
 
       const fallbackMessage =
         permCheck.nativeAndroid && !permCheck.granted && permCheck.deniedMessage
           ? permCheck.deniedMessage
-          : formatMediaPermissionError(lastErr, wantVideo ? 'camera_and_mic' : 'microphone');
+          : formatMediaPermissionError(result.lastError, wantVideo ? 'camera_and_mic' : 'microphone');
       return { stream: null, errorMessage: fallbackMessage };
     },
     [lowBandwidth, noiseReduction]
@@ -1649,6 +1651,8 @@ export function CallsView() {
       try {
         awaitingInitialOfferCallIdRef.current = null;
         stopTrickleIceSync();
+        peerReconnectDetachRef.current?.();
+        peerReconnectDetachRef.current = null;
         pcRef.current?.close();
         const pc = new RTCPeerConnection(buildRtcPeerConfiguration());
         pcRef.current = pc;
@@ -1663,8 +1667,8 @@ export function CallsView() {
             queuedLocalIceRef.current.push(candInit);
           }
         };
-        pc.oniceconnectionstatechange = () => {
-          if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        peerReconnectDetachRef.current = attachPeerAutoReconnect(pc, {
+          onConnected: () => {
             stopOutgoingRingbackLoop();
             setCallState('active');
             setCallPhase('connected');
@@ -1672,14 +1676,14 @@ export function CallsView() {
             if (remoteAudioRef.current) {
               remoteAudioRef.current.play().catch(() => {});
             }
-          } else if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
-            try {
-              pc.restartIce();
-            } catch {
-              // ignore if peer already closed
-            }
-          }
-        };
+          },
+          onReconnecting: () => {
+            setCallStatusLabel('Calling...');
+          },
+          onReconnected: () => {
+            setCallStatusLabel('Connected');
+          },
+        });
         startTrickleIceSync(callId, calleeParticipants, pc);
         if (localStream) {
           localStream.getTracks().forEach((track) => pc.addTrack(track, localStream));
@@ -2087,15 +2091,128 @@ export function CallsView() {
   ) => {
     const targetIsVideo = callTypeOverride ? callTypeOverride === 'video' : isVideo;
     setMediaError(null);
-    const resolvedNumber = targetOverride?.number || dialNumber.trim() || 'PK Chat Secure Line';
-    let resolvedLabel = targetOverride?.label || (dialNumber.trim() || userProfile?.fullName || 'PK Chat Contact');
-    const cleanDigits = resolvedNumber.replace(/\D/g, '');
-    const initials =
-      cleanDigits.length >= 2
-        ? cleanDigits.slice(-2)
-        : resolvedLabel.trim().slice(0, 2).toUpperCase() || 'PK';
 
-    // 1. Resolve target Firebase UID reliably across explicit UID, saved contacts, directory, and phone_directory
+    // Removable PK QA Bot Solo Loopback Call (gated behind ENABLE_QA_BOT = true)
+    const rawDirectAttempt = (targetOverride?.number || dialNumber.trim() || '').trim();
+    if (
+      ENABLE_QA_BOT &&
+      isQaBotTarget(targetOverride?.targetUid, rawDirectAttempt)
+    ) {
+      stopMediaTracks();
+      if (targetIsVideo) {
+        setActiveScreen('video_call');
+        setSpeakerOn(true);
+        setRingbackSpeakerMode(true);
+      } else {
+        setActiveScreen('audio_call');
+      }
+      setActiveDialedTarget({
+        label: targetOverride?.label || QA_BOT_NAME,
+        number: QA_BOT_PHONE,
+        initials: 'QA',
+        onlineStatus: 'online',
+        lastSeenText: 'QA Loopback Bot · Ready',
+        country: 'Global QA',
+      });
+      setIsLocalPreview(true);
+      setShowDialPad(false);
+      setShowCaptionsInOverlay(!targetIsVideo);
+      setCallPhase('ringing');
+      setCallStatusLabel('Ringing...');
+      setShowCallOverlay(true);
+      setDurationSec(0);
+      setCallState('connecting');
+      setCameraOff(!targetIsVideo);
+      const activeFacing: 'front' | 'back' = 'front';
+      setCameraFacing(activeFacing);
+      setAndroidCallAudioMode(true, targetIsVideo || speakerOn);
+
+      const acquired = await acquireCallMediaStream(targetIsVideo, activeFacing);
+      if (acquired.stream) {
+        streamRef.current = acquired.stream;
+        if (localVideoRef.current && targetIsVideo) {
+          localVideoRef.current.muted = true;
+          localVideoRef.current.srcObject = acquired.stream;
+          localVideoRef.current.play().catch(() => {});
+        }
+        if (overlayVideoRef.current && targetIsVideo) {
+          overlayVideoRef.current.muted = true;
+          overlayVideoRef.current.srcObject = acquired.stream;
+          overlayVideoRef.current.play().catch(() => {});
+        }
+      } else if (acquired.errorMessage) {
+        setMediaError(`QA Bot Local Note: ${acquired.errorMessage}`);
+      }
+
+      qaBotRingTimerRef.current = window.setTimeout(() => {
+        qaBotRingTimerRef.current = null;
+        if (isUnmountedRef.current) return;
+        stopOutgoingRingbackLoop();
+        const loopback = createQaBotLoopbackCallMedia(targetIsVideo);
+        qaBotLoopbackRef.current = loopback;
+        remoteStreamRef.current = loopback.remoteStream;
+        const hasSyntheticVideo = loopback.remoteStream.getVideoTracks().length > 0;
+        setHasRemoteVideo(targetIsVideo && hasSyntheticVideo);
+
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = loopback.remoteStream;
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = speakerOnRef.current ? 1.0 : 0.72;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+        if (remoteVideoRef.current && hasSyntheticVideo) {
+          remoteVideoRef.current.srcObject = loopback.remoteStream;
+          remoteVideoRef.current.muted = true;
+          remoteVideoRef.current.play().catch(() => {});
+        }
+        setCallPhase('connected');
+        setCallStatusLabel('Connected');
+        setCallState('active');
+      }, 900);
+      return;
+    }
+
+    // 0. Phone-First Calling Rule: caller must have a verified phone number (never route via email)
+    const rawCallerPhone = sanitizeCallPhone(
+      userAccount?.phoneNumber || supabaseUser?.phone || firebaseUser?.phoneNumber || ''
+    );
+    if (!isValidVerifiedPhone(rawCallerPhone)) {
+      stopRingingLoop();
+      stopOutgoingRingbackLoop();
+      setIsLocalPreview(false);
+      setCallPhase('idle');
+      setCallStatusLabel('Idle');
+      setShowCallOverlay(false);
+      setCallState('idle');
+      setMediaError(
+        'Phone-First Calling: Please complete phone number verification before placing voice or video calls. Email-based calling is disabled.'
+      );
+      return;
+    }
+
+    const rawAttemptedInput = (targetOverride?.number || dialNumber.trim() || '').trim();
+    if (rawAttemptedInput.includes('@')) {
+      stopRingingLoop();
+      stopOutgoingRingbackLoop();
+      setIsLocalPreview(false);
+      setCallPhase('idle');
+      setCallStatusLabel('Idle');
+      setShowCallOverlay(false);
+      setCallState('idle');
+      setShowDialPad(true);
+      setMediaError(
+        'PK Chat calls connect strictly via verified phone numbers — calling via email addresses is not allowed.'
+      );
+      return;
+    }
+
+    let resolvedNumber = sanitizeCallPhone(rawAttemptedInput);
+    let resolvedLabel = sanitizeCallLabel(
+      targetOverride?.label || (resolvedNumber || 'PK Chat Contact')
+    );
+    let cleanDigits = resolvedNumber.replace(/\D/g, '');
+
+    // 1. Resolve target UID reliably across explicit UID, saved contacts, directory, and phone_directory
     let resolvedTargetUid = targetOverride?.targetUid;
     let matchedProfile = resolvedTargetUid
       ? directoryProfiles.find((p) => p.uid === resolvedTargetUid)
@@ -2109,13 +2226,22 @@ export function CallsView() {
       resolvedTargetUid = matchedProfile.uid;
     }
 
+    const matchedContactByUid = resolvedTargetUid
+      ? contacts.find((c) => c.contactUid === resolvedTargetUid)
+      : undefined;
+
+    if (!resolvedNumber && matchedContactByUid?.phoneMasked) {
+      resolvedNumber = sanitizeCallPhone(matchedContactByUid.phoneMasked);
+      cleanDigits = resolvedNumber.replace(/\D/g, '');
+    }
+
     if (!resolvedTargetUid && cleanDigits.length >= 6) {
       const contactByPhone = contacts.find(
         (c) => (c.phoneMasked || '').replace(/\D/g, '').slice(-7) === cleanDigits.slice(-7)
       );
       if (contactByPhone && contactByPhone.contactUid !== userProfile?.uid) {
         resolvedTargetUid = contactByPhone.contactUid;
-        if (!targetOverride?.label) resolvedLabel = contactByPhone.displayName;
+        if (!targetOverride?.label) resolvedLabel = sanitizeCallLabel(contactByPhone.displayName);
       }
     }
 
@@ -2125,7 +2251,7 @@ export function CallsView() {
         if (phoneMatch && phoneMatch.userId !== userProfile?.uid) {
           resolvedTargetUid = phoneMatch.userId;
           if (!targetOverride?.label || resolvedLabel === resolvedNumber) {
-            resolvedLabel = phoneMatch.fullName || resolvedLabel;
+            resolvedLabel = sanitizeCallLabel(phoneMatch.fullName || resolvedLabel);
           }
           matchedProfile = directoryProfiles.find((p) => p.uid === phoneMatch.userId) || matchedProfile;
         }
@@ -2138,6 +2264,10 @@ export function CallsView() {
     if (!resolvedTargetUid && cleanDigits.length >= 6) {
       resolvedTargetUid = `phone_${cleanDigits.slice(-15)}`;
     }
+
+    const firstRemoteParticipantUid =
+      resolvedTargetUid ||
+      targetOverride?.participantIds?.find((id) => Boolean(id) && id !== myUid);
 
     const hasRemoteParticipant =
       Boolean(resolvedTargetUid && resolvedTargetUid !== myUid) ||
@@ -2154,9 +2284,46 @@ export function CallsView() {
       setInviteFeedback(null);
       setUnregisteredDialTarget(null);
       setShowDialPad(true);
-      setMediaError('Enter a valid phone number or select a PK Chat contact to start a call.');
+      setMediaError('Enter a verified phone number or select a PK Chat contact to start a call.');
       return;
     }
+
+    // Fetch remote profile from Supabase public.profiles early so we verify their phone & understand language
+    const remoteProfile = await fetchProfileFromSupabase({
+      uid: firstRemoteParticipantUid,
+      phoneNumber: isValidVerifiedPhone(resolvedNumber) ? resolvedNumber : undefined,
+    }).catch(() => null);
+
+    if (!isValidVerifiedPhone(resolvedNumber) && remoteProfile?.phoneNumber) {
+      const fetchedPhone = sanitizeCallPhone(remoteProfile.phoneNumber);
+      if (isValidVerifiedPhone(fetchedPhone)) {
+        resolvedNumber = fetchedPhone;
+        cleanDigits = resolvedNumber.replace(/\D/g, '');
+      }
+    }
+
+    // Strict Phone-First Guard: block calls if recipient does not have a valid verified phone number
+    if (!isValidVerifiedPhone(resolvedNumber)) {
+      stopRingingLoop();
+      stopOutgoingRingbackLoop();
+      setIsLocalPreview(false);
+      setCallPhase('idle');
+      setCallStatusLabel('Idle');
+      setShowCallOverlay(false);
+      setCallState('idle');
+      setInviteFeedback(null);
+      setUnregisteredDialTarget(null);
+      setShowDialPad(true);
+      setMediaError(
+        'Cannot place call: recipient does not have a verified phone number. PK Chat calls use verified phone numbers only (never email accounts).'
+      );
+      return;
+    }
+
+    const initials =
+      cleanDigits.length >= 2
+        ? cleanDigits.slice(-2)
+        : resolvedLabel.trim().slice(0, 2).toUpperCase() || 'PK';
 
     setUnregisteredDialTarget(null);
     setInviteFeedback(null);
@@ -2187,7 +2354,7 @@ export function CallsView() {
       initials,
       onlineStatus: resolvedOnlineStatus,
       lastSeenText,
-      country: matchedProfile?.country,
+      country: remoteProfile?.country || matchedProfile?.country,
     });
     setCallStatusLabel(callEval.label === 'Offline' ? 'Offline' : 'Calling...');
 
@@ -2257,9 +2424,12 @@ export function CallsView() {
       if (stream) {
         streamRef.current = stream;
         if (localVideoRef.current && targetIsVideo) {
+          localVideoRef.current.muted = true;
           localVideoRef.current.srcObject = stream;
+          localVideoRef.current.play().catch(() => {});
         }
         if (overlayVideoRef.current && targetIsVideo) {
+          overlayVideoRef.current.muted = true;
           overlayVideoRef.current.srcObject = stream;
           overlayVideoRef.current.play().catch(() => {});
         }
@@ -2267,6 +2437,8 @@ export function CallsView() {
 
       if (typeof RTCPeerConnection !== 'undefined') {
         stopTrickleIceSync();
+        peerReconnectDetachRef.current?.();
+        peerReconnectDetachRef.current = null;
         pcRef.current?.close();
         const pc = new RTCPeerConnection(buildRtcPeerConfiguration());
         attachRemoteTracksToPeerConnection(pc);
@@ -2290,28 +2462,15 @@ export function CallsView() {
             remoteAudioRef.current.play().catch(() => {});
           }
         };
-        pc.oniceconnectionstatechange = () => {
-          if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
-            markPeerConnected();
-          } else if (pc.iceConnectionState === 'failed' && typeof pc.restartIce === 'function') {
-            try {
-              pc.restartIce();
-            } catch {
-              // ignore if peer closed
-            }
-          }
-        };
-        pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'connected') {
-            markPeerConnected();
-          } else if (pc.connectionState === 'failed' && typeof pc.restartIce === 'function') {
-            try {
-              pc.restartIce();
-            } catch {
-              // ignore if peer closed
-            }
-          }
-        };
+        peerReconnectDetachRef.current = attachPeerAutoReconnect(pc, {
+          onConnected: markPeerConnected,
+          onReconnecting: () => {
+            setCallStatusLabel('Calling...');
+          },
+          onReconnected: () => {
+            setCallStatusLabel('Connected');
+          },
+        });
         if (stream && stream.getTracks().length > 0) {
           stream.getTracks().forEach((t) => pc.addTrack(t, stream));
         } else if (typeof pc.addTransceiver === 'function') {
@@ -2372,11 +2531,6 @@ export function CallsView() {
         setRemoteLangSynced(true);
       }
 
-      const remoteProfile = await fetchProfileFromSupabase({
-        uid: resolvedTargetUid,
-        phoneNumber:
-          resolvedNumber && resolvedNumber !== 'PK Chat Secure Line' ? resolvedNumber : undefined,
-      }).catch(() => null);
       if (remoteProfile?.preferredLanguage && findWorldLanguage(remoteProfile.preferredLanguage, WORLD_LANGUAGES_CATALOG)) {
         resolvedRemoteLang = remoteProfile.preferredLanguage;
         setSpeakerBLangCode(resolvedRemoteLang);
@@ -2392,8 +2546,7 @@ export function CallsView() {
         targetLanguage: resolvedRemoteLang,
         offerSdp,
         targetName: sanitizeCallLabel(resolvedLabel),
-        targetPhone:
-          resolvedNumber && resolvedNumber !== 'PK Chat Secure Line' ? resolvedNumber : undefined,
+        targetPhone: resolvedNumber,
       });
       sessionCallIdRef.current = createdCall.callId;
       setCallStatusLabel('Ringing...');
@@ -2432,6 +2585,7 @@ export function CallsView() {
     dialNumber,
     directoryProfiles,
     emergencyContacts,
+    firebaseUser?.phoneNumber,
     intentionalDataOff,
     isVideo,
     lookupUserByPhone,
@@ -2443,6 +2597,9 @@ export function CallsView() {
     startTrickleIceSync,
     stopMediaTracks,
     stopTrickleIceSync,
+    supabaseUser?.phone,
+    userAccount?.phoneNumber,
+    userProfile?.country,
     userProfile?.fullName,
     userProfile?.uid,
   ]);
@@ -2474,7 +2631,7 @@ export function CallsView() {
       void handleStartLiveCallRef.current(
         {
           label: sanitizeCallLabel(detail.targetName),
-          number: detail.targetPhone?.trim() || 'PK Chat Secure Line',
+          number: sanitizeCallPhone(detail.targetPhone),
           targetUid: detail.targetUid,
           participantIds: detail.participantIds,
         },
@@ -3911,10 +4068,12 @@ export function CallsView() {
                 const isMissed = !isOutgoing && rec.status === 'ended' && (rec.durationSeconds || 0) === 0;
                 const peerUid = rec.participantIds.find((id) => id !== userProfile?.uid);
                 const peerProf = peerUid ? directoryProfiles.find((p) => p.uid === peerUid) : undefined;
-                const displayName = isOutgoing
-                  ? rec.targetName || peerProf?.fullName || rec.targetPhone || 'PK Chat Contact'
-                  : rec.callerName || peerProf?.fullName || rec.callerPhone || 'PK Chat Caller';
-                const peerPhone = isOutgoing ? rec.targetPhone : rec.callerPhone;
+                const peerPhone = sanitizeCallPhone(isOutgoing ? rec.targetPhone : rec.callerPhone);
+                const displayName = sanitizeCallLabel(
+                  isOutgoing
+                    ? rec.targetName || peerProf?.fullName || peerPhone || 'PK Chat Contact'
+                    : rec.callerName || peerProf?.fullName || peerPhone || 'PK Chat Caller'
+                );
                 const timeLabel = rec.createdAt
                   ? new Date(
                       typeof rec.createdAt === 'string'
@@ -3956,6 +4115,7 @@ export function CallsView() {
                             />
                           )}
                           <span className="truncate">
+                            {peerPhone ? `${peerPhone} · ` : ''}
                             {timeLabel}
                             {rec.durationSeconds > 0
                               ? ` · ${Math.floor(rec.durationSeconds / 60)}:${String(rec.durationSeconds % 60).padStart(2, '0')}`
@@ -3973,7 +4133,7 @@ export function CallsView() {
                           void handleStartLiveCall(
                             {
                               label: displayName,
-                              number: peerPhone || 'PK Chat Secure Line',
+                              number: peerPhone,
                               targetUid: peerUid,
                             },
                             'audio'
@@ -3992,7 +4152,7 @@ export function CallsView() {
                           void handleStartLiveCall(
                             {
                               label: displayName,
-                              number: peerPhone || 'PK Chat Secure Line',
+                              number: peerPhone,
                               targetUid: peerUid,
                             },
                             'video'
@@ -4355,10 +4515,10 @@ export function CallsView() {
             </div>
           )}
 
-          {/* WhatsApp Numeric Dial Pad (0-9, *, #) + Large Green Call Button */}
+          {/* WhatsApp-Exact Numeric Dial Pad (0-9, *, #) + Centered Call Button for Phone & Chromebook */}
           {dialerPickerTab === 'keypad' && (
           <>
-          <div className="max-w-[280px] mx-auto grid grid-cols-3 gap-y-3 gap-x-4 place-items-center py-1">
+          <div className="w-full max-w-[292px] mx-auto grid grid-cols-3 gap-y-3.5 gap-x-5 place-items-center py-1.5">
             {[
               { d: '1', sub: '' },
               { d: '2', sub: 'ABC' },
@@ -4380,13 +4540,13 @@ export function CallsView() {
                 onDoubleClick={() => {
                   if (digit === '0') setDialNumber((n) => `${n.slice(0, -1)}+`.slice(0, 20));
                 }}
-                className="w-[68px] h-[68px] rounded-full pk-marble-key dark:bg-[#202C33] dark:border-[#2A3942] dark:hover:bg-[#2A3942] hover:brightness-105 flex flex-col items-center justify-center text-[#0C2D48] dark:text-[#E9EDEF] transition-transform active:scale-95"
+                className="w-[70px] h-[70px] sm:w-[72px] sm:h-[72px] rounded-full pk-marble-key dark:bg-[#202C33] dark:border-[#2A3942] dark:hover:bg-[#2A3942] hover:brightness-105 flex flex-col items-center justify-center text-[#0C2D48] dark:text-[#E9EDEF] transition-transform active:scale-95 shadow-xs"
               >
-                <span className="text-[24px] font-semibold leading-none">
+                <span className="text-[26px] font-semibold leading-none tabular-nums">
                   {digit}
                 </span>
                 {sub && (
-                  <span className="text-[11px] font-semibold tracking-wider text-[#0369A1]/75 dark:text-[#8696A0] mt-1 leading-none">
+                  <span className="text-[10px] font-bold tracking-[0.14em] text-[#0369A1]/80 dark:text-[#8696A0] mt-1 leading-none">
                     {sub}
                   </span>
                 )}
@@ -4394,8 +4554,8 @@ export function CallsView() {
             ))}
           </div>
 
-          {/* Centered 60px x 60px Sky-Blue Glass Call Button flanked by Video Call & Message */}
-          <div className="max-w-[280px] mx-auto grid grid-cols-3 items-center justify-items-center pt-1">
+          {/* Centered 64px x 64px Call Button flanked by Video Call & Message */}
+          <div className="w-full max-w-[292px] mx-auto grid grid-cols-3 items-center justify-items-center pt-1.5 pb-1">
             <button
               type="button"
               onClick={() => {
@@ -4409,7 +4569,7 @@ export function CallsView() {
               }}
               aria-label="Start Video Call"
               title="Video Call"
-              className="w-12 h-12 rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 border border-sky-200/70 dark:border-white/10 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-xs transition-transform active:scale-95"
+              className="w-[52px] h-[52px] rounded-full bg-sky-50 dark:bg-[#202C33] hover:bg-sky-100 border border-sky-200/70 dark:border-white/10 text-[#0284C7] dark:text-[#38BDF8] flex items-center justify-center shadow-xs transition-transform active:scale-95"
             >
               <Video className="w-[22px] h-[22px]" />
             </button>
@@ -4428,7 +4588,7 @@ export function CallsView() {
               }}
               aria-label="Start Voice Call"
               title="Call"
-              className="w-[60px] h-[60px] rounded-full pk-sky-glass-btn flex items-center justify-center transition-transform active:scale-95"
+              className="w-[64px] h-[64px] rounded-full pk-sky-glass-btn flex items-center justify-center shadow-md transition-transform active:scale-95"
             >
               <Phone className="w-7 h-7" />
             </button>
@@ -4648,10 +4808,11 @@ export function CallsView() {
                           void handleStartLiveCall(
                             {
                               label: sanitizeCallLabel(contact.displayName),
-                              number:
+                              number: sanitizeCallPhone(
                                 savedMatch?.phone ||
-                                dialNumber.trim() ||
-                                'PK Chat Secure Line',
+                                contact.phoneMasked ||
+                                dialNumber.trim()
+                              ),
                               targetUid: contact.contactUid,
                               onlineStatus: isContactOnline ? 'online' : 'offline',
                             },
@@ -4677,10 +4838,11 @@ export function CallsView() {
                           void handleStartLiveCall(
                             {
                               label: sanitizeCallLabel(contact.displayName),
-                              number:
+                              number: sanitizeCallPhone(
                                 savedMatch?.phone ||
-                                dialNumber.trim() ||
-                                'PK Chat Secure Line',
+                                contact.phoneMasked ||
+                                dialNumber.trim()
+                              ),
                               targetUid: contact.contactUid,
                               onlineStatus: isContactOnline ? 'online' : 'offline',
                             },

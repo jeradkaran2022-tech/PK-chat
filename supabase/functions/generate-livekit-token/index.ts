@@ -1,11 +1,11 @@
 // Supabase Edge Function: generate-livekit-token
-// Project: pkchat calls (https://qhyicdzlwtfhpacglxfs.supabase.co)
+// Project: pkchat calls (https://qhyicdzlwtfhpaeglxfs.supabase.co)
 // Generates a short-lived LiveKit AccessToken JWT using server-side secrets only.
 //
 // Required Supabase secrets:
-//   supabase secrets set LIVEKIT_API_KEY=... LIVEKIT_API_SECRET=... LIVEKIT_URL=wss://your-project.livekit.cloud --project-ref qhyicdzlwtfhpacglxfs
+//   supabase secrets set LIVEKIT_API_KEY=... LIVEKIT_API_SECRET=... LIVEKIT_URL=wss://your-project.livekit.cloud --project-ref qhyicdzlwtfhpaeglxfs
 // Deploy command:
-//   supabase functions deploy generate-livekit-token --project-ref qhyicdzlwtfhpacglxfs
+//   supabase functions deploy generate-livekit-token --project-ref qhyicdzlwtfhpaeglxfs
 
 declare const Deno: {
   env: {

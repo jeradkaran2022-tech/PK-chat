@@ -8,6 +8,7 @@ export type FullScreenEffectType =
   | 'rain'
   | 'sunrise'
   | 'night'
+  | 'plane'
   | 'arrive'
   | 'hearts'
   | 'confetti'
@@ -203,7 +204,11 @@ export const THREE_D_LIVE_EMOJIS: Array<{
   label: string;
   effect?: FullScreenEffectType;
 }> = [
-  { emoji: '🌧️', label: 'Rain Glass', effect: 'rain' },
+  { emoji: '✈️', label: 'Plane Flight', effect: 'plane' },
+  { emoji: '🛫', label: 'Takeoff', effect: 'plane' },
+  { emoji: '🛬', label: 'Landing', effect: 'plane' },
+  { emoji: '🌧️', label: 'Rain Water', effect: 'rain' },
+  { emoji: '💧', label: 'Water Drop', effect: 'rain' },
   { emoji: '🌦️', label: 'Sun Rain', effect: 'rain' },
   { emoji: '⛈️', label: 'Thunder Rain', effect: 'rain' },
   { emoji: '🌅', label: 'Good Morning', effect: 'sunrise' },
@@ -212,9 +217,8 @@ export const THREE_D_LIVE_EMOJIS: Array<{
   { emoji: '🌌', label: 'Starry Night', effect: 'night' },
   { emoji: '😴', label: 'Sweet Dreams', effect: 'night' },
   { emoji: '🌟', label: 'Starlight', effect: 'night' },
-  { emoji: '✨', label: 'Night Sparkle', effect: 'night' },
-  { emoji: '🚗', label: 'வந்தேன் Car', effect: 'arrive' },
-  { emoji: '❤️', label: '3D Heart', effect: 'hearts' },
+  { emoji: '🚗', label: 'On the way', effect: 'arrive' },
+  { emoji: '🩵', label: 'PK I love you', effect: 'hearts' },
   { emoji: '😘', label: 'Kiss Blow', effect: 'hearts' },
   { emoji: '🎂', label: 'Birthday Cake', effect: 'confetti' },
   { emoji: '🎉', label: 'Confetti Party', effect: 'confetti' },
@@ -223,8 +227,7 @@ export const THREE_D_LIVE_EMOJIS: Array<{
   { emoji: '🚀', label: 'Rocket Launch', effect: 'sparks' },
   { emoji: '❄️', label: 'Snowfall', effect: 'weather' },
   { emoji: '😂', label: 'Joy Laugh' },
-  { emoji: '🖕', label: 'Middle Finger' },
-  { emoji: '🙏', label: 'Vanakkam' },
+  { emoji: '🙏', label: 'Warm Thanks' },
   { emoji: '👏', label: 'Bravo Clap' },
   { emoji: '👍', label: 'Thumbs Up' },
 ];
@@ -240,60 +243,67 @@ export const FULL_SCREEN_EFFECT_CONFIG: Record<
   }
 > = {
   rain: {
-    title: 'Realistic Rain & Water Glass',
+    title: '3D Water & Rain Glass',
     particles: ['💧', '🌧️'],
     animationClass: 'animate-pk-confetti-fall',
-    accentGradient: 'from-slate-900/30 via-sky-900/18 to-sky-950/28',
-    durationMs: 5400,
+    accentGradient: 'from-slate-900/24 via-sky-900/16 to-sky-950/22',
+    durationMs: 2050,
   },
   sunrise: {
-    title: 'Good Morning Sunrise Light',
-    particles: ['🌅', '☀️', '✨'],
+    title: '3D Realistic Sunrise',
+    particles: ['🌅', '☀️'],
     animationClass: 'animate-pk-heart-rise',
-    accentGradient: 'from-sky-400/12 via-amber-300/24 to-orange-400/32',
-    durationMs: 5400,
+    accentGradient: 'from-sky-400/10 via-amber-300/22 to-orange-400/30',
+    durationMs: 2150,
   },
   night: {
-    title: 'Good Night Starry Sky',
-    particles: ['🌙', '✨', '🌟', '⭐'],
+    title: '3D Good Night Moon & Stars',
+    particles: ['🌙', '🌟', '⭐'],
     animationClass: 'animate-pk-heart-rise',
-    accentGradient: 'from-[#020817]/74 via-[#081b3a]/62 to-[#0b234d]/48',
-    durationMs: 5400,
+    accentGradient: 'from-[#020817]/78 via-[#071734]/66 to-[#0b234d]/52',
+    durationMs: 2150,
+  },
+  plane: {
+    title: '3D Plane Flight',
+    particles: ['✈️', '☁️'],
+    animationClass: 'animate-pk-heart-rise',
+    accentGradient: 'from-sky-500/12 via-cyan-400/8 to-blue-600/14',
+    durationMs: 2200,
   },
   arrive: {
-    title: 'Car Arriving — வந்தேன்!',
-    particles: ['🚗', '💨', '📍', '✨'],
+    title: 'On the way',
+    particles: ['🚗', '💨', '📍'],
     animationClass: 'animate-pk-heart-rise',
     accentGradient: 'from-sky-500/14 via-blue-400/10 to-sky-600/16',
-    durationMs: 4200,
+    durationMs: 2100,
   },
   hearts: {
-    title: 'Hearts Burst',
-    particles: ['❤️', '💖', '😘', '💕', '🩵'],
+    title: 'PK I love you',
+    particles: ['🩵', '💙'],
     animationClass: 'animate-pk-heart-rise',
-    accentGradient: 'from-rose-500/16 via-sky-400/10 to-pink-500/16',
-    durationMs: 3600,
+    accentGradient: 'from-cyan-400/16 via-sky-400/12 to-blue-500/16',
+    durationMs: 2150,
   },
   confetti: {
     title: 'Celebration Confetti',
-    particles: ['🎉', '🥳', '🎂', '✨', '🎊', '🎈'],
+    particles: ['🎉', '🥳', '🎂', '🎊', '🎈'],
     animationClass: 'animate-pk-confetti-fall',
     accentGradient: 'from-sky-400/16 via-amber-400/12 to-cyan-400/16',
-    durationMs: 3600,
+    durationMs: 2400,
   },
   sparks: {
     title: 'Fire & Rocket Sparks',
-    particles: ['🔥', '🚀', '✨', '⚡', '💫'],
+    particles: ['🔥', '🚀', '⚡', '💫'],
     animationClass: 'animate-pk-heart-rise',
     accentGradient: 'from-amber-500/16 via-orange-500/12 to-sky-400/14',
-    durationMs: 3600,
+    durationMs: 2400,
   },
   weather: {
     title: 'Sky Snowfall',
-    particles: ['❄️', '🌨️', '✨', '❄️'],
+    particles: ['❄️', '🌨️', '❄️'],
     animationClass: 'animate-pk-confetti-fall',
     accentGradient: 'from-sky-400/20 via-cyan-300/14 to-blue-500/16',
-    durationMs: 3800,
+    durationMs: 2400,
   },
 };
 
@@ -483,7 +493,7 @@ export function isLarge3DEmojiMessage(text: string): boolean {
  * Detects realistic receiver display effects when opening/receiving Rain/Water, Good Morning/Sunrise,
  * or Good Night messages (supports emojis + English, Tamil, Tanglish, Sinhala, Hindi phrases).
  */
-export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 'night' | null {
+export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 'night' | 'plane' | null {
   const t = (text || '').trim();
   if (!t) return null;
   const lower = t.toLowerCase();
@@ -497,7 +507,10 @@ export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 
     t.includes('⛈️') ||
     t.includes('⛈') ||
     t.includes('☔') ||
-    /\b(rain|raining|rainy|heavy rain|rain shower|raindrop|mazhai|malai)\b/i.test(lower) ||
+    t.includes('💧') ||
+    t.includes('💦') ||
+    t.includes('🌊') ||
+    /\b(rain|raining|rainy|heavy rain|rain shower|raindrop|water pour|mazhai|malai)\b/i.test(lower) ||
     t.includes('மழை') ||
     t.includes('வடிகிறது') ||
     t.includes('වැස්ස') ||
@@ -506,18 +519,27 @@ export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 
     return 'rain';
   }
 
+  // Lifelike Plane Flight / Takeoff / Landing
+  if (t.includes('✈️') || t.includes('✈') || t.includes('🛫') || t.includes('🛬')) {
+    return 'plane';
+  }
+
   // Good Morning / Sunrise spreading sunlight effect
   if (
     t.includes('🌅') ||
     t.includes('🌄') ||
     t.includes('🌞') ||
-    /\b(good morning|morning sunshine|happy morning|sunrise|kaalai vanakkam|iniya kaalai|suba udasanak|suprabhat)\b/i.test(
+    t.includes('☀️') ||
+    t.includes('☀') ||
+    /\b(good morning|morning sunshine|happy morning|sunrise|kaalai vanakkam|iniya kaalai|suba udasanak|suprabhat|bonjour|buenos dias|guten morgen|selamat pagi)\b/i.test(
       lower
     ) ||
     t.includes('காலை வணக்கம்') ||
     t.includes('இனிய காலை') ||
     t.includes('සුභ උදෑසනක්') ||
-    t.includes('सुप्रभात')
+    t.includes('सुप्रभात') ||
+    t.includes('صباح الخير') ||
+    t.includes('おはよう')
   ) {
     return 'sunrise';
   }
@@ -528,13 +550,16 @@ export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 
     t.includes('😴') ||
     t.includes('🌌') ||
     t.includes('🌠') ||
-    /\b(good night|goodnight|sweet dreams|nighty night|iravu vanakkam|iniya iravu|suba rathriyak|shubh ratri)\b/i.test(
+    t.includes('🌟') ||
+    /\b(good night|goodnight|sweet dreams|nighty night|iravu vanakkam|iniya iravu|suba rathriyak|shubh ratri|bonne nuit|buenas noches|gute nacht|selamat malam)\b/i.test(
       lower
     ) ||
     t.includes('இரவு வணக்கம்') ||
     t.includes('இனிய இரவு') ||
     t.includes('සුභ රාත්‍රියක්') ||
-    t.includes('शुभ रात्रि')
+    t.includes('शुभ रात्रि') ||
+    t.includes('تصبح على خير') ||
+    t.includes('おやすみ')
   ) {
     return 'night';
   }
@@ -543,33 +568,47 @@ export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 
 }
 
 /**
+ * Helper to detect whether a message is a Plane flight emoji message.
+ */
+export function isPlaneFlightMessage(text: string): boolean {
+  const t = text || '';
+  return t.includes('✈️') || t.includes('✈') || t.includes('🛫') || t.includes('🛬');
+}
+
+/**
  * Detects synchronized ambient chat effects for matching emojis & weather/day-time messages
- * (returns null for regular normal emojis like 😂, 🖕, 👍).
+ * (returns null for regular normal emojis like 😂, 👍, and Take Care).
+ * Strictly isolated so unrelated sparkles/keywords never hijack another animation.
  */
 export function detectFullScreenEmojiEffect(text: string): FullScreenEffectType | null {
+  const lower = (text || '').toLowerCase();
+  if (lower.includes('take care') || lower.includes('takecare')) {
+    return null;
+  }
+
   const receiverAmbient = detectReceiverAmbientEffect(text);
   if (receiverAmbient) return receiverAmbient;
 
   const t = text || '';
-  if (t.includes('🌟') || t.includes('✨')) {
-    return 'night';
-  }
-  if (t.includes('☀️') || t.includes('☀')) {
-    return 'sunrise';
-  }
   if (
-    t.includes('🚗💨') ||
-    t.includes('🚙📍') ||
-    t.includes('🏍️💨') ||
-    t.includes('வந்தேன்') ||
-    /\b(arriving by car|on my way by car|just arrived)\b/i.test(t)
+    t.includes('வந்து கொண்டிருக்கிறேன்') ||
+    /\b(on the way)\b/i.test(t)
   ) {
     return 'arrive';
   }
-  if (t.includes('❤️') || t.includes('❤') || t.includes('😘') || t.includes('💖') || t.includes('😍')) {
+  if (
+    t.includes('🩵') ||
+    lower.includes('pk i love you') ||
+    lower.includes('pkz i love you') ||
+    t.includes('❤️') ||
+    t.includes('❤') ||
+    t.includes('😘') ||
+    t.includes('💖') ||
+    t.includes('😍')
+  ) {
     return 'hearts';
   }
-  if (t.includes('🎂') || t.includes('🎉') || t.includes('🥳') || t.includes('🎊')) {
+  if (t.includes('🎂') || t.includes('🎉') || t.includes('🥳') || t.includes('🎊') || t.includes('🎆')) {
     return 'confetti';
   }
   if (t.includes('🔥') || t.includes('🚀') || t.includes('⚡')) {

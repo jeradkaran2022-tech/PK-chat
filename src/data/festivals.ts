@@ -91,9 +91,9 @@ export const FESTIVAL_3D_CARDS: Celebration3DCard[] = [
     emoji: '🫂',
     title: 'Take Care 🫂',
     shortLabel: 'Take Care',
-    effectTa: 'அன்பான அக்கறை & பாதுகாப்பு',
+    effectTa: 'Stay safe and well',
     animation: 'takecare',
-    text: '🫂💙✨ அன்புடன் பாதுகாப்பாக இருங்கள்! Take Care — stay safe, healthy, and blessed always!',
+    text: '🫂💙 Take Care! Stay safe, healthy, and well.',
     gradient: 'from-[#0284c7] via-sky-500 to-blue-700',
   },
   {
@@ -279,10 +279,10 @@ export const CHAT_ANIMATION_META: Record<
   },
   takecare: {
     emoji: '🫂',
-    title: 'Take Care 🫂💙 · அன்புடன் பாதுகாப்பாக இருங்கள்!',
-    subtitle: 'Stay safe, healthy, and cared for always',
+    title: 'Take Care',
+    subtitle: 'Stay safe, healthy, and well',
     gradient: 'from-[#0284c7] via-sky-500 to-blue-700 text-white',
-    floaters: ['🫂', '💙', '🕊️', '✨'],
+    floaters: ['🫂', '💙', '✨'],
     effectKind: 'hearts_friendship',
     particleSymbol: '💙',
   },
@@ -349,11 +349,10 @@ export function detectChatKeywordAnimation(text: string): ChatAnimationType {
     lower.includes('take care') ||
     lower.includes('takecare') ||
     lower.includes('stay safe') ||
-    text.includes('பாதுகாப்பாக இருங்கள்') ||
-    text.includes('கவனமாக இருங்கள்') ||
     text.includes('🫂')
   ) {
-    return 'takecare';
+    // Keep Take Care calm and clean in English without an oversized flashing popup card
+    return null;
   }
   if (
     lower.includes('valentine') ||
@@ -378,7 +377,8 @@ export function detectChatKeywordAnimation(text: string): ChatAnimationType {
     return 'birthday';
   }
   if (lower.includes('morning') || text.includes('குட் மார்னிங்') || lower.includes('kaalai vanakkam')) {
-    return 'sun';
+    // Handled cleanly by the 2-second 3D sunrise ambient display effect (no double-popup)
+    return null;
   }
   if (lower.includes('miss') || text.includes('மிஸ் யூ') || text.includes('நினைவு')) {
     return 'miss';

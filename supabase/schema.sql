@@ -1,4 +1,4 @@
--- Unified PK Chat / PKZ Complete Supabase Schema (Project: pkchat calls / qhyicdzlwtfhpacglxfs)
+-- Unified PK Chat / PKZ Complete Supabase Schema (Project: pkchat calls / qhyicdzlwtfhpaeglxfs)
 -- Tables:
 --   public.profiles, public.user_profiles, public.messages, public.statuses, public.status_likes,
 --   public.calls, public.rooms, public.live_classes, public.live_class_participants,
@@ -18,8 +18,14 @@ create table if not exists public.profiles (
   email text,
   display_name text not null default 'PK Chat User',
   full_name text,
+  phone text,
   phone_number text,
+  phone_country_code text,
+  detected_country text,
   avatar_url text,
+  iris_verified boolean not null default false,
+  photo_verified_at timestamptz,
+  verification_metadata jsonb not null default '{}'::jsonb,
   about text,
   bio text,
   status_message text,
@@ -36,8 +42,14 @@ create table if not exists public.profiles (
 alter table if exists public.profiles add column if not exists email text;
 alter table if exists public.profiles add column if not exists display_name text not null default 'PK Chat User';
 alter table if exists public.profiles add column if not exists full_name text;
+alter table if exists public.profiles add column if not exists phone text;
 alter table if exists public.profiles add column if not exists phone_number text;
+alter table if exists public.profiles add column if not exists phone_country_code text;
+alter table if exists public.profiles add column if not exists detected_country text;
 alter table if exists public.profiles add column if not exists avatar_url text;
+alter table if exists public.profiles add column if not exists iris_verified boolean not null default false;
+alter table if exists public.profiles add column if not exists photo_verified_at timestamptz;
+alter table if exists public.profiles add column if not exists verification_metadata jsonb not null default '{}'::jsonb;
 alter table if exists public.profiles add column if not exists about text;
 alter table if exists public.profiles add column if not exists bio text;
 alter table if exists public.profiles add column if not exists status_message text;
@@ -51,6 +63,7 @@ alter table if exists public.profiles add column if not exists created_at timest
 alter table if exists public.profiles add column if not exists updated_at timestamptz not null default now();
 
 create index if not exists idx_profiles_email on public.profiles (email);
+create index if not exists idx_profiles_phone on public.profiles (phone);
 create index if not exists idx_profiles_phone_number on public.profiles (phone_number);
 create index if not exists idx_profiles_last_seen on public.profiles (last_seen desc);
 create index if not exists idx_profiles_updated_at on public.profiles (updated_at desc);

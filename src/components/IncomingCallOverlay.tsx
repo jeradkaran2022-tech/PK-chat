@@ -39,6 +39,14 @@ function sanitizeIncomingDisplayName(raw?: string): string {
   return cleaned;
 }
 
+function sanitizeIncomingPhone(raw?: string): string | undefined {
+  const cleaned = (raw || '').trim();
+  if (!cleaned || cleaned.includes('@') || cleaned === 'PK Chat Secure Line') {
+    return undefined;
+  }
+  return cleaned;
+}
+
 function formatNowTimeLabel(): string {
   try {
     return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -93,7 +101,7 @@ export function IncomingCallOverlay() {
       setSimulatedCall({
         callId: `sim_call_${Date.now()}`,
         callerName: sanitizeIncomingDisplayName(detail?.callerName) || 'PK Chat Incoming Call',
-        callerPhone: detail?.callerPhone?.trim() || '+94 77 123 4567',
+        callerPhone: sanitizeIncomingPhone(detail?.callerPhone) || '+94 77 123 4567',
         callType: detail?.callType === 'video' ? 'video' : 'audio',
         isGroup: Boolean(detail?.isGroup),
       });
@@ -115,7 +123,7 @@ export function IncomingCallOverlay() {
         callId: detail.callId,
         callerId: detail.callerId,
         callerName: sanitizeIncomingDisplayName(detail.callerName),
-        callerPhone: detail.callerPhone?.trim() || undefined,
+        callerPhone: sanitizeIncomingPhone(detail.callerPhone),
         callType: detail.callType === 'video' ? 'video' : 'audio',
       });
     };
@@ -145,10 +153,9 @@ export function IncomingCallOverlay() {
         callId: realIncomingCall.callId,
         callerId: realIncomingCall.callerId,
         callerName: sanitizeIncomingDisplayName(matchedContact?.displayName || realIncomingCall.callerName),
-        callerPhone:
-          realIncomingCall.callerPhone ||
-          matchedContact?.phoneMasked ||
-          undefined,
+        callerPhone: sanitizeIncomingPhone(
+          realIncomingCall.callerPhone || matchedContact?.phoneMasked
+        ),
         callType: realIncomingCall.callType,
         isGroup: (realIncomingCall.participantIds?.length || 0) > 2,
         participantIds: realIncomingCall.participantIds,
@@ -161,7 +168,7 @@ export function IncomingCallOverlay() {
           callId: nativePushCall.callId,
           callerId: nativePushCall.callerId || '',
           callerName: sanitizeIncomingDisplayName(matchedContact?.displayName || nativePushCall.callerName),
-          callerPhone: nativePushCall.callerPhone || matchedContact?.phoneMasked || undefined,
+          callerPhone: sanitizeIncomingPhone(nativePushCall.callerPhone || matchedContact?.phoneMasked),
           callType: nativePushCall.callType,
           isGroup: false,
           participantIds: resolveOrderedCallParticipants({
@@ -332,8 +339,8 @@ export function IncomingCallOverlay() {
     const pendingPayload = {
       targetUid: target.callerId,
       callType: target.callType,
-      targetName: target.callerName,
-      targetPhone: target.callerPhone,
+      targetName: sanitizeIncomingDisplayName(target.callerName),
+      targetPhone: sanitizeIncomingPhone(target.callerPhone),
       startedAtMs: Date.now(),
     };
     (window as unknown as { __pkPendingOutgoingCall?: typeof pendingPayload }).__pkPendingOutgoingCall =

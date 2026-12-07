@@ -7,6 +7,7 @@ import {
   Globe,
   Hand,
   LayoutGrid,
+  Link2,
   MessageSquare,
   Mic,
   MicOff,
@@ -16,6 +17,7 @@ import {
   RotateCw,
   Send,
   Settings,
+  Share2,
   ShieldCheck,
   Users,
   Video,
@@ -56,6 +58,11 @@ import {
   subscribeLiveClassRoomChannel,
   syncLiveClassParticipantInSupabase,
 } from '../lib/livekitClass';
+import { buildClassMeetingUrl } from '../lib/classTranslation';
+import {
+  acquireCrystalClearMediaStream,
+  stopAndReleaseMediaStream,
+} from '../lib/mediaCallEngine';
 import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { translateText } from '../lib/api';
 import { UserAvatar } from './UserAvatar';
@@ -323,12 +330,14 @@ export function PkLiveClassRoom({
   );
   const [translatedChatMap, setTranslatedChatMap] = useState<Record<string, string>>({});
   const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [endingClass, setEndingClass] = useState(false);
   const [rosterVersion, setRosterVersion] = useState(0);
   const [connectAttempt, setConnectAttempt] = useState(0);
   const [presenceMembers, setPresenceMembers] = useState<LiveClassPresenceMember[]>([]);
   const [fallbackCameraStream, setFallbackCameraStream] = useState<MediaStream | null>(null);
   const [fallbackScreenStream, setFallbackScreenStream] = useState<MediaStream | null>(null);
+  const shareableRoomLink = useMemo(() => buildClassMeetingUrl(cleanRoomId), [cleanRoomId]);
 
   const roomRef = useRef<Room | null>(null);
   const fallbackCameraStreamRef = useRef<MediaStream | null>(null);
@@ -342,14 +351,7 @@ export function PkLiveClassRoom({
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
 
   const stopStreamTracks = useCallback((stream: MediaStream | null) => {
-    if (!stream) return;
-    stream.getTracks().forEach((track) => {
-      try {
-        track.stop();
-      } catch {
-        // ignore stop error
-      }
-    });
+    stopAndReleaseMediaStream(stream);
   }, []);
 
   const stopAllFallbackMedia = useCallback(() => {
@@ -528,19 +530,9 @@ export function PkLiveClassRoom({
     });
   }, [camOn, effectiveName, handRaised, isHost, micOn]);
 
-  // Start local camera/mic preview when running in Supabase Realtime Live Class fallback mode
+  // Start local crystal-clear camera/mic preview when running in Supabase Realtime Live Class fallback mode
   const startFallbackLocalMedia = useCallback(
     async (requestedFacing: 'user' | 'environment', wantVideo: boolean, wantAudio: boolean) => {
-      if (
-        typeof navigator === 'undefined' ||
-        !navigator.mediaDevices ||
-        typeof navigator.mediaDevices.getUserMedia !== 'function'
-      ) {
-        setCamOn(false);
-        setMicOn(false);
-        return;
-      }
-
       stopStreamTracks(fallbackCameraStreamRef.current);
       fallbackCameraStreamRef.current = null;
       setFallbackCameraStream(null);
@@ -551,38 +543,19 @@ export function PkLiveClassRoom({
         return;
       }
 
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: wantVideo
-            ? {
-                facingMode: { ideal: requestedFacing },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-              }
-            : false,
-          audio: wantAudio,
-        });
-        fallbackCameraStreamRef.current = stream;
-        setFallbackCameraStream(stream);
-        setCamOn(wantVideo && stream.getVideoTracks().length > 0);
-        setMicOn(wantAudio && stream.getAudioTracks().length > 0);
-      } catch {
-        // Retry audio-only if camera hardware/permission is unavailable
-        if (wantAudio) {
-          try {
-            const audioOnly = await navigator.mediaDevices.getUserMedia({
-              video: false,
-              audio: true,
-            });
-            fallbackCameraStreamRef.current = audioOnly;
-            setFallbackCameraStream(audioOnly);
-            setCamOn(false);
-            setMicOn(true);
-            return;
-          } catch {
-            // Keep room live in chat & whiteboard mode even without mic/camera
-          }
-        }
+      const acquired = await acquireCrystalClearMediaStream({
+        wantVideo,
+        wantAudio,
+        facingMode: requestedFacing,
+        noiseSuppression: true,
+      });
+
+      if (acquired.stream) {
+        fallbackCameraStreamRef.current = acquired.stream;
+        setFallbackCameraStream(acquired.stream);
+        setCamOn(acquired.hasVideo);
+        setMicOn(acquired.hasAudio);
+      } else {
         setCamOn(false);
         setMicOn(false);
       }
@@ -638,6 +611,13 @@ export function PkLiveClassRoom({
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,
+        audioCaptureDefaults: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+          sampleRate: 48000,
+        },
         videoCaptureDefaults: {
           resolution: VideoPresets.h720.resolution,
           facingMode: 'user',
@@ -1112,14 +1092,61 @@ export function PkLiveClassRoom({
     await handleDisconnectAndExit(true);
   };
 
-  const handleCopyRoomCode = async () => {
+  const copyTextSafe = async (value: string): Promise<boolean> => {
     try {
-      await navigator.clipboard?.writeText(cleanRoomId);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyRoomCode = async () => {
+    const ok = await copyTextSafe(cleanRoomId);
+    if (ok) {
       setCopiedCode(true);
       window.setTimeout(() => setCopiedCode(false), 1800);
-    } catch {
-      // ignore clipboard restriction
     }
+  };
+
+  const handleCopyRoomLink = async () => {
+    const ok = await copyTextSafe(shareableRoomLink);
+    if (ok) {
+      setCopiedLink(true);
+      setInfoBanner(`Shareable Room Link copied: ${shareableRoomLink}`);
+      window.setTimeout(() => setCopiedLink(false), 2200);
+    }
+  };
+
+  const handleShareRoomLink = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `${roomTitle} · PK Chat Live`,
+          text: `Join my PK Chat Live Room (${cleanRoomId})`,
+          url: shareableRoomLink,
+        });
+        return;
+      } catch {
+        // Fallback to one-tap copy if share sheet is dismissed
+      }
+    }
+    await handleCopyRoomLink();
   };
 
   const content = (
@@ -1160,15 +1187,34 @@ export function PkLiveClassRoom({
                         : 'Connecting...'}
               </span>
             </div>
-            <div className="flex items-center gap-2 text-[11px] text-sky-100/90">
-              <span className="font-mono truncate">Room: {cleanRoomId}</span>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-sky-100/90 mt-0.5">
+              <span className="font-mono truncate">ID: {cleanRoomId}</span>
               <button
                 type="button"
                 onClick={() => void handleCopyRoomCode()}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-semibold"
+                title="Copy Room ID"
               >
                 {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                <span>{copiedCode ? 'ID Copied' : 'Copy ID'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyRoomLink()}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/25 hover:bg-white/35 border border-white/30 text-white text-[10px] font-bold"
+                title={`Copy shareable Room Link (${shareableRoomLink})`}
+              >
+                {copiedLink ? <Check className="w-3 h-3" /> : <Link2 className="w-3 h-3" />}
+                <span>{copiedLink ? 'Link Copied!' : 'Copy Room Link'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleShareRoomLink()}
+                className="hidden sm:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-semibold"
+                title="Share Room Link"
+              >
+                <Share2 className="w-3 h-3" />
+                <span>Share</span>
               </button>
             </div>
           </div>

@@ -1,52 +1,63 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { isNativeCapacitorApp } from '../lib/nativeGoogleAuth';
-import {
-  ensureFeaturePermissions,
-  formatMediaPermissionError,
-  isNativeAndroidBridgeAvailable,
-  openAndroidAppSettings,
-} from '../lib/androidPermissions';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Briefcase,
-  Camera,
   Check,
+  CheckCircle2,
   Download,
   Eye,
   Globe,
   Lock,
   Mail,
+  MapPin,
   Phone,
+  RefreshCw,
   ScanFace,
   Search,
+  ShieldAlert,
   ShieldCheck,
-  Trash2,
-  X,
+  UserCheck,
+  UserPlus,
 } from 'lucide-react';
 import { BRAND_LOGO_URL, COUNTRIES, LANGUAGES } from '../data/constants';
 import { usePkChat } from '../context/PkChatContext';
 import {
+  MultiLayerCountryResult,
+  detectMultiLayerCountryContext,
   detectOperatingCountryContext,
   normalizePhoneToE164,
   validatePhoneMatchesOperatingCountry,
 } from '../lib/phoneAuth';
 import {
-  getActiveUserMode,
+  fetchRegisteredPhotoProfilesFromSupabase,
+  saveProfileToSupabase,
+} from '../lib/supabaseRealtime';
+import {
+  extractFacePhotoDescriptor,
+  loadLocalRegisteredPhotoAccounts,
+  matchLivePhotoToRegisteredAccount,
+  saveRegisteredPhotoAccountLocally,
+  type FacePhotoDescriptor,
+} from '../lib/photoFaceMatcher';
+import {
   isVipFounderFreeNumber,
   setActiveUserMode,
 } from '../lib/subscriptionBilling';
-import {
-  analyzeImageDataUrlForExplicitContent,
-  detectExplicitSexualContent,
-} from '../lib/securityShield';
+import { detectExplicitSexualContent } from '../lib/securityShield';
 import { PK_APP_EXPERIENCE } from '../lib/pkExperienceController';
-import { PkChatUserMode } from '../types/pkchat';
 import { GlobalSecurityOverlay } from './GlobalSecurityOverlay';
-import { ProfileImageEditorModal } from './ProfileImageEditorModal';
+import { LiveIrisCameraCapture, LiveIrisCaptureResult } from './LiveIrisCameraCapture';
+import { SixDigitOtpInput, extractSixDigitCode } from './SixDigitOtpInput';
 import { StoreDownloadModal } from './StoreDownloadModal';
 import { UserAvatar } from './UserAvatar';
+
+type OnboardingMode = 'welcome' | 'new_user' | 'old_user';
+// Step 1 = Tap "New User" on Welcome -> Step 2 = Email & Single OTP -> Step 3 = Single Live Photo -> Step 4 = Phone & Enter PK Chat
+type NewUserStep = 2 | 3 | 4;
+
+const OTP_RESEND_SECONDS = 60;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export function OnboardingFlow() {
   const {
@@ -56,168 +67,105 @@ export function OnboardingFlow() {
     setSelectedCountry,
     pendingPhone,
     setPendingPhone,
-    startTrialWithLanguage,
-    signInWithGoogle,
-    sendPhoneOtp,
-    verifyPhoneOtp,
     supabaseUser,
     sendEmailOtp,
     verifyEmailOtp,
     otpStatusMessage,
     otpError,
-    otpErrorCode,
     firebaseUser,
     userAccount,
-    userAccountLoaded,
     userProfile,
     linkPhoneForDiscovery,
     completeOnboardingProfile,
+    signInMatchedOldUserByPhoto,
     logoutUser,
     globalSecurityState,
   } = usePkChat();
 
-  const [showStoreModal, setShowStoreModal] = useState(false);
-  const [userTypeChoice, setUserTypeChoice] = useState<'new' | 'old'>('new');
-  const [showBiometricRecoveryModal, setShowBiometricRecoveryModal] = useState(false);
-  const [biometricStatus, setBiometricStatus] = useState<string | null>(null);
-  const [biometricBusy, setBiometricBusy] = useState(false);
-  const [cameraPreviewActive, setCameraPreviewActive] = useState(false);
-  const [recoveryCapturedPhoto, setRecoveryCapturedPhoto] = useState<string>('');
-  const recoveryVideoRef = useRef<HTMLVideoElement | null>(null);
-  const recoveryStreamRef = useRef<MediaStream | null>(null);
+  const isLockedDown = globalSecurityState.status === 'LOCKDOWN';
 
-  // First-time PK Chat Welcome Screen gate ("Welcome to PK Chat" -> "Agree and Continue")
-  const [welcomeAgreed, setWelcomeAgreed] = useState<boolean>(() => {
-    if (firebaseUser) return true;
+  const [showStoreModal, setShowStoreModal] = useState(false);
+  const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>(() => {
     try {
-      return sessionStorage.getItem('pk_onboarding_3step_active') === '1';
+      if (window.sessionStorage.getItem('pk_old_user_iris_active') === '1') {
+        return 'old_user';
+      }
+      if (window.sessionStorage.getItem('pk_onboarding_3step_active') === '1') {
+        return 'new_user';
+      }
     } catch {
-      return false;
+      // Safe fallback in restricted iframe storage
     }
+    return 'welcome';
   });
 
-  // Step 2 live camera / photo verification state
-  const [photoVerified, setPhotoVerified] = useState(false);
-  const [step2CamActive, setStep2CamActive] = useState(false);
-  const step2VideoRef = useRef<HTMLVideoElement | null>(null);
-  const step2StreamRef = useRef<MediaStream | null>(null);
+  // Clean 4-Step New User Sequence:
+  // Step 1: Tap "New User" -> Step 2: Email + Single OTP -> Step 3: Single Live Photo -> Step 4: Phone & Enter PK Chat
+  const [newUserStep, setNewUserStep] = useState<NewUserStep>(2);
 
-  const [userModeChoice, setUserModeChoice] = useState<PkChatUserMode>(() =>
-    getActiveUserMode(firebaseUser?.uid)
-  );
+  // Email OTP state (asked ONCE in Step 2 — never repeated)
+  const [otpEmail, setOtpEmail] = useState(() => supabaseUser?.email || firebaseUser?.email || '');
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpCooldown, setOtpCooldown] = useState(0);
+  const [recentEmails, setRecentEmails] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem('pkchat_recent_emails_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item): item is string => typeof item === 'string' && EMAIL_PATTERN.test(item.trim()))
+          .slice(0, 5);
+      }
+    } catch {
+      // Non-fatal
+    }
+    return [];
+  });
 
-  const operatingCountry = React.useMemo(() => detectOperatingCountryContext(), []);
+  // Single Live Photo Capture & Verified Face Reference (New User Step 3 + Old User Photo-Only Sign-In)
+  const [verifiedPhotoCapture, setVerifiedPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
+  const [verifiedFaceDescriptor, setVerifiedFaceDescriptor] = useState<FacePhotoDescriptor | null>(null);
+  const [oldUserPhotoCapture, setOldUserPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
+  const [oldUserPhotoMismatch, setOldUserPhotoMismatch] = useState<string | null>(null);
+  const [oldUserVerifying, setOldUserVerifying] = useState(false);
+
+  // Multi-layer country detection (IP + GPS + Timezone/Locale) & Anti-Scam Phone Lock
+  const fallbackOperatingCountry = React.useMemo(() => detectOperatingCountryContext(), []);
+  const [multiCountry, setMultiCountry] = useState<MultiLayerCountryResult | null>(null);
+  const [countryDetecting, setCountryDetecting] = useState(false);
   const [phoneLocal, setPhoneLocal] = useState('');
+
+  // Profile & Language fields
+  const [fullName, setFullName] = useState(() => {
+    if (firebaseUser?.displayName?.trim()) return firebaseUser.displayName.trim();
+    if (userProfile?.fullName?.trim() && !/^pk\s*chat\s*user$/i.test(userProfile.fullName.trim())) {
+      return userProfile.fullName.trim();
+    }
+    const seedEmail = supabaseUser?.email || firebaseUser?.email || '';
+    if (seedEmail) {
+      return seedEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
+    }
+    return '';
+  });
+  const [avatarUrl, setAvatarUrl] = useState(userProfile?.avatarUrl || '');
   const [welcomeLangChoice, setWelcomeLangChoice] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('pk_chat_language');
-      if (saved === 'Tanglish' || saved === 'Tanglish (தக் இங்கிலீஷ்)') return 'tanglish';
+      if (saved === 'Tanglish' || saved === 'Tanglish (தக் இங்கிலீஷ்)') return 'ta-LK';
       if (saved === 'தமிழ்' || saved === 'Tamil') return 'ta';
-      if (saved === 'Tamil (Sri Lanka)') return 'ta-LK';
       if (saved && saved !== 'English') {
         const match = LANGUAGES.find((l) => l.name === saved || l.code === saved);
         if (match) return match.code;
       }
     } catch {
-      // Safe fallback in restricted iframe storage
+      // Safe fallback
     }
-    return PK_APP_EXPERIENCE.defaultLanguage;
+    return PK_APP_EXPERIENCE.defaultLanguage || 'en';
   });
-  const [trustDevice] = useState(true);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [localSuccess, setLocalSuccess] = useState<string | null>(null);
-  const [showSmsOtpFallback, setShowSmsOtpFallback] = useState(false);
-  const [smsOtpSent, setSmsOtpSent] = useState(false);
-  const [smsOtpCode, setSmsOtpCode] = useState('');
-
-  // Supabase 6-Digit Email OTP Verification & WhatsApp-Style Session Lock state
-  const [otpEmail, setOtpEmail] = useState('');
-  const [emailOtpCode, setEmailOtpCode] = useState('');
-  const [emailOtpSent, setEmailOtpSent] = useState(false);
-  const [emailOtpCooldown, setEmailOtpCooldown] = useState(0);
-  const [emailDisplayName, setEmailDisplayName] = useState('');
-  const [emailPhoneInput, setEmailPhoneInput] = useState('');
-
-  useEffect(() => {
-    if (emailOtpCooldown <= 0) return;
-    const timer = window.setInterval(() => {
-      setEmailOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [emailOtpCooldown]);
-
-  const handleSendEmailOtpCode = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setLocalError(null);
-    setLocalSuccess(null);
-    const cleanEmail = otpEmail.trim().toLowerCase();
-    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      setLocalError('சரியான Email முகவரியை உள்ளிடவும் (Please enter a valid email address).');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      const res = await sendEmailOtp(cleanEmail);
-      if (!res.ok) {
-        setLocalError(res.error || 'Unable to send 6-digit OTP email.');
-        return;
-      }
-      setEmailOtpSent(true);
-      setEmailOtpCooldown(45);
-      setLocalSuccess(`6-digit OTP code sent to ${res.email}. Check your inbox & spam folder.`);
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleVerifyEmailOtpCode = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    setLocalSuccess(null);
-    const cleanCode = emailOtpCode.replace(/\D/g, '').slice(0, 6);
-    if (cleanCode.length !== 6) {
-      setLocalError('6 இலக்க OTP குறியீட்டை முழுமையாக உள்ளிடவும் (Enter the 6-digit OTP code).');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      const res = await verifyEmailOtp({
-        email: otpEmail.trim().toLowerCase(),
-        token: cleanCode,
-        fullName: emailDisplayName.trim() || fullName.trim() || undefined,
-        phoneNumber: emailPhoneInput.trim() || undefined,
-        avatarUrl: avatarUrl || undefined,
-      });
-      if (!res.ok) {
-        setLocalError(res.error || 'OTP சரிபார்ப்பு தோல்வியடைந்தது (Invalid or expired OTP).');
-        return;
-      }
-      setLocalSuccess('Email OTP verified! WhatsApp-style Session Locked — entering PK Chat...');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  // Profile Creation & Independent Language Selection (editable Gmail display name auto-fill)
-  const [fullName, setFullName] = useState(() => {
-    if (firebaseUser?.displayName?.trim()) return firebaseUser.displayName.trim();
-    if (firebaseUser?.email) {
-      return firebaseUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim();
-    }
-    return '';
-  });
-  const [avatarUrl, setAvatarUrl] = useState(firebaseUser?.photoURL || '');
-  const [showPhotoModal, setShowPhotoModal] = useState(false);
-  const [discoveryPhone, setDiscoveryPhone] = useState('');
-  const [allowPhoneDiscovery, setAllowPhoneDiscovery] = useState(true);
   const [chosenLangCode, setChosenLangCode] = useState<string>(() => {
-    const candidate =
-      welcomeLangChoice === 'tanglish'
-        ? 'ta-LK'
-        : welcomeLangChoice || PK_APP_EXPERIENCE.defaultLanguage || 'en';
-    const isSupported = LANGUAGES.some((l) => l.code === candidate && l.supported);
-    return isSupported ? candidate : 'en';
+    const candidate = welcomeLangChoice || 'en';
+    return LANGUAGES.some((l) => l.code === candidate && l.supported) ? candidate : 'en';
   });
   const [langSearch, setLangSearch] = useState('');
   const [birthDate, setBirthDate] = useState<string>(() => {
@@ -227,182 +175,90 @@ export function OnboardingFlow() {
       return '2000-01-01';
     }
   });
-  const [minorSafetyMode, setMinorSafetyMode] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem('pk_minor_safety_mode') === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const seededProfileUidRef = useRef<string | null>(null);
 
-  const stopRecoveryCamera = () => {
-    if (recoveryStreamRef.current) {
-      recoveryStreamRef.current.getTracks().forEach((tr) => tr.stop());
-      recoveryStreamRef.current = null;
+  const [authBusy, setAuthBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [localSuccess, setLocalSuccess] = useState<string | null>(null);
+  const seededUidRef = useRef<string | null>(null);
+
+  // 60-second resend timer
+  useEffect(() => {
+    if (otpCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setOtpCooldown((prev) => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [otpCooldown]);
+
+  // Seed display name & email cleanly when session hydrates
+  useEffect(() => {
+    const uid = supabaseUser?.id || firebaseUser?.uid || null;
+    if (!uid) {
+      seededUidRef.current = null;
+      return;
     }
-    if (recoveryVideoRef.current) {
-      recoveryVideoRef.current.srcObject = null;
+    if (seededUidRef.current === uid) return;
+    seededUidRef.current = uid;
+    const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
+    if (activeEmail) {
+      setOtpEmail((prev) => prev || activeEmail);
     }
-    setCameraPreviewActive(false);
+    const seedName =
+      firebaseUser?.displayName?.trim() ||
+      (userProfile?.fullName?.trim() && !/^pk\s*chat\s*user$/i.test(userProfile.fullName.trim())
+        ? userProfile.fullName.trim()
+        : '') ||
+      (activeEmail ? activeEmail.split('@')[0].replace(/[._-]+/g, ' ').trim() : '');
+    if (seedName) {
+      setFullName((prev) => prev || seedName);
+    }
+  }, [firebaseUser, supabaseUser, userProfile?.fullName]);
+
+  const rememberRecentEmail = (validEmail: string) => {
+    const clean = validEmail.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(clean)) return;
+    setRecentEmails((prev) => {
+      const next = [clean, ...prev.filter((item) => item.toLowerCase() !== clean)].slice(0, 5);
+      try {
+        window.localStorage.setItem('pkchat_recent_emails_v1', JSON.stringify(next));
+      } catch {
+        // Non-fatal
+      }
+      return next;
+    });
   };
 
-  const stopStep2Camera = () => {
-    if (step2StreamRef.current) {
-      step2StreamRef.current.getTracks().forEach((tr) => tr.stop());
-      step2StreamRef.current = null;
-    }
-    if (step2VideoRef.current) {
-      step2VideoRef.current.srcObject = null;
-    }
-    setStep2CamActive(false);
-  };
-
-  useEffect(() => {
-    if (!showBiometricRecoveryModal) {
-      stopRecoveryCamera();
-    }
-    return () => stopRecoveryCamera();
-  }, [showBiometricRecoveryModal]);
-
-  useEffect(() => {
-    if (activeScreen !== 'welcome' || photoVerified) {
-      stopStep2Camera();
-    }
-    return () => stopStep2Camera();
-  }, [activeScreen, photoVerified]);
-
-  const handleStartStep2LiveCamera = async () => {
-    setLocalError(null);
-    stopStep2Camera();
-    try {
-      const permCheck = await ensureFeaturePermissions('camera');
-      if (permCheck.nativeAndroid && !permCheck.granted) {
-        setLocalError(
-          permCheck.deniedMessage ||
-            'Camera permission was denied. You can upload a photo or tap "Skip Photo for Now".'
-        );
-        return;
-      }
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setLocalError('Camera unavailable here — upload a photo or tap "Skip Photo for Now".');
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      step2StreamRef.current = stream;
-      setStep2CamActive(true);
-      window.setTimeout(() => {
-        if (step2VideoRef.current) {
-          step2VideoRef.current.srcObject = stream;
-          step2VideoRef.current.play().catch(() => {});
+  const runMultiLayerCountryDetection = useCallback(
+    async (requestGps = true) => {
+      setCountryDetecting(true);
+      try {
+        const result = await detectMultiLayerCountryContext({ requestGps });
+        setMultiCountry(result);
+        const match = COUNTRIES.find((c) => c.code === result.countryCode);
+        if (match) {
+          setSelectedCountry(match);
         }
-      }, 50);
-    } catch (err) {
-      setLocalError(
-        `${formatMediaPermissionError(err, 'camera')} You can upload a photo or tap "Skip Photo for Now".`
-      );
-    }
-  };
-
-  const handleCaptureStep2Photo = () => {
-    const videoEl = step2VideoRef.current;
-    if (!videoEl || !videoEl.videoWidth) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const side = Math.min(videoEl.videoWidth, videoEl.videoHeight);
-    const sx = (videoEl.videoWidth - side) / 2;
-    const sy = (videoEl.videoHeight - side) / 2;
-    ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, 256, 256);
-    const captured = canvas.toDataURL('image/jpeg', 0.86);
-    setAvatarUrl(captured);
-    stopStep2Camera();
-    setLocalSuccess('Live selfie photo captured! Confirm & continue to Country/Phone verification.');
-  };
-
-  const handleCaptureRecoveryPhoto = () => {
-    const videoEl = recoveryVideoRef.current;
-    if (!videoEl || !videoEl.videoWidth) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 256;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const side = Math.min(videoEl.videoWidth, videoEl.videoHeight);
-    const sx = (videoEl.videoWidth - side) / 2;
-    const sy = (videoEl.videoHeight - side) / 2;
-    ctx.drawImage(videoEl, sx, sy, side, side, 0, 0, 256, 256);
-    const captured = canvas.toDataURL('image/jpeg', 0.86);
-    setRecoveryCapturedPhoto(captured);
-    setAvatarUrl(captured);
-    setBiometricStatus(
-      '✅ Face verification photo captured! Continue with Gmail or Phone below to restore your PK Chat account immediately.'
-    );
-  };
-
-  const handleStartEyeFaceCameraCheck = async () => {
-    setBiometricStatus(null);
-    setBiometricBusy(true);
-    try {
-      const permCheck = await ensureFeaturePermissions('camera');
-      if (permCheck.nativeAndroid && !permCheck.granted) {
-        setBiometricStatus(
-          `${permCheck.deniedMessage || 'Camera permission denied.'} You can still restore via Gmail or Phone below.`
-        );
-      } else if (navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-          audio: false,
-        });
-        recoveryStreamRef.current = stream;
-        setCameraPreviewActive(true);
-        window.setTimeout(() => {
-          if (recoveryVideoRef.current) {
-            recoveryVideoRef.current.srcObject = stream;
-            recoveryVideoRef.current.play().catch(() => {});
-          }
-        }, 50);
+      } finally {
+        setCountryDetecting(false);
       }
+    },
+    [setSelectedCountry]
+  );
 
-      const storedCredId = window.localStorage.getItem('pk_biometric_cred_id');
-      const platformAvailable =
-        typeof window.PublicKeyCredential !== 'undefined' &&
-        (await window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false));
-
-      if (platformAvailable && storedCredId && navigator.credentials?.get) {
-        const challenge = new Uint8Array(32);
-        window.crypto.getRandomValues(challenge);
-        const rawId = Uint8Array.from(atob(storedCredId), (c) => c.charCodeAt(0));
-        await navigator.credentials.get({
-          publicKey: {
-            challenge,
-            allowCredentials: [{ id: rawId, type: 'public-key' }],
-            userVerification: 'required',
-            timeout: 45000,
-          },
-        });
-        setBiometricStatus(
-          '✅ Device Face / Eye Passkey verified! Tap "Restore via Gmail" or "Restore via Phone" below.'
-        );
-      } else {
-        setBiometricStatus(
-          '📷 Front camera active for Face Verification. Capture your selfie or verify via Gmail/Phone below to restore your account.'
-        );
-      }
-    } catch (err) {
-      setBiometricStatus(
-        err instanceof Error
-          ? `Camera note: ${err.message}. You can upload your photo or verify via Gmail / Phone below.`
-          : 'Camera unavailable. Upload your photo or verify via Gmail / Phone below.'
-      );
-    } finally {
-      setBiometricBusy(false);
+  // Automatically detect multi-layer country when entering Step 4 (or phone_register)
+  useEffect(() => {
+    if (
+      (onboardingMode === 'new_user' && newUserStep === 4) ||
+      activeScreen === 'phone_register'
+    ) {
+      void runMultiLayerCountryDetection(true);
     }
+  }, [onboardingMode, newUserStep, activeScreen, runMultiLayerCountryDetection]);
+
+  const resolveLanguagePayload = (choice: string): { code: string; name: string } => {
+    const found = LANGUAGES.find((l) => l.code === choice && l.supported);
+    if (found) return { code: found.code, name: found.name };
+    return { code: 'en', name: 'English' };
   };
 
   const computeAgeFromDob = (dobStr: string): number | null => {
@@ -418,27 +274,370 @@ export function OnboardingFlow() {
     return age;
   };
 
-  useEffect(() => {
-    const uid = firebaseUser?.uid || null;
-    if (!uid) {
-      seededProfileUidRef.current = null;
+  // ============================================================================
+  // Entry Screen Actions (Step 1: New User vs Old User)
+  // ============================================================================
+  const handleStartNewUserFlow = () => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    setOldUserPhotoMismatch(null);
+    setOtpSent(false);
+    setOtpCode('');
+    setVerifiedPhotoCapture(null);
+    setVerifiedFaceDescriptor(null);
+    try {
+      window.sessionStorage.setItem('pk_onboarding_3step_active', '1');
+      window.sessionStorage.removeItem('pk_old_user_iris_active');
+      window.localStorage.setItem('pk_welcome_agreed', '1');
+    } catch {
+      // Non-fatal
+    }
+    setOnboardingMode('new_user');
+    setNewUserStep(2);
+    if (activeScreen === 'splash') {
+      setActiveScreen('welcome');
+    }
+  };
+
+  const handleStartOldUserFlow = () => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    setOldUserPhotoCapture(null);
+    setOldUserPhotoMismatch(null);
+    try {
+      window.sessionStorage.setItem('pk_old_user_iris_active', '1');
+      window.sessionStorage.removeItem('pk_onboarding_3step_active');
+      window.localStorage.setItem('pk_welcome_agreed', '1');
+    } catch {
+      // Non-fatal
+    }
+    setOnboardingMode('old_user');
+    if (activeScreen === 'splash') {
+      setActiveScreen('welcome');
+    }
+  };
+
+  const handleBackToWelcome = () => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    setOldUserPhotoMismatch(null);
+    try {
+      window.sessionStorage.removeItem('pk_onboarding_3step_active');
+      window.sessionStorage.removeItem('pk_old_user_iris_active');
+    } catch {
+      // Non-fatal
+    }
+    setOnboardingMode('welcome');
+  };
+
+  // ============================================================================
+  // New User Step 2: Single Email OTP (Repeated Emails Work with Zero Errors)
+  // ============================================================================
+  const requestSingleEmailOtp = async (emailRaw: string) => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    const cleanEmail = emailRaw.trim().toLowerCase();
+    if (!EMAIL_PATTERN.test(cleanEmail)) {
+      setLocalError('Please enter a valid email address (e.g., name@gmail.com).');
       return;
     }
-    setWelcomeAgreed(true);
-    if (seededProfileUidRef.current === uid) return;
-    seededProfileUidRef.current = uid;
-    const gmailSeedName =
-      firebaseUser?.displayName?.trim() ||
-      (firebaseUser?.email
-        ? firebaseUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim()
-        : '');
-    if (gmailSeedName) {
-      setFullName((prev) => prev || gmailSeedName);
+    setAuthBusy(true);
+    try {
+      const res = await sendEmailOtp(cleanEmail);
+      if (!res.ok) {
+        setLocalError(res.error || 'Unable to send 6-digit verification code.');
+        return;
+      }
+      rememberRecentEmail(res.email);
+      setOtpCooldown(OTP_RESEND_SECONDS);
+      setOtpCode('');
+      setOtpSent(true);
+      setLocalSuccess(
+        `6-digit code sent to ${res.email}. Check for Subject: "PK Chat - Your 6-Digit Verification Code".`
+      );
+    } finally {
+      setAuthBusy(false);
     }
-    if (firebaseUser?.photoURL) {
-      setAvatarUrl((prev) => prev || firebaseUser.photoURL || '');
+  };
+
+  const handleVerifySingleOtp = async (codeOverride?: string) => {
+    const cleanCode = extractSixDigitCode(codeOverride ?? otpCode);
+    const cleanEmail = otpEmail.trim().toLowerCase();
+    if (cleanCode.length !== 6) {
+      setLocalError('Enter the complete 6-digit verification code from your email.');
+      return;
     }
-  }, [firebaseUser]);
+    setLocalError(null);
+    setLocalSuccess(null);
+    setAuthBusy(true);
+    try {
+      const res = await verifyEmailOtp({
+        email: cleanEmail,
+        token: cleanCode,
+        fullName: fullName.trim() || undefined,
+        enterChatsImmediately: false,
+      });
+      if (!res.ok) {
+        setLocalError(res.error || 'Invalid or expired 6-digit OTP code.');
+        return;
+      }
+      rememberRecentEmail(cleanEmail);
+      setLocalSuccess('Email verified! Now capture your live photo once to secure your account.');
+      setNewUserStep(3);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  // ============================================================================
+  // New User Step 3: Capture Photo ONCE & Save Verified Account Face Reference
+  // ============================================================================
+  const handleConfirmSinglePhoto = async (capture: LiveIrisCaptureResult) => {
+    setLocalError(null);
+    setLocalSuccess(null);
+    setAuthBusy(true);
+    try {
+      setVerifiedPhotoCapture(capture);
+      let descriptor: FacePhotoDescriptor | null = null;
+      if (capture.dataUrl && !capture.bypassedForTesting) {
+        setAvatarUrl(capture.dataUrl);
+        descriptor = await extractFacePhotoDescriptor(capture.dataUrl, capture.capturedAtIso);
+        setVerifiedFaceDescriptor(descriptor);
+
+        // Immediately save verified photo reference to Supabase & local vault (safe upsert, zero duplicate errors)
+        const activeUid = supabaseUser?.id || firebaseUser?.uid || '';
+        const cleanEmail = (otpEmail || supabaseUser?.email || firebaseUser?.email || '')
+          .trim()
+          .toLowerCase();
+        const resolvedName =
+          fullName.trim() ||
+          (cleanEmail ? cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+          'PK Chat Member';
+        const nowIso = new Date().toISOString();
+
+        if (activeUid) {
+          saveRegisteredPhotoAccountLocally({
+            uid: activeUid,
+            displayName: resolvedName,
+            email: cleanEmail || undefined,
+            avatarUrl: capture.dataUrl,
+            faceDescriptor: descriptor,
+            country: selectedCountry.name,
+            dialCode: selectedCountry.dialCode,
+            updatedAtIso: nowIso,
+          });
+          await saveProfileToSupabase({
+            uid: activeUid,
+            displayName: resolvedName,
+            email: cleanEmail || undefined,
+            avatarUrl: capture.dataUrl,
+            irisVerified: true,
+            photoVerifiedAtIso: capture.capturedAtIso || nowIso,
+            verificationMetadata: {
+              flow: 'new_user_4step',
+              photoCapturedOnce: true,
+              cameraFacing: capture.cameraFacing,
+              capturedAt: capture.capturedAtIso || nowIso,
+              ...(descriptor ? { faceDescriptor: descriptor } : {}),
+            },
+            lastSeenIso: nowIso,
+          });
+        }
+      }
+
+      setLocalSuccess(
+        capture.bypassedForTesting
+          ? 'Camera skipped (Testing Mode). Enter your phone number below to enter PK Chat.'
+          : 'Verified photo saved securely! Now enter your phone number to open PK Chat.'
+      );
+      setNewUserStep(4);
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  // ============================================================================
+  // New User Step 4: Save Phone Number & Enter PK Chat Account Directly
+  // ============================================================================
+  const handleStep4SavePhoneAndEnterChat = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLocalError(null);
+    setLocalSuccess(null);
+
+    const trimmedName = fullName.trim();
+    if (trimmedName) {
+      const safety = detectExplicitSexualContent(trimmedName);
+      if (!safety.safe) {
+        setLocalError(
+          safety.blockedReason || 'Profile name blocked by PK Chat Safety Shield.'
+        );
+        return;
+      }
+    }
+
+    const check = validatePhoneMatchesOperatingCountry({
+      rawPhone: phoneLocal,
+      selectedCountryCode: selectedCountry.code,
+      selectedDialCode: selectedCountry.dialCode,
+      operatingContext: fallbackOperatingCountry,
+      multiLayerContext: multiCountry,
+    });
+
+    if (!check.valid) {
+      setLocalError(
+        check.reason ||
+          `Phone number must match your detected country (${selectedCountry.name} ${selectedCountry.dialCode}).`
+      );
+      return;
+    }
+
+    setAuthBusy(true);
+    try {
+      const e164 = check.e164;
+      setPendingPhone(e164);
+
+      const { code: langCode, name: langName } = resolveLanguagePayload(welcomeLangChoice);
+      const cleanEmail = (otpEmail || supabaseUser?.email || firebaseUser?.email || '')
+        .trim()
+        .toLowerCase();
+      const finalName =
+        trimmedName ||
+        (cleanEmail ? cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
+        'PK Chat Member';
+      const activeUid = supabaseUser?.id || firebaseUser?.uid || '';
+      const detectedCountryName = multiCountry?.countryName || selectedCountry.name;
+      const nowIso = new Date().toISOString();
+      const isCameraBypassed = Boolean(verifiedPhotoCapture?.bypassedForTesting);
+      const resolvedAvatarUrl =
+        verifiedPhotoCapture?.dataUrl || avatarUrl || userProfile?.avatarUrl || '';
+
+      setActiveUserMode('general', activeUid || undefined);
+
+      let finalDescriptor = verifiedFaceDescriptor;
+      if (!finalDescriptor && resolvedAvatarUrl && !isCameraBypassed) {
+        finalDescriptor = await extractFacePhotoDescriptor(resolvedAvatarUrl, nowIso);
+      }
+
+      if (activeUid && (resolvedAvatarUrl || finalDescriptor)) {
+        saveRegisteredPhotoAccountLocally({
+          uid: activeUid,
+          displayName: finalName,
+          email: cleanEmail || undefined,
+          phoneNumber: e164,
+          phoneCountryCode: selectedCountry.dialCode,
+          country: selectedCountry.name,
+          dialCode: selectedCountry.dialCode,
+          preferredLanguage: langCode,
+          preferredLanguageName: langName,
+          avatarUrl: resolvedAvatarUrl || undefined,
+          faceDescriptor: finalDescriptor,
+          updatedAtIso: nowIso,
+        });
+      }
+
+      if (firebaseUser) {
+        await linkPhoneForDiscovery(e164, true, selectedCountry.dialCode).catch(() => {});
+      }
+
+      await completeOnboardingProfile({
+        fullName: finalName,
+        avatarUrl: resolvedAvatarUrl,
+        country: selectedCountry,
+        preferredLanguageCode: langCode,
+        preferredLanguageName: langName,
+        trusted: true,
+        phoneNumber: e164,
+        phoneCountryCode: selectedCountry.dialCode,
+        detectedCountry: detectedCountryName,
+        irisVerified: !isCameraBypassed && Boolean(resolvedAvatarUrl),
+        photoVerifiedAtIso:
+          !isCameraBypassed && resolvedAvatarUrl
+            ? verifiedPhotoCapture?.capturedAtIso || nowIso
+            : undefined,
+        verificationMetadata: {
+          flow: 'new_user_4step',
+          stepCompleted: 4,
+          emailOtpVerifications: 1,
+          photoCapturedOnce: true,
+          cameraBypassedForTesting: isCameraBypassed,
+          cameraFacing: verifiedPhotoCapture?.cameraFacing || 'user',
+          detectedCountry: detectedCountryName,
+          detectedCountryCode: multiCountry?.countryCode || selectedCountry.code,
+          detectionPrimarySource: multiCountry?.primarySource || fallbackOperatingCountry.source,
+          vpnOrMismatchDetected: false,
+          verifiedAt: nowIso,
+          ...(finalDescriptor ? { faceDescriptor: finalDescriptor } : {}),
+        },
+        allowPhoneDiscovery: true,
+        userMode: 'general',
+        allowLocalFallback: true,
+      });
+
+      setLocalSuccess('Account verified! Opening PK Chat...');
+    } catch (err) {
+      setLocalError(err instanceof Error ? err.message : 'Unable to save phone number.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  // ============================================================================
+  // Old User Path: Instant Photo-Only Verification on Any Phone (Zero OTP / Phone)
+  // ============================================================================
+  const handleOldUserPhotoVerifyAndSignIn = async (capture: LiveIrisCaptureResult) => {
+    setOldUserPhotoCapture(capture);
+    setOldUserPhotoMismatch(null);
+    setLocalError(null);
+    setLocalSuccess(null);
+
+    if (!capture.dataUrl || capture.bypassedForTesting) {
+      setOldUserPhotoMismatch(
+        'Live photo capture is strictly required for Old User sign-in and cannot be bypassed.'
+      );
+      return;
+    }
+
+    setOldUserVerifying(true);
+    setAuthBusy(true);
+    try {
+      // Load registered photo profiles from Supabase (works across ANY phone) + local fast vault
+      const [remoteProfiles, localProfiles] = await Promise.all([
+        fetchRegisteredPhotoProfilesFromSupabase().catch(() => []),
+        Promise.resolve(loadLocalRegisteredPhotoAccounts()),
+      ]);
+
+      const matchResult = await matchLivePhotoToRegisteredAccount(capture.dataUrl, [
+        ...remoteProfiles,
+        ...localProfiles,
+      ]);
+
+      if (!matchResult.matched || !matchResult.account) {
+        setOldUserPhotoMismatch(
+          matchResult.reason ||
+            'Photo did not match any registered PK Chat account. Please retake your live photo clearly or register via New User.'
+        );
+        return;
+      }
+
+      setLocalSuccess(
+        `Photo verified for ${matchResult.account.displayName}! Opening your PK Chat account...`
+      );
+      await signInMatchedOldUserByPhoto(matchResult.account, capture.dataUrl);
+    } catch (err) {
+      setOldUserPhotoMismatch(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify photo against registered accounts right now. Please try again.'
+      );
+    } finally {
+      setOldUserVerifying(false);
+      setAuthBusy(false);
+    }
+  };
+
+  const formattedE164Preview = phoneLocal.trim()
+    ? normalizePhoneToE164(phoneLocal, selectedCountry.dialCode)
+    : '';
 
   const filteredLanguages = LANGUAGES.filter(
     (l) =>
@@ -447,379 +646,25 @@ export function OnboardingFlow() {
       l.code.toLowerCase().includes(langSearch.toLowerCase())
   );
 
-  const formattedE164Preview = phoneLocal.trim()
-    ? normalizePhoneToE164(phoneLocal, selectedCountry.dialCode)
-    : '';
-
-  const validateEnteredPhoneIfPresent = (): string | undefined => {
-    if (!phoneLocal.trim()) return undefined;
-    const matchCheck = validatePhoneMatchesOperatingCountry({
-      rawPhone: phoneLocal,
-      selectedCountryCode: selectedCountry.code,
-      selectedDialCode: selectedCountry.dialCode,
-      operatingContext: operatingCountry,
-    });
-    if (!matchCheck.valid) {
-      throw new Error(
-        matchCheck.reason ||
-          'Enter a valid phone number matching your operating country/network.'
-      );
-    }
-    return matchCheck.e164;
-  };
-
-  const handleSavePhoneWhenSignedIn = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    setLocalSuccess(null);
-    let validPhone: string | undefined;
-    try {
-      validPhone = validateEnteredPhoneIfPresent();
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Invalid phone number.');
-      return;
-    }
-    if (!validPhone) {
-      setLocalError('Please enter your mobile number first.');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      await linkPhoneForDiscovery(validPhone, allowPhoneDiscovery, selectedCountry.dialCode);
-      setPendingPhone('');
-      setLocalSuccess('Mobile phone number saved securely to your PK Chat profile.');
-      setActiveScreen(userProfile ? 'home' : 'profile_create');
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to save phone number.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result !== 'string') return;
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 256;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const side = Math.min(img.naturalWidth || 256, img.naturalHeight || 256);
-        const sx = ((img.naturalWidth || side) - side) / 2;
-        const sy = ((img.naturalHeight || side) - side) / 2;
-        ctx.drawImage(img, sx, sy, side, side, 0, 0, 256, 256);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-        void analyzeImageDataUrlForExplicitContent(dataUrl, file.name).then((res) => {
-          if (!res.safe) {
-            setLocalError(
-              res.blockedReason || 'Profile photo blocked by PK CHAT Explicit Content Safety Shield.'
-            );
-            return;
-          }
-          setAvatarUrl(dataUrl);
-        });
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const resolveWelcomeLanguagePayload = (choice: string): { code: string; name: string } => {
-    if (choice === 'tanglish') {
-      return { code: 'ta-LK', name: 'Tanglish (தக் இங்கிலீஷ்)' };
-    }
-    const found = LANGUAGES.find((l) => l.code === choice && l.supported);
-    if (found) {
-      return { code: found.code, name: found.name };
-    }
-    return { code: 'en', name: 'English' };
-  };
-
-  const handleGoogleSignIn = async () => {
-    setLocalError(null);
-    setLocalSuccess('Opening Google Sign-In...');
-    setAuthBusy(true);
-    try {
-      await signInWithGoogle();
-      setLocalSuccess('Redirecting to Google Sign-In...');
-    } catch (err) {
-      setLocalSuccess(null);
-      const rawMsg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Google Sign-In failed. Please try again.';
-      setLocalError(rawMsg);
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleInstantStartChat = async () => {
-    setLocalError(null);
-    setLocalSuccess(null);
-    setAuthBusy(true);
-    const { code, name } = resolveWelcomeLanguagePayload(welcomeLangChoice);
-    setActiveUserMode(userModeChoice, firebaseUser?.uid);
-    try {
-      await startTrialWithLanguage({
-        languageCode: code,
-        languageName: name,
-        fullName: fullName.trim() || undefined,
-        userMode: userModeChoice,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to start session.';
-      setLocalError(msg);
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleAgreeAndContinueWelcome = () => {
-    setLocalError(null);
-    setLocalSuccess(null);
-    try {
-      sessionStorage.setItem('pk_onboarding_3step_active', '1');
-      localStorage.setItem('pk_welcome_agreed', '1');
-    } catch {
-      // Safe fallback in restricted iframe storage
-    }
-    setWelcomeAgreed(true);
-    if (activeScreen === 'splash') {
-      setActiveScreen('welcome');
-    }
-  };
-
-  const handleStep3OkNextToProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    setLocalSuccess(null);
-    let validPhone: string | undefined;
-    try {
-      validPhone = validateEnteredPhoneIfPresent();
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Invalid phone number.');
-      return;
-    }
-    if (!validPhone) {
-      setLocalError(`Enter your ${selectedCountry.name} (${selectedCountry.dialCode}) mobile phone number.`);
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      setPendingPhone(validPhone);
-      setDiscoveryPhone(validPhone);
-      if (firebaseUser) {
-        await linkPhoneForDiscovery(validPhone, allowPhoneDiscovery, selectedCountry.dialCode);
-      }
-      const { code: langCode, name: langName } = resolveWelcomeLanguagePayload(welcomeLangChoice);
-      setChosenLangCode((prev) => prev || langCode);
-      setActiveUserMode(userModeChoice, firebaseUser?.uid);
-      try {
-        sessionStorage.removeItem('pk_onboarding_3step_active');
-        if (firebaseUser?.uid) {
-          localStorage.setItem(`pk_seq_onboarding_done_${firebaseUser.uid}`, '1');
-        }
-      } catch {
-        // ignore storage errors
-      }
-      setLocalSuccess(`Phone ${validPhone} verified! Opening PK Chat...`);
-      await completeOnboardingProfile({
-        fullName:
-          fullName.trim() ||
-          firebaseUser?.displayName?.trim() ||
-          (firebaseUser?.email ? firebaseUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
-          'PK Chat Member',
-        avatarUrl: avatarUrl || firebaseUser?.photoURL || '',
-        country: selectedCountry,
-        preferredLanguageCode: langCode,
-        preferredLanguageName: langName,
-        trusted: trustDevice,
-        phoneNumber: validPhone,
-        allowPhoneDiscovery,
-        userMode: userModeChoice,
-        allowLocalFallback: true,
-      });
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to save phone number.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSkipPhoneEnterChat = async () => {
-    setLocalError(null);
-    setLocalSuccess(null);
-    setAuthBusy(true);
-    try {
-      const { code: langCode, name: langName } = resolveWelcomeLanguagePayload(welcomeLangChoice);
-      setChosenLangCode((prev) => prev || langCode);
-      setActiveUserMode(userModeChoice, firebaseUser?.uid);
-      try {
-        sessionStorage.removeItem('pk_onboarding_3step_active');
-        if (firebaseUser?.uid) {
-          localStorage.setItem(`pk_seq_onboarding_done_${firebaseUser.uid}`, '1');
-        }
-      } catch {
-        // ignore storage errors
-      }
-      await completeOnboardingProfile({
-        fullName:
-          fullName.trim() ||
-          firebaseUser?.displayName?.trim() ||
-          (firebaseUser?.email ? firebaseUser.email.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
-          'PK Chat Member',
-        avatarUrl: avatarUrl || firebaseUser?.photoURL || '',
-        country: selectedCountry,
-        preferredLanguageCode: langCode,
-        preferredLanguageName: langName,
-        trusted: trustDevice,
-        phoneNumber: undefined,
-        allowPhoneDiscovery: false,
-        userMode: userModeChoice,
-        allowLocalFallback: true,
-      });
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Unable to enter PK Chat right now.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleSendOptionalSmsOtp = async () => {
-    setLocalError(null);
-    setLocalSuccess(null);
-    const e164 = phoneLocal.trim()
-      ? normalizePhoneToE164(phoneLocal, selectedCountry.dialCode)
-      : '';
-    if (!e164 || e164.replace(/\D/g, '').length < 8) {
-      setLocalError('Enter a valid mobile phone number before requesting an SMS OTP.');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      setPendingPhone(e164);
-      const sent = await sendPhoneOtp(e164, 'pk-phone-otp-recaptcha', 'invisible', trustDevice);
-      if (sent) {
-        setSmsOtpSent(true);
-        setLocalSuccess(`Verification code sent to ${e164}. Enter the 6-digit SMS OTP below.`);
-      } else {
-        setLocalError(
-          'SMS OTP delivery unavailable on this network. You can tap "OK / Next" above for instant registration or sign in with Gmail.'
-        );
-      }
-    } catch (err) {
-      setLocalError(
-        err instanceof Error
-          ? `${err.message} — You can also tap "OK / Next" above or continue with Gmail.`
-          : 'Unable to send SMS OTP. Use instant registration or Gmail.'
-      );
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleVerifyOptionalSmsOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    setLocalSuccess(null);
-    const cleanCode = smsOtpCode.replace(/\D/g, '').trim();
-    if (cleanCode.length < 4) {
-      setLocalError('Enter the 6-digit SMS verification code.');
-      return;
-    }
-    setAuthBusy(true);
-    try {
-      const ok = await verifyPhoneOtp(cleanCode);
-      if (ok) {
-        setLocalSuccess('Phone number verified via SMS OTP! Finishing setup...');
-        const { code: langCode, name: langName } = resolveWelcomeLanguagePayload(welcomeLangChoice);
-        const e164 = normalizePhoneToE164(phoneLocal, selectedCountry.dialCode);
-        await completeOnboardingProfile({
-          fullName: fullName.trim() || 'PK Chat Member',
-          avatarUrl: avatarUrl || '',
-          country: selectedCountry,
-          preferredLanguageCode: langCode,
-          preferredLanguageName: langName,
-          trusted: trustDevice,
-          phoneNumber: e164,
-          allowPhoneDiscovery,
-          userMode: userModeChoice,
-          allowLocalFallback: true,
-        });
-      }
-    } catch (err) {
-      setLocalError(err instanceof Error ? err.message : 'Invalid or expired OTP code.');
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  const handleFinishProfileAndLanguage = async () => {
-    const resolvedLang =
-      LANGUAGES.find((l) => l.code === chosenLangCode && l.supported) ||
-      LANGUAGES.find((l) => l.code === 'en' && l.supported) ||
-      LANGUAGES.find((l) => l.supported);
-    if (!resolvedLang) {
-      setLocalError(
-        'Selected language is not supported for automatic translation. Choose a supported language to continue.'
-      );
-      return;
-    }
-    const nameSafety = detectExplicitSexualContent(fullName);
-    if (!nameSafety.safe) {
-      setLocalError(
-        nameSafety.blockedReason ||
-          'Explicit or sexual names are strictly prohibited on PK CHAT profiles.'
-      );
-      return;
-    }
-    setActiveUserMode(userModeChoice, firebaseUser?.uid);
-    setAuthBusy(true);
-    setLocalError(null);
-    try {
-      await completeOnboardingProfile({
-        fullName: fullName.trim() || 'PK CHAT Member',
-        avatarUrl,
-        country: selectedCountry,
-        preferredLanguageCode: resolvedLang.code,
-        preferredLanguageName: resolvedLang.name,
-        trusted: trustDevice,
-        phoneNumber: discoveryPhone.trim() || pendingPhone || userAccount?.phoneNumber || undefined,
-        allowPhoneDiscovery,
-        userMode: userModeChoice,
-        allowLocalFallback: true,
-      });
-    } catch (err) {
-      const fbErr = err as { code?: string; message?: string };
-      const codePrefix = fbErr?.code ? `[${fbErr.code}] ` : '';
-      const msg = err instanceof Error ? err.message : 'Unable to save profile.';
-      setLocalError(msg.includes('[') ? msg : `${codePrefix}${msg}`);
-    } finally {
-      setAuthBusy(false);
-    }
-  };
-
-  // Screen 1: First-Time PK Chat Welcome Screen (strictly branded as PK Chat)
-  if (activeScreen === 'splash' || (activeScreen === 'welcome' && !welcomeAgreed && !firebaseUser)) {
+  // ============================================================================
+  // SCREEN A: Clean Entry Screen — Vertically Stacked "New User" & "Old User"
+  // ============================================================================
+  if (
+    activeScreen === 'splash' ||
+    (activeScreen === 'welcome' && onboardingMode === 'welcome')
+  ) {
     return (
       <div
         data-pk-welcome-screen="true"
-        className="min-h-[100dvh] flex flex-col items-center justify-between bg-gradient-to-br from-[#cde9ff] via-[#e4f5ff] to-[#b5e0ff] px-5 py-8 sm:py-12"
+        className="min-h-[100dvh] flex flex-col items-center justify-between bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff] px-5 py-7 sm:py-10"
       >
         <GlobalSecurityOverlay />
         <StoreDownloadModal open={showStoreModal} onClose={() => setShowStoreModal(false)} />
 
-        {/* Top bar */}
+        {/* Minimal Top Bar */}
         <div className="w-full max-w-md flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-xl bg-[#01123A] p-0.5 ring-1 ring-[#38bdf8]/80">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-xl bg-[#0B57D0] p-0.5 ring-1 ring-[#60a5fa] shadow-xs">
               <img
                 src={BRAND_LOGO_URL}
                 alt="PK Chat"
@@ -827,29 +672,38 @@ export function OnboardingFlow() {
                 referrerPolicy="no-referrer"
               />
             </span>
-            <span className="text-sm font-bold text-[#0369a1]">PK Chat</span>
+            <span className="text-sm font-bold text-[#0B57D0]">PK Chat</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowStoreModal(true)}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#eef8ff]/85 border border-[#7dd3fc]/80 hover:bg-[#e0f2fe] text-[#0369a1] text-xs font-semibold flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Install / Stores</span>
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveScreen('disaster_alerts')}
+              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white/75 backdrop-blur-md border border-[#93c5fd]/75 hover:bg-white text-[#0B57D0] text-xs font-semibold"
+            >
+              Alerts
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowStoreModal(true)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/75 backdrop-blur-md border border-[#93c5fd]/75 hover:bg-white text-[#0B57D0] text-xs font-semibold flex items-center gap-1.5"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Install</span>
+            </button>
+          </div>
         </div>
 
-        {/* Centered PK Chat Welcome Card */}
-        <div className="my-auto w-full max-w-md rounded-3xl p-7 sm:p-9 bg-[#e3f3ff]/82 backdrop-blur-2xl border border-[#7dd3fc]/80 shadow-[0_25px_55px_rgba(2,132,199,0.24)] flex flex-col items-center text-center">
+        {/* Centered WhatsApp-Style Frosted-Glass Entry Card */}
+        <div className="my-auto w-full max-w-md rounded-3xl p-7 sm:p-9 bg-white/75 backdrop-blur-2xl border border-white/90 shadow-[0_24px_56px_rgba(11,87,208,0.18)] flex flex-col items-center text-center">
           <div className="relative mb-6">
             <div
-              className="absolute -inset-2.5 rounded-full bg-gradient-to-tr from-[#0284c7]/40 via-[#38bdf8]/45 to-[#1d4ed8]/35 blur-lg"
+              className="absolute -inset-2.5 rounded-full bg-gradient-to-tr from-[#0B57D0]/35 via-[#38bdf8]/40 to-[#1d4ed8]/30 blur-xl"
               aria-hidden="true"
             />
-            <div className="relative w-32 h-32 sm:w-36 sm:h-36 rounded-3xl overflow-hidden bg-[#01123A] p-0.5 ring-2 ring-[#38bdf8] shadow-[0_0_36px_rgba(0,198,255,0.5)]">
+            <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-3xl overflow-hidden bg-[#01123A] p-0.5 ring-2 ring-[#0B57D0] shadow-[0_10px_32px_rgba(11,87,208,0.34)]">
               <img
                 src={BRAND_LOGO_URL}
-                alt="PK Chat dove and globe logo"
+                alt="PK Chat logo"
                 className="w-full h-full rounded-[22px] object-cover"
                 referrerPolicy="no-referrer"
               />
@@ -859,611 +713,460 @@ export function OnboardingFlow() {
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
             Welcome to PK Chat
           </h1>
-          <p className="mt-2 text-sm font-semibold text-[#0284c7]">
+          <p className="mt-1.5 text-sm font-bold text-[#0B57D0]">
             One World, One Chat.
           </p>
           <p className="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed max-w-xs">
-            Fast, private global messaging, voice &amp; video calls, live translation, and family safety.
+            Private global messaging, phone-verified calls, live translation, and instant photo-verified identity.
           </p>
 
-          {/* 3-Step Verification Overview */}
-          <div className="mt-5 w-full grid grid-cols-3 gap-2 text-[11px] font-semibold text-[#0369a1]">
-            <div className="rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/70 px-2 py-2">
-              1. Email OTP
+          {isLockedDown && (
+            <div className="mt-4 w-full p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
+              Emergency Security Lockdown is active. Standard logins are temporarily paused.
             </div>
-            <div className="rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/70 px-2 py-2">
-              2. Live Photo
-            </div>
-            <div className="rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/70 px-2 py-2">
-              3. Phone Setup
-            </div>
+          )}
+
+          {/* Stacked Vertically: "New User" on Top, "Old User" Directly Below */}
+          <div className="mt-7 w-full flex flex-col gap-3">
+            <button
+              id="pk-welcome-new-user-btn"
+              type="button"
+              disabled={isLockedDown}
+              onClick={handleStartNewUserFlow}
+              className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-[#0B57D0] hover:bg-[#0842A0] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-bold transition-all shadow-[0_8px_20px_rgba(11,87,208,0.32)] flex items-center justify-center gap-2"
+            >
+              <UserPlus className="w-4 h-4 shrink-0" />
+              <span>New User</span>
+            </button>
+
+            <button
+              id="pk-welcome-old-user-btn"
+              type="button"
+              disabled={isLockedDown}
+              onClick={handleStartOldUserFlow}
+              className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-[#eef6ff]/95 hover:bg-[#dbeafe] active:scale-[0.99] disabled:opacity-55 border border-[#0B57D0]/35 text-[#0B57D0] text-sm font-bold transition-all shadow-xs flex items-center justify-center gap-2"
+            >
+              <UserCheck className="w-4 h-4 shrink-0" />
+              <span>Old User</span>
+            </button>
           </div>
 
-          <p className="mt-5 text-[11px] text-slate-600 leading-relaxed">
-            Read our Privacy Policy. Tap <strong className="text-slate-800">&ldquo;Agree and Continue&rdquo;</strong> to accept the PK Chat Terms of Service and start verification.
+          <p className="mt-5 text-[11px] text-slate-500 leading-relaxed">
+            New User registers once with Email OTP, Live Photo &amp; Phone. Old User signs in instantly on any phone with Live Photo only.
           </p>
-
-          <button
-            id="pk-welcome-agree-btn"
-            type="button"
-            onClick={handleAgreeAndContinueWelcome}
-            className="mt-5 w-full min-h-[50px] px-6 py-3.5 rounded-2xl bg-gradient-to-r from-[#0284c7] to-[#0077B6] hover:brightness-105 text-white text-sm sm:text-base font-bold transition-all shadow-[0_8px_24px_rgba(2,132,199,0.38)] flex items-center justify-center gap-2"
-          >
-            <span>Agree and Continue</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              handleAgreeAndContinueWelcome();
-              setUserTypeChoice('old');
-              setBiometricStatus(null);
-              setShowBiometricRecoveryModal(true);
-              void handleStartEyeFaceCameraCheck();
-            }}
-            className="mt-3.5 text-xs font-semibold text-[#0284c7] hover:underline"
-          >
-            Returning User? Open Camera &amp; Recover Account
-          </button>
         </div>
 
-        {/* Footer */}
+        {/* Clean Footer */}
         <p className="text-[11px] text-slate-500 text-center">
-          PK Chat · Powered by Supabase Auth &amp; Global Cloud Translation
+          PK Chat · Protected by Classic Blue Identity Shield &amp; Supabase Auth
         </p>
       </div>
     );
   }
 
-  // Screen 2: Unified Sequential Onboarding (1. Email OTP / Gmail -> 2. Photo Verification -> 3. Country-Matched Phone -> Instant Open)
-  if (activeScreen === 'welcome') {
-    const isLockedDown = globalSecurityState.status === 'LOCKDOWN';
-    const seqStep: 1 | 2 | 3 = !(firebaseUser || supabaseUser) ? 1 : !photoVerified ? 2 : 3;
+  // ============================================================================
+  // SCREEN B: Old User Path — Instant Photo-Only Login (Zero OTP, Zero Phone, No Bypass)
+  // ============================================================================
+  if (activeScreen === 'welcome' && onboardingMode === 'old_user') {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-[#d2ebff] via-[#e4f5ff] to-[#b9e2ff] flex flex-col">
+      <div className="min-h-[100dvh] flex flex-col bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff]">
         <GlobalSecurityOverlay />
         <StoreDownloadModal open={showStoreModal} onClose={() => setShowStoreModal(false)} />
 
-        <header className="w-full bg-gradient-to-r from-[#0284c7]/92 via-[#0ea5e9]/90 to-[#0077B6]/92 backdrop-blur-2xl text-white px-6 py-4 flex items-center justify-between gap-6 border-b border-sky-200/40">
-          <div className="flex items-center gap-3 shrink-0">
-            <span className="w-10 h-10 rounded-2xl bg-[#01123A] p-0.5 ring-2 ring-[#38bdf8]/80 shadow-[0_0_16px_rgba(0,198,255,0.5)] shrink-0">
-              <img
-                src={BRAND_LOGO_URL}
-                alt="PK CHAT Logo"
-                className="w-full h-full rounded-[14px] object-cover"
-                referrerPolicy="no-referrer"
-              />
-            </span>
-            <div>
-              <span className="text-lg font-bold text-white whitespace-nowrap block leading-none">
-                PK Chat
-              </span>
-              <span className="text-[11px] text-[#e0f2fe]">One World, One Chat</span>
-            </div>
+        <header className="w-full bg-[#0B57D0]/95 backdrop-blur-xl text-white px-5 py-3.5 flex items-center justify-between border-b border-white/20">
+          <button
+            type="button"
+            onClick={handleBackToWelcome}
+            className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <div className="flex items-center gap-2">
+            <ScanFace className="w-4 h-4 text-sky-200" />
+            <span className="text-sm font-bold">Old User · Instant Photo Sign-In</span>
           </div>
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#e0f2fe]">
-            <button onClick={() => setActiveScreen('disaster_alerts')} className="hover:text-white whitespace-nowrap">
-              Disaster Feeds
-            </button>
-            <button onClick={() => setActiveScreen('help_support')} className="hover:text-white whitespace-nowrap">
-              Help &amp; Stores
-            </button>
-          </nav>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowStoreModal(true)}
-              className="min-h-[44px] px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Install / Stores</span>
-            </button>
-          </div>
+          <span className="w-16" aria-hidden="true" />
         </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-6 py-8 lg:py-14 grid lg:grid-cols-12 gap-8 items-start">
-          <div className="lg:col-span-5 space-y-6">
-            <p className="inline-flex items-center gap-2 text-xs font-semibold text-[#0284c7]">
-              <Globe className="w-3.5 h-3.5" />
-              <span>Welcome · Safe &amp; Private Global Messenger</span>
-            </p>
-            <h1 className="text-3xl lg:text-5xl font-bold tracking-tight text-slate-900 leading-[1.12]">
-              One World, One Chat.
-            </h1>
-            <p className="text-sm lg:text-base text-slate-600 max-w-xl leading-relaxed">
-              Verified sequential onboarding keeps your account safe: <strong>1. Gmail Login</strong> →{' '}
-              <strong>2. Live Photo Verification</strong> → <strong>3. Country &amp; Network Phone Check</strong> → instant access.
-            </p>
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-lg rounded-3xl bg-white/80 backdrop-blur-2xl border border-white/90 shadow-[0_22px_50px_rgba(11,87,208,0.18)] p-5 sm:p-7 space-y-5">
+            <LiveIrisCameraCapture
+              title="Verify Your Photo to Sign In"
+              subtitle="Capture your live photo once — no OTP or phone number needed. We strictly verify your photo against registered PK Chat accounts and open only your exact account."
+              autoStart
+              allowTestingSkip={false}
+              capturedPreviewUrl={oldUserPhotoCapture?.dataUrl || ''}
+              confirmLabel={
+                oldUserVerifying ? 'Matching Registered Account...' : 'Verify Photo & Open My Account'
+              }
+              busy={authBusy || oldUserVerifying}
+              onCaptured={(res) => {
+                setOldUserPhotoCapture(res);
+                setOldUserPhotoMismatch(null);
+                setLocalError(null);
+              }}
+              onConfirm={(res) => void handleOldUserPhotoVerifyAndSignIn(res)}
+            />
 
-            {isLockedDown && (
-              <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800">
-                Emergency Security Lockdown is active. Standard logins are temporarily paused.
+            {localSuccess && !oldUserPhotoMismatch && !localError && (
+              <div
+                role="status"
+                className="p-3.5 rounded-xl bg-[#eef6ff] border border-[#93c5fd] text-xs font-semibold text-[#0B57D0] flex items-center gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{localSuccess}</span>
               </div>
             )}
 
-            <div className="rounded-3xl bg-[#dff1ff]/78 backdrop-blur-2xl border border-[#7dd3fc]/80 p-5 space-y-3 shadow-[0_10px_30px_rgba(2,132,199,0.14)]">
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold text-slate-900">
-                  Two-Way Auto Translation · English ↔ Tamil
-                </p>
-                <Globe className="w-4 h-4 text-[#0284c7]" />
+            {(oldUserPhotoMismatch || localError) && (
+              <div
+                role="alert"
+                className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-3"
+              >
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <p className="font-semibold leading-relaxed">
+                    {oldUserPhotoMismatch || localError}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleStartNewUserFlow}
+                    className="min-h-[38px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Register via New User</span>
+                  </button>
+                </div>
               </div>
-              <div className="grid sm:grid-cols-2 gap-3 text-xs">
-                <div className="bg-[#cfeaff]/80 border border-[#7dd3fc]/65 rounded-2xl p-3">
-                  <p className="font-medium text-blue-700 mb-1">London (English)</p>
-                  <p className="text-slate-800">“Are we still meeting at 4 PM?”</p>
-                </div>
-                <div className="bg-[#d6efff]/85 border border-[#7dd3fc]/70 rounded-2xl p-3">
-                  <p className="font-medium text-[#0284c7] mb-1">Colombo (Tamil)</p>
-                  <p className="text-slate-800">“நாம் மாலை 4 மணிக்கு சந்திக்கிறோமா?”</p>
-                </div>
+            )}
+          </div>
+        </main>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // SCREEN C: New User Clean 4-Step Flow
+  // Step 1: Tap "New User" -> Step 2: Email & Single OTP -> Step 3: Single Photo -> Step 4: Phone & Enter Chat
+  // ============================================================================
+  if (activeScreen === 'welcome' && onboardingMode === 'new_user') {
+    return (
+      <div className="min-h-[100dvh] flex flex-col bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff]">
+        <GlobalSecurityOverlay />
+        <StoreDownloadModal open={showStoreModal} onClose={() => setShowStoreModal(false)} />
+
+        {/* Clean Classic Blue Header (No Cluttered 5-Step Strip) */}
+        <header className="w-full bg-[#0B57D0]/95 backdrop-blur-2xl text-white px-5 py-3.5 flex items-center justify-between gap-3 border-b border-white/20">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                if (newUserStep === 2) {
+                  handleBackToWelcome();
+                } else if (newUserStep === 3) {
+                  setNewUserStep(2);
+                } else {
+                  setNewUserStep(3);
+                }
+              }}
+              className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1"
+              aria-label="Go Back"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Back</span>
+            </button>
+            <div className="flex items-center gap-2">
+              <span className="w-8 h-8 rounded-xl bg-[#01123A] p-0.5 ring-1 ring-sky-300/80 shrink-0">
+                <img
+                  src={BRAND_LOGO_URL}
+                  alt="PK Chat"
+                  className="w-full h-full rounded-[10px] object-cover"
+                  referrerPolicy="no-referrer"
+                />
+              </span>
+              <div>
+                <span className="text-sm font-bold block leading-none">PK Chat</span>
+                <span className="text-[10px] text-sky-100">
+                  New User · Step {newUserStep} of 4
+                </span>
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-7 space-y-4">
-            <div className="rounded-3xl bg-[#e3f3ff]/82 backdrop-blur-2xl border border-[#7dd3fc]/80 p-6 shadow-[0_20px_45px_rgba(2,132,199,0.2)] space-y-5">
-              {/* Account Gate: New User vs Old User (Auto-Opens Front Camera Immediately) */}
-              <div className="rounded-2xl bg-[#d4edff]/80 border border-[#7dd3fc]/75 p-3.5 space-y-2">
-                <p className="text-[11px] font-bold text-[#0369a1]">
-                  Account Type · புதியவரா அல்லது பழைய பயனரா?
-                </p>
-                <div className="grid sm:grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setUserTypeChoice('new')}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs font-semibold transition-all ${
-                      userTypeChoice === 'new'
-                        ? 'bg-[#0284c7] border-[#0284c7] text-white shadow-xs'
-                        : 'bg-[#ebf6ff]/80 border-[#7dd3fc]/70 text-slate-800 hover:border-[#0284c7]'
-                    }`}
-                  >
-                    New User · Step-by-Step Setup
-                  </button>
+          <button
+            type="button"
+            onClick={() => setShowStoreModal(true)}
+            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Install</span>
+          </button>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
+          <div className="w-full max-w-xl rounded-3xl bg-white/80 backdrop-blur-2xl border border-white/90 shadow-[0_24px_56px_rgba(11,87,208,0.18)] p-5 sm:p-7 space-y-5">
+            {/* ============================================================
+                STEP 2 of 4: Email Address & Single 6-Digit OTP (Asked ONCE)
+               ============================================================ */}
+            {newUserStep === 2 && (
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                    <Mail className="w-5 h-5 text-[#0B57D0]" />
+                    <span>Verify Your Email Address</span>
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Enter your Email / Gmail to receive your single 6-digit verification code. You will only verify OTP once.
+                  </p>
+                </div>
+
+                <form
+                  autoComplete="on"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (otpSent) {
+                      void handleVerifySingleOtp();
+                    } else {
+                      void requestSingleEmailOtp(otpEmail);
+                    }
+                  }}
+                  className="rounded-2xl bg-[#f4faff]/90 border border-[#bfdbfe] p-4 space-y-3.5"
+                >
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="pk-new-user-email"
+                      className="block text-[11px] font-bold text-[#0B57D0]"
+                    >
+                      Email / Gmail Address
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="pk-new-user-email"
+                        name="email"
+                        type="email"
+                        inputMode="email"
+                        autoComplete="email"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        enterKeyHint="send"
+                        required
+                        value={otpEmail}
+                        onChange={(e) => setOtpEmail(e.target.value)}
+                        disabled={authBusy || isLockedDown || otpSent}
+                        placeholder="yourname@gmail.com"
+                        className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 rounded-xl bg-white border border-[#93c5fd] text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B57D0] disabled:bg-slate-100"
+                      />
+                      {!otpSent && (
+                        <button
+                          type="submit"
+                          disabled={authBusy || isLockedDown || !otpEmail.trim()}
+                          className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-xs font-bold whitespace-nowrap shadow-xs"
+                        >
+                          {authBusy ? 'Sending...' : 'Send 6-Digit OTP'}
+                        </button>
+                      )}
+                    </div>
+
+                    {!otpSent && recentEmails.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                        <span className="text-[10px] font-semibold text-slate-500">Recent:</span>
+                        {recentEmails.map((addr) => (
+                          <button
+                            key={addr}
+                            type="button"
+                            onClick={() => {
+                              setOtpEmail(addr);
+                              setLocalError(null);
+                            }}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors ${
+                              otpEmail.trim().toLowerCase() === addr
+                                ? 'bg-[#0B57D0] border-[#0B57D0] text-white'
+                                : 'bg-white border-[#93c5fd] text-[#0B57D0] hover:bg-[#dbeafe]'
+                            }`}
+                          >
+                            {addr}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {otpSent && (
+                    <div className="space-y-3.5 pt-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-[#0B57D0]">
+                          Enter 6-Digit Verification Code
+                        </span>
+                        <button
+                          type="button"
+                          disabled={authBusy || otpCooldown > 0}
+                          onClick={() => void requestSingleEmailOtp(otpEmail)}
+                          className="text-[11px] font-bold text-[#0B57D0] hover:underline disabled:opacity-50"
+                        >
+                          {otpCooldown > 0 ? `Resend in ${otpCooldown}s` : 'Resend Code'}
+                        </button>
+                      </div>
+
+                      <SixDigitOtpInput
+                        idPrefix="pk-new-otp"
+                        value={otpCode}
+                        onChange={setOtpCode}
+                        onComplete={(code) => void handleVerifySingleOtp(code)}
+                        disabled={authBusy || isLockedDown}
+                      />
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="submit"
+                          disabled={authBusy || isLockedDown || otpCode.length !== 6}
+                          className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
+                        >
+                          <Lock className="w-4 h-4" />
+                          <span>{authBusy ? 'Verifying...' : 'Verify OTP & Capture Photo'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOtpSent(false);
+                            setOtpCode('');
+                            setLocalError(null);
+                          }}
+                          className="min-h-[46px] px-3 rounded-xl bg-white border border-[#93c5fd] text-xs font-semibold text-slate-700 hover:bg-[#eef6ff]"
+                        >
+                          Change Email
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </form>
+              </div>
+            )}
+
+            {/* ============================================================
+                STEP 3 of 4: Single Live Photo Capture (Saved as Verified Face Reference)
+               ============================================================ */}
+            {newUserStep === 3 && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B57D0]">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Email Verified: {otpEmail || supabaseUser?.email}</span>
+                  </span>
                   <button
                     type="button"
                     onClick={() => {
-                      setUserTypeChoice('old');
-                      setBiometricStatus(null);
-                      setShowBiometricRecoveryModal(true);
-                      void handleStartEyeFaceCameraCheck();
+                      void logoutUser();
+                      setNewUserStep(2);
+                      setOtpSent(false);
+                      setOtpCode('');
                     }}
-                    className={`min-h-[44px] px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center gap-2 transition-all ${
-                      userTypeChoice === 'old'
-                        ? 'bg-slate-900 border-[#0284c7] text-white shadow-xs'
-                        : 'bg-[#ebf6ff]/80 border-[#7dd3fc]/70 text-[#0284c7] hover:border-[#0284c7]'
-                    }`}
+                    className="font-semibold text-[#0B57D0] hover:underline"
                   >
-                    <ScanFace className="w-4 h-4 shrink-0" />
-                    <span className="leading-tight">Old User · Open Camera &amp; Recover</span>
+                    Switch Email
                   </button>
                 </div>
-              </div>
 
-              {/* 3-Step Sequential Indicator */}
-              <div className="grid grid-cols-3 gap-2 text-[11px] font-bold">
-                {[
-                  { num: 1 as const, label: '1. Email OTP' },
-                  { num: 2 as const, label: '2. Photo Verify' },
-                  { num: 3 as const, label: '3. Country Phone' },
-                ].map((st) => {
-                  const done = seqStep > st.num;
-                  const active = seqStep === st.num;
-                  return (
-                    <div
-                      key={st.num}
-                      className={`px-2.5 py-2 rounded-xl border text-center transition-colors ${
-                        done
-                          ? 'bg-sky-100 border-[#38bdf8] text-[#0369a1]'
-                          : active
-                            ? 'bg-[#0284c7] border-[#0284c7] text-white shadow-xs'
-                            : 'bg-[#eef8ff]/75 border-[#7dd3fc]/65 text-slate-500'
-                      }`}
-                    >
-                      {done ? `✓ ${st.label}` : st.label}
-                    </div>
-                  );
-                })}
+                <LiveIrisCameraCapture
+                  title="Capture Your Verified Account Photo"
+                  subtitle="Take your live photo ONCE. This photo is saved securely as your verified account face reference so you can sign in instantly on any phone via Old User."
+                  autoStart
+                  capturedPreviewUrl={verifiedPhotoCapture?.dataUrl || ''}
+                  confirmLabel="Save Photo & Continue to Phone"
+                  skipLabel="Skip Camera & Continue to Phone (Testing)"
+                  busy={authBusy}
+                  onCaptured={(res) => setVerifiedPhotoCapture(res)}
+                  onConfirm={(res) => void handleConfirmSinglePhoto(res)}
+                  onSkipForTesting={(res) => void handleConfirmSinglePhoto(res)}
+                />
               </div>
+            )}
 
-              {/* STEP 1: Email 6-Digit OTP Verification & WhatsApp-Style Session Lock */}
-              {seqStep === 1 && (
-                <div className="space-y-4">
-                  <div className="space-y-1">
+            {/* ============================================================
+                STEP 4 of 4: Phone Number Entry -> Enter PK Chat Account Directly
+               ============================================================ */}
+            {newUserStep === 4 && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
                     <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                      <Mail className="w-5 h-5 text-[#0284c7]" />
-                      <span>Step 1 · Email OTP Verification (Session Lock)</span>
+                      <Phone className="w-5 h-5 text-[#0B57D0]" />
+                      <span>Add Your Phone Number</span>
                     </h2>
-                    <p className="text-xs text-slate-600">
-                      உங்கள் Email முகவரிக்கு 6 இலக்க OTP அனுப்பி சரிபாருங்கள் — ஒருமுறை உள்நுழைந்ததும் WhatsApp போல Session Lock ஆகி, மீண்டும் Login கேட்காமல் நேரடியாக Chats திறக்கும்.
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Save your country-verified phone number for PK Chat calls and enter your account directly.
                     </p>
                   </div>
-
-                  {/* Quick Mode Selection right on Welcome */}
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      data-mode="general"
-                      aria-pressed={userModeChoice === 'general'}
-                      onClick={() => {
-                        setUserModeChoice('general');
-                        setActiveUserMode('general', firebaseUser?.uid || supabaseUser?.id);
-                        setLocalError(null);
-                      }}
-                      className={`mode-btn min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all ${
-                        userModeChoice === 'general'
-                          ? 'bg-[#0284c7] border-[#0284c7] text-white shadow-xs'
-                          : 'bg-[#ebf6ff]/85 border-[#7dd3fc]/70 text-slate-800 hover:border-[#0284c7]'
-                      }`}
-                    >
-                      <p className="text-xs font-bold leading-tight">General Use Mode</p>
-                      <p className={`text-[10px] leading-tight mt-0.5 ${userModeChoice === 'general' ? 'text-sky-100' : 'text-slate-500'}`}>
-                        Chat, Calls, SOS &amp; Live Translate
-                      </p>
-                    </button>
-                    <button
-                      type="button"
-                      data-mode="business"
-                      aria-pressed={userModeChoice === 'business'}
-                      onClick={() => {
-                        setUserModeChoice('business');
-                        setActiveUserMode('business', firebaseUser?.uid || supabaseUser?.id);
-                        setLocalError(null);
-                      }}
-                      className={`mode-btn min-h-[44px] px-3 py-2 rounded-xl border text-left transition-all ${
-                        userModeChoice === 'business'
-                          ? 'bg-[#0A192F] border-[#0A192F] text-white shadow-xs'
-                          : 'bg-[#ebf6ff]/85 border-[#7dd3fc]/70 text-slate-800 hover:border-[#0284c7]'
-                      }`}
-                    >
-                      <p className="text-xs font-bold leading-tight">Business / Advertiser Mode</p>
-                      <p className={`text-[10px] leading-tight mt-0.5 ${userModeChoice === 'business' ? 'text-sky-200' : 'text-slate-500'}`}>
-                        Chat + Global Ad Campaigns
-                      </p>
-                    </button>
-                  </div>
-
-                  {/* Primary Email 6-Digit OTP Form via Supabase Auth */}
-                  <div className="rounded-2xl bg-white/85 border border-[#7dd3fc]/85 p-4 space-y-3 shadow-xs">
-                    <form
-                      onSubmit={emailOtpSent ? handleVerifyEmailOtpCode : handleSendEmailOtpCode}
-                      className="space-y-3"
-                    >
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="pk-email-otp-input"
-                          className="block text-[11px] font-bold text-[#0369a1]"
-                        >
-                          Email Address · மின்னஞ்சல் முகவரி
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            id="pk-email-otp-input"
-                            type="email"
-                            autoComplete="email"
-                            required
-                            value={otpEmail}
-                            onChange={(e) => setOtpEmail(e.target.value)}
-                            disabled={authBusy || isLockedDown}
-                            placeholder="yourname@gmail.com"
-                            className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f4faff] border border-[#7dd3fc] text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-                          />
-                          {!emailOtpSent && (
-                            <button
-                              type="submit"
-                              disabled={authBusy || isLockedDown || !otpEmail.trim()}
-                              className="min-h-[44px] px-4 py-2 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0077B6] hover:brightness-105 disabled:opacity-55 text-white text-xs font-bold whitespace-nowrap shadow-xs"
-                            >
-                              {authBusy ? 'Sending...' : 'Send 6-Digit OTP'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {emailOtpSent && (
-                        <>
-                          <div className="grid sm:grid-cols-2 gap-2">
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="pk-email-otp-name"
-                                className="block text-[11px] font-semibold text-slate-700"
-                              >
-                                Your Name (Profile)
-                              </label>
-                              <input
-                                id="pk-email-otp-name"
-                                type="text"
-                                value={emailDisplayName}
-                                onChange={(e) => setEmailDisplayName(e.target.value)}
-                                placeholder="e.g., Prashanth"
-                                maxLength={80}
-                                className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f4faff] border border-[#bae6fd] text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-                              />
-                            </div>
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="pk-email-otp-phone"
-                                className="block text-[11px] font-semibold text-slate-700"
-                              >
-                                Phone Number (Optional)
-                              </label>
-                              <input
-                                id="pk-email-otp-phone"
-                                type="tel"
-                                value={emailPhoneInput}
-                                onChange={(e) => setEmailPhoneInput(e.target.value)}
-                                placeholder="+94 77 123 4567"
-                                maxLength={24}
-                                className="w-full min-h-[40px] px-3 py-1.5 rounded-xl bg-[#f4faff] border border-[#bae6fd] text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <label
-                                htmlFor="pk-email-otp-code"
-                                className="text-[11px] font-bold text-[#0369a1]"
-                              >
-                                6-Digit Email OTP Code
-                              </label>
-                              <button
-                                type="button"
-                                disabled={authBusy || emailOtpCooldown > 0}
-                                onClick={() => void handleSendEmailOtpCode()}
-                                className="text-[11px] font-semibold text-[#0284c7] hover:underline disabled:opacity-50"
-                              >
-                                {emailOtpCooldown > 0
-                                  ? `Resend in ${emailOtpCooldown}s`
-                                  : 'Resend OTP'}
-                              </button>
-                            </div>
-                            <input
-                              id="pk-email-otp-code"
-                              type="text"
-                              inputMode="numeric"
-                              autoComplete="one-time-code"
-                              pattern="[0-9]*"
-                              maxLength={6}
-                              value={emailOtpCode}
-                              onChange={(e) =>
-                                setEmailOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
-                              }
-                              placeholder="Enter 6-digit code (e.g. 123456)"
-                              className="w-full min-h-[48px] px-4 py-2.5 rounded-xl bg-[#f4faff] border-2 border-[#0284c7] text-center text-lg font-extrabold tracking-[0.4em] text-slate-900 placeholder:tracking-normal placeholder:text-xs placeholder:font-medium focus:outline-none focus:ring-2 focus:ring-[#38bdf8]"
-                            />
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="submit"
-                              disabled={authBusy || isLockedDown || emailOtpCode.length !== 6}
-                              className="flex-1 min-h-[48px] px-4 py-3 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0077B6] hover:brightness-105 disabled:opacity-55 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-md transition-all"
-                            >
-                              <Lock className="w-4 h-4" />
-                              <span>
-                                {authBusy
-                                  ? 'Verifying OTP...'
-                                  : 'Verify OTP & Lock Session'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEmailOtpSent(false);
-                                setEmailOtpCode('');
-                                setLocalError(null);
-                              }}
-                              className="min-h-[48px] px-3 rounded-xl border border-[#7dd3fc] text-xs font-semibold text-slate-700 hover:bg-sky-50"
-                            >
-                              Change Email
-                            </button>
-                          </div>
-                        </>
-                      )}
-                    </form>
-                  </div>
-
-                  {localSuccess && !localError && (
-                    <div
-                      role="status"
-                      className="p-3 rounded-xl bg-emerald-50 border border-emerald-300 text-xs font-semibold text-emerald-800"
-                    >
-                      {localSuccess}
-                    </div>
-                  )}
-
                   <button
                     type="button"
-                    onClick={handleGoogleSignIn}
-                    disabled={authBusy || isLockedDown}
-                    className="w-full min-h-[46px] px-5 py-2.5 rounded-2xl bg-[#eef8ff] hover:bg-[#e0f2fe] border border-[#7dd3fc] disabled:opacity-60 text-[#0369a1] font-bold text-xs flex items-center justify-center gap-2 transition-all"
+                    disabled={countryDetecting}
+                    onClick={() => void runMultiLayerCountryDetection(true)}
+                    className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#eef6ff] border border-[#93c5fd] text-[#0B57D0] text-[11px] font-bold flex items-center gap-1"
                   >
-                    <ShieldCheck className="w-4 h-4" />
-                    <span>{authBusy ? 'Signing in with Gmail...' : 'Or Continue with Gmail OAuth'}</span>
+                    <RefreshCw className={`w-3.5 h-3.5 ${countryDetecting ? 'animate-spin' : ''}`} />
+                    <span>{countryDetecting ? 'Checking...' : 'Re-Check Location'}</span>
                   </button>
+                </div>
 
-                  <div id="inline-msg-panel" className="space-y-2.5" aria-live="polite">
-                    {otpStatusMessage && !localError && !otpError && (
-                      <div
-                        role="status"
-                        className="p-3 rounded-xl bg-sky-50 border border-[#7dd3fc] text-xs font-medium text-[#0369a1]"
-                      >
-                        {otpStatusMessage}
-                      </div>
-                    )}
-
-                    {(localError || otpError) && (
-                      <div
-                        role="alert"
-                        className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-xs font-medium text-rose-800 break-words space-y-2.5"
-                      >
-                        <p className="font-bold">Google Sign-In Error</p>
-                        <p>{localError || otpError}</p>
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            disabled={authBusy || isLockedDown}
-                            onClick={handleGoogleSignIn}
-                            className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"
-                          >
-                            Retry Gmail Sign-In
-                          </button>
-                          <button
-                            type="button"
-                            disabled={authBusy || isLockedDown}
-                            onClick={handleInstantStartChat}
-                            className="px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
-                          >
-                            Continue into PK Chat Now
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                {/* Multi-Layer Country Detection Summary */}
+                <div
+                  className={`rounded-2xl p-3.5 border text-xs space-y-2 ${
+                    multiCountry?.vpnOrMismatchDetected
+                      ? 'bg-rose-50 border-rose-300 text-rose-900'
+                      : 'bg-[#f4faff] border-[#93c5fd] text-slate-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold flex items-center gap-1.5 text-[#0B57D0]">
+                      {multiCountry?.vpnOrMismatchDetected ? (
+                        <ShieldAlert className="w-4 h-4 text-rose-600" />
+                      ) : (
+                        <MapPin className="w-4 h-4 text-[#0B57D0]" />
+                      )}
+                      <span>
+                        {countryDetecting
+                          ? 'Detecting real country across IP, GPS & Timezone...'
+                          : `Detected Country: ${multiCountry?.countryName || fallbackOperatingCountry.countryName} (${multiCountry?.dialCode || fallbackOperatingCountry.dialCode})`}
+                      </span>
+                    </span>
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                      {multiCountry?.primarySource || fallbackOperatingCountry.source}
+                    </span>
                   </div>
 
-                  {!firebaseUser && (
-                    <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                      <button
-                        type="button"
-                        onClick={() => setActiveScreen('phone_register')}
-                        className="font-semibold text-[#0284c7] hover:underline"
-                      >
-                        Enter Phone Number Directly (No OTP)
-                      </button>
-                      <button
-                        type="button"
-                        disabled={authBusy || isLockedDown}
-                        onClick={handleInstantStartChat}
-                        className="font-semibold text-slate-600 hover:underline"
-                      >
-                        Quick Preview Start
-                      </button>
-                    </div>
+                  {multiCountry?.vpnOrMismatchDetected && (
+                    <p className="text-xs font-semibold text-rose-700 leading-relaxed">
+                      {multiCountry.mismatchReason}
+                    </p>
                   )}
                 </div>
-              )}
 
-              {/* STEP 2: Photo Verification (Live Front Camera or Crop/Upload) */}
-              {seqStep === 2 && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                        <Camera className="w-5 h-5 text-[#0284c7]" />
-                        <span>Step 2 of 3 · Live Photo Capture</span>
-                      </h2>
-                      <p className="text-xs text-slate-600">
-                        Signed in as <strong>{fullName || firebaseUser?.displayName || 'Gmail Member'}</strong> · Capture or upload your profile photo.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void logoutUser()}
-                      className="text-[11px] font-semibold text-[#0284c7] hover:underline"
-                    >
-                      Switch Gmail
-                    </button>
-                  </div>
-
-                  <div className="rounded-2xl bg-slate-950 border border-[#bae6fd] overflow-hidden aspect-video relative flex items-center justify-center">
-                    <video
-                      ref={step2VideoRef}
-                      autoPlay
-                      muted
-                      playsInline
-                      className={`w-full h-full object-cover -scale-x-100 ${
-                        step2CamActive ? 'block' : 'hidden'
-                      }`}
-                    />
-                    {!step2CamActive && avatarUrl ? (
-                      <div className="flex flex-col items-center gap-2 p-4">
-                        <UserAvatar src={avatarUrl} name={fullName} size="xl" />
-                        <span className="text-xs font-semibold text-sky-300">
-                          Verification Photo Saved ✓
-                        </span>
-                      </div>
-                    ) : !step2CamActive ? (
-                      <div className="text-center space-y-2 p-4 text-slate-300">
-                        <Camera className="w-10 h-10 mx-auto text-[#38bdf8]" />
-                        <p className="text-xs font-medium">
-                          Capture a live selfie photo or upload from gallery
-                        </p>
-                      </div>
-                    ) : null}
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    {!step2CamActive ? (
-                      <button
-                        type="button"
-                        onClick={() => void handleStartStep2LiveCamera()}
-                        className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold flex items-center justify-center gap-2"
-                      >
-                        <Camera className="w-4 h-4" />
-                        <span>Open Front Camera</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleCaptureStep2Photo}
-                        className="flex-1 min-h-[44px] px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold flex items-center justify-center gap-2"
-                      >
-                        <Camera className="w-4 h-4" />
-                        <span>Capture &amp; Save Photo</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setShowPhotoModal(true)}
-                      className="min-h-[44px] px-4 py-2.5 rounded-xl bg-sky-50 border border-[#bae6fd] text-[#0369a1] text-xs font-bold"
-                    >
-                      Upload / Crop Photo
-                    </button>
-                  </div>
-
-                  <ProfileImageEditorModal
-                    open={showPhotoModal}
-                    mode="avatar"
-                    initialImageUrl={avatarUrl}
-                    onClose={() => setShowPhotoModal(false)}
-                    onSaveComplete={(res) => {
-                      setAvatarUrl(res.dataUrl);
-                      setLocalSuccess('Profile verification photo saved!');
-                    }}
-                  />
-
+                <form onSubmit={handleStep4SavePhoneAndEnterChat} className="space-y-3.5">
                   <div className="grid sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Profile Name (Editable · Auto-filled from Gmail)
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                        Your Display Name
                       </label>
                       <input
                         type="text"
                         value={fullName}
                         onChange={(e) => setFullName(e.target.value)}
-                        placeholder="Enter your profile name"
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/85 border border-[#7dd3fc]/70 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                        placeholder="Enter your name"
+                        maxLength={80}
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f4faff] border border-[#93c5fd] text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
                       />
                     </div>
                     <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      <label className="block text-[11px] font-bold text-slate-700 mb-1">
                         Preferred Language
                       </label>
                       <select
-                        value={welcomeLangChoice === 'tanglish' ? 'ta-LK' : welcomeLangChoice}
-                        onChange={(e) => {
-                          const code = e.target.value;
-                          setWelcomeLangChoice(code);
-                          const match = LANGUAGES.find((l) => l.code === code);
-                          try {
-                            localStorage.setItem('pk_chat_language', match?.name || code);
-                          } catch {
-                            // ignore
-                          }
-                        }}
-                        className="w-full px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/85 border border-[#7dd3fc]/70 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                        value={welcomeLangChoice}
+                        onChange={(e) => setWelcomeLangChoice(e.target.value)}
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f4faff] border border-[#93c5fd] text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
                       >
                         {LANGUAGES.filter((l) => l.supported).map((l) => (
                           <option key={l.code} value={l.code}>
@@ -1474,439 +1177,17 @@ export function OnboardingFlow() {
                     </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!avatarUrl) {
-                          setLocalError(
-                            'Capture or upload a profile photo above, or tap "Skip Photo for Now" below.'
-                          );
-                          return;
-                        }
-                        setLocalError(null);
-                        setPhotoVerified(true);
-                      }}
-                      className="w-full min-h-[48px] py-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
-                    >
-                      <span>Confirm Photo &amp; Continue to Phone Verification</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        stopStep2Camera();
-                        setLocalError(null);
-                        setPhotoVerified(true);
-                      }}
-                      className="w-full min-h-[42px] py-2 rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/80 hover:bg-[#dff1ff] text-[#0369a1] text-xs font-bold"
-                    >
-                      Skip Photo for Now (Add Later in Profile)
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* STEP 3: OTP-Free Country & Phone Number Input -> Direct to Profile Screen */}
-              {seqStep === 3 && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-                        <Phone className="w-5 h-5 text-[#0284c7]" />
-                        <span>Step 3 of 3 · Country &amp; Phone Number (No OTP)</span>
-                      </h2>
-                      <p className="text-xs text-slate-600">
-                        Matched Region: <strong>{operatingCountry.countryName} ({operatingCountry.dialCode})</strong> · Foreign code mismatches are blocked.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPhotoVerified(false)}
-                      className="text-[11px] font-semibold text-[#0284c7] hover:underline"
-                    >
-                      Edit Photo
-                    </button>
-                  </div>
-
-                  <form
-                    onSubmit={handleStep3OkNextToProfile}
-                    className="space-y-4"
-                  >
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                        Country / Region
-                      </label>
-                      <select
-                        value={selectedCountry.code}
-                        onChange={(e) => {
-                          const found = COUNTRIES.find((c) => c.code === e.target.value);
-                          if (found) setSelectedCountry(found);
-                        }}
-                        className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/85 border border-[#7dd3fc]/70 text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-                      >
-                        {COUNTRIES.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.flag} {c.name} ({c.dialCode})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    <div className="flex items-center gap-3 px-1">
-                      <span className="min-w-[60px] pb-2 border-b-2 border-[#0284c7] text-base font-mono font-bold text-slate-900 text-center shrink-0">
-                        {selectedCountry.dialCode}
-                      </span>
-                      <input
-                        id="phone-number"
-                        type="tel"
-                        inputMode="tel"
-                        required
-                        value={phoneLocal}
-                        onChange={(e) => {
-                          setPhoneLocal(e.target.value);
-                          const val = e.target.value.trim();
-                          setPendingPhone(val ? normalizePhoneToE164(val, selectedCountry.dialCode) : '');
-                        }}
-                        placeholder="mobile number (e.g. 77 123 4567)"
-                        className="flex-1 pb-2 bg-transparent border-b-2 border-[#0284c7] text-base font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0369a1]"
-                      />
-                    </div>
-
-                    {formattedE164Preview && (
-                      <p className="text-[11px] font-mono text-slate-500">
-                        Registered Calling Number: <span className="font-semibold text-[#0284c7]">{formattedE164Preview}</span>
-                      </p>
-                    )}
-
-                    <button
-                      id="step3-ok-next-btn"
-                      type="submit"
-                      disabled={authBusy || isLockedDown || !phoneLocal.trim()}
-                      className="w-full min-h-[48px] py-3 rounded-xl bg-gradient-to-r from-[#0284c7] to-[#0ea5e9] hover:brightness-105 disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
-                    >
-                      <span>{authBusy ? 'Opening PK Chat...' : 'OK / Next · Open PK Chat'}</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </form>
-
-                  <button
-                    type="button"
-                    disabled={authBusy || isLockedDown}
-                    onClick={() => void handleSkipPhoneEnterChat()}
-                    className="w-full min-h-[42px] py-2 rounded-xl bg-[#eef8ff]/90 border border-[#7dd3fc]/80 hover:bg-[#dff1ff] text-[#0369a1] text-xs font-bold"
-                  >
-                    Skip Phone for Now · Enter PK Chat
-                  </button>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
-                    <span>OTP-free instant verification</span>
-                    <span>
-                      {isVipFounderFreeNumber(phoneLocal || pendingPhone)
-                        ? '👑 VIP Founder · Lifetime Free Access'
-                        : '90-Day Free Trial · Then $10/year'}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              {(localError || otpError) && (
-                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700 space-y-2">
-                  <p>{localError || otpError}</p>
-                  {isNativeAndroidBridgeAvailable() &&
-                    /permission|camera|denied/i.test(localError || otpError || '') && (
-                      <button
-                        type="button"
-                        onClick={() => openAndroidAppSettings()}
-                        className="px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
-                      >
-                        Open App Settings
-                      </button>
-                    )}
-                </div>
-              )}
-              {localSuccess && (
-                <p className="p-3 rounded-xl bg-sky-50 border border-[#bae6fd] text-xs font-medium text-[#0369a1]">
-                  {localSuccess}
-                </p>
-              )}
-            </div>
-          </div>
-        </main>
-
-        {/* Old User Immediate Camera & Face Recovery Modal */}
-        {showBiometricRecoveryModal && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Biometric Eye and Face Account Recovery"
-            className="fixed inset-0 z-50 bg-sky-950/60 backdrop-blur-md flex items-center justify-center p-4"
-          >
-            <div className="max-w-md w-full max-h-[90vh] overflow-y-auto rounded-3xl bg-[#e3f3ff]/88 backdrop-blur-2xl border border-[#7dd3fc] p-6 shadow-2xl space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[#0284c7]">
-                  <ScanFace className="w-5 h-5 shrink-0" />
-                  <h3 className="text-base font-bold text-slate-900">
-                    Old User · Instant Camera &amp; Face Recovery
-                  </h3>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowBiometricRecoveryModal(false)}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-slate-100"
-                  aria-label="Close biometric recovery modal"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-600 leading-relaxed">
-                Front camera opens automatically for Old User recovery. Capture your verification selfie or upload your photo, then sign in with Gmail or Phone to restore your account smoothly.
-              </p>
-
-              <div className="rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden aspect-video relative flex items-center justify-center">
-                <video
-                  ref={recoveryVideoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className={`w-full h-full object-cover -scale-x-100 ${
-                    cameraPreviewActive ? 'block' : 'hidden'
-                  }`}
-                />
-                {!cameraPreviewActive && recoveryCapturedPhoto ? (
-                  <img
-                    src={recoveryCapturedPhoto}
-                    alt="Captured recovery face"
-                    className="w-28 h-28 rounded-full object-cover ring-2 ring-[#38bdf8]"
-                  />
-                ) : !cameraPreviewActive ? (
-                  <div className="text-center space-y-2 p-4 text-slate-300">
-                    <Eye className="w-10 h-10 mx-auto text-[#38bdf8]" />
-                    <p className="text-xs font-medium">
-                      Opening front camera for Face Verification...
-                    </p>
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={biometricBusy}
-                  onClick={() => {
-                    if (cameraPreviewActive) {
-                      handleCaptureRecoveryPhoto();
-                    } else {
-                      void handleStartEyeFaceCameraCheck();
-                    }
-                  }}
-                  className="min-h-[44px] py-2.5 px-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5"
-                >
-                  <Camera className="w-4 h-4 shrink-0" />
-                  <span>{cameraPreviewActive ? 'Capture Face Photo' : 'Restart Camera'}</span>
-                </button>
-                <label className="min-h-[44px] py-2.5 px-3 rounded-xl bg-sky-50 border border-[#bae6fd] hover:bg-sky-100 text-[#0369a1] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer">
-                  <span>Upload Face Photo</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(ev) => {
-                      handleAvatarUpload(ev);
-                      setBiometricStatus('✅ Face photo uploaded! Choose Gmail or Phone below to restore your account.');
-                    }}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              {biometricStatus && (
-                <p className="p-3 rounded-xl bg-sky-50 border border-[#bae6fd] text-xs text-slate-800">
-                  {biometricStatus}
-                </p>
-              )}
-
-              <div className="pt-2 border-t border-slate-200 space-y-2">
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={() => {
-                    setPhotoVerified(true);
-                    setShowBiometricRecoveryModal(false);
-                    void handleGoogleSignIn();
-                  }}
-                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>Verify &amp; Restore with Gmail Account</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowBiometricRecoveryModal(false);
-                    setActiveScreen('phone_register');
-                  }}
-                  className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#0369a1] hover:bg-[#075985] text-white text-xs font-bold flex items-center justify-center gap-2"
-                >
-                  <Phone className="w-4 h-4" />
-                  <span>Restore via Phone Number Verification</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  // Screen 3: OTP-Free Mobile Phone Number Setup Screen
-  if (activeScreen === 'phone_register') {
-    const isVerifiedSignedIn = Boolean(firebaseUser && firebaseUser.phoneNumber);
-
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-[#d2ebff] via-[#e4f5ff] to-[#b9e2ff] dark:from-[#0b132b] dark:to-[#020617] flex flex-col">
-        <header className="w-full bg-gradient-to-r from-[#0284c7]/92 to-[#0077B6]/92 dark:bg-[#0a192f] backdrop-blur-2xl text-white px-4 py-3.5 flex items-center justify-between gap-3 shadow-sm border-b border-sky-200/40">
-          <div className="flex items-center gap-2 min-w-0">
-            {!isVerifiedSignedIn && (
-              <button
-                type="button"
-                onClick={() => setActiveScreen('welcome')}
-                className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-white/10 text-white"
-                aria-label="Back to Welcome"
-              >
-                <ArrowLeft className="w-5 h-5" />
-              </button>
-            )}
-            <span className="w-9 h-9 rounded-full bg-[#01123A] p-0.5 ring-2 ring-[#38bdf8]/80 shadow-[0_0_14px_rgba(56,189,248,0.5)] shrink-0">
-              <img
-                src={BRAND_LOGO_URL}
-                alt="PK Chat"
-                className="w-full h-full rounded-full object-cover"
-                referrerPolicy="no-referrer"
-              />
-            </span>
-            <span className="text-lg font-bold tracking-tight truncate">PK Chat</span>
-          </div>
-          <span className="text-xs font-medium text-[#e0f2fe] shrink-0">
-            Phone Number Setup
-          </span>
-        </header>
-
-        <div className="flex-1 flex flex-col justify-center py-8 px-4">
-          <div className="max-w-lg w-full mx-auto bg-[#e3f3ff]/84 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-xl">
-            {isVerifiedSignedIn ? (
-              !userAccountLoaded ? (
-                <div className="py-12 text-center space-y-3">
-                  <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#0284c7] border-t-transparent animate-spin" />
-                  <p className="text-sm text-slate-600 dark:text-slate-300">
-                    Checking your PK CHAT account...
-                  </p>
-                </div>
-              ) : (
-                <>
-                  <div className="flex items-center justify-between gap-2 mb-4">
-                    <span className="text-xs font-semibold text-[#0284c7] dark:text-[#38bdf8]">
-                      Account Connected ✓
-                    </span>
-                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                      Mobile Number Profile
-                    </span>
-                  </div>
-                  <h2 className="text-2xl font-bold text-[#0284c7] dark:text-white">
-                    Enter Your Mobile Phone Number
-                  </h2>
-                  <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400">
-                    Save your mobile phone number securely in your PK Chat profile for calling and contact discovery.
-                  </p>
-
-                  <form onSubmit={handleSavePhoneWhenSignedIn} className="mt-6 space-y-4">
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                        Country &amp; Mobile Phone Number
-                      </label>
-                      <div className="flex gap-2">
-                        <select
-                          value={selectedCountry.code}
-                          onChange={(e) => {
-                            const found = COUNTRIES.find((c) => c.code === e.target.value);
-                            if (found) setSelectedCountry(found);
-                          }}
-                          className="min-h-[44px] px-3 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-sm font-mono font-medium text-slate-900 dark:text-white shrink-0"
-                        >
-                          {COUNTRIES.map((c) => (
-                            <option key={c.code} value={c.code}>
-                              {c.flag} {c.dialCode}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="tel"
-                          inputMode="tel"
-                          autoComplete="tel"
-                          autoFocus
-                          required
-                          value={phoneLocal}
-                          onChange={(e) => {
-                            setPhoneLocal(e.target.value);
-                            const val = e.target.value.trim();
-                            setPendingPhone(val ? normalizePhoneToE164(val, selectedCountry.dialCode) : '');
-                          }}
-                          placeholder="071 786 0693 or 9876543210"
-                          className="flex-1 px-4 py-3 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-base font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-                        />
-                      </div>
-                      {formattedE164Preview && (
-                        <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono">
-                          Mobile Number to Save:{' '}
-                          <span className="font-semibold text-[#0284c7] dark:text-[#38bdf8]">
-                            {formattedE164Preview}
-                          </span>
-                        </p>
-                      )}
-                      <label className="mt-3 flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={allowPhoneDiscovery}
-                          onChange={(e) => setAllowPhoneDiscovery(e.target.checked)}
-                          className="mt-0.5 rounded text-[#0284c7]"
-                        />
-                        <span>
-                          Allow contacts with my phone number to find, call &amp; message me on PK Chat
-                        </span>
-                      </label>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={authBusy || !phoneLocal.trim()}
-                      className="w-full min-h-[48px] py-3.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-sm font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
-                    >
-                      <span>{authBusy ? 'Saving...' : 'OK / Next'}</span>
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  </form>
-                </>
-              )
-            ) : (
-              <div className="space-y-6">
-                <div className="text-center space-y-2">
-                  <h2 className="text-xl sm:text-2xl font-bold text-[#0284c7] dark:text-white">
-                    Enter your phone number
-                  </h2>
-                  <p className="text-sm text-slate-600 dark:text-slate-300">
-                    OTP-free registration — enter your country and mobile number to continue directly to your profile.
-                  </p>
-                </div>
-
-                <form onSubmit={handleStep3OkNextToProfile} className="space-y-5">
                   <div>
+                    <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                      Country / Dial Code (Locked to Detected Country)
+                    </label>
                     <select
                       value={selectedCountry.code}
                       onChange={(e) => {
                         const found = COUNTRIES.find((c) => c.code === e.target.value);
                         if (found) setSelectedCountry(found);
                       }}
-                      className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/75 dark:border-slate-800 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                      className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-[#f4faff] border border-[#93c5fd] text-sm font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
                     >
                       {COUNTRIES.map((c) => (
                         <option key={c.code} value={c.code}>
@@ -1916,16 +1197,16 @@ export function OnboardingFlow() {
                     </select>
                   </div>
 
-                  <div className="flex items-center gap-3 px-2">
-                    <span className="w-16 pb-2 border-b-2 border-[#0284c7] dark:border-[#38bdf8] text-base font-mono font-bold text-slate-900 dark:text-white text-center shrink-0">
+                  <div className="flex items-center gap-3 px-1">
+                    <span className="min-w-[64px] pb-2 border-b-2 border-[#0B57D0] text-base font-mono font-bold text-[#0B57D0] text-center shrink-0">
                       {selectedCountry.dialCode}
                     </span>
                     <input
-                      id="phone-register-input"
+                      id="phone-number"
+                      name="tel-national"
                       type="tel"
                       inputMode="tel"
-                      autoComplete="tel"
-                      autoFocus
+                      autoComplete="tel-national"
                       required
                       value={phoneLocal}
                       onChange={(e) => {
@@ -1933,433 +1214,316 @@ export function OnboardingFlow() {
                         const val = e.target.value.trim();
                         setPendingPhone(val ? normalizePhoneToE164(val, selectedCountry.dialCode) : '');
                       }}
-                      placeholder="mobile number"
-                      className="flex-1 pb-2 bg-transparent border-b-2 border-[#0284c7] dark:border-[#38bdf8] text-base font-mono text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0369a1]"
+                      placeholder="Mobile number (e.g. 77 123 4567)"
+                      className="flex-1 pb-2 bg-transparent border-b-2 border-[#0B57D0] text-base font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0842A0]"
                     />
                   </div>
 
                   {formattedE164Preview && (
-                    <p className="text-center text-xs font-mono text-slate-500 dark:text-slate-400">
-                      Calling Number: <span className="font-semibold text-[#0284c7] dark:text-[#38bdf8]">{formattedE164Preview}</span>
+                    <p className="text-[11px] font-mono text-slate-600">
+                      Normalized Calling Number:{' '}
+                      <span className="font-bold text-[#0B57D0]">{formattedE164Preview}</span>
                     </p>
                   )}
 
                   <button
-                    id="send-otp-btn-screen4"
                     type="submit"
-                    disabled={authBusy || !phoneLocal.trim()}
-                    className="w-full min-h-[48px] py-3.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-base font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+                    disabled={
+                      authBusy ||
+                      isLockedDown ||
+                      countryDetecting ||
+                      !phoneLocal.trim() ||
+                      Boolean(multiCountry?.vpnOrMismatchDetected)
+                    }
+                    className="w-full min-h-[48px] py-3 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
                   >
-                    <span>{authBusy ? 'Preparing Profile...' : 'OK / Next'}</span>
+                    <span>
+                      {authBusy ? 'Entering PK Chat...' : 'Save Phone & Enter PK Chat'}
+                    </span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
-                </form>
 
-                {/* Optional SMS OTP Verification Fallback */}
-                <div className="rounded-2xl bg-[#eef8ff]/85 dark:bg-slate-950/70 border border-[#7dd3fc]/75 dark:border-slate-800 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[#0369a1] dark:text-[#38bdf8]">
-                      SMS OTP Sign-In Fallback (Optional)
+                  <div className="flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Anti-Scam Country Match Enforced</span>
+                    <span>
+                      {isVipFounderFreeNumber(phoneLocal || pendingPhone)
+                        ? '👑 VIP Founder · Lifetime Free'
+                        : '90-Day Free Trial'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowSmsOtpFallback((v) => !v)}
-                      className="text-[11px] font-bold text-[#0284c7] hover:underline"
-                    >
-                      {showSmsOtpFallback ? 'Hide OTP' : 'Verify via SMS OTP'}
-                    </button>
                   </div>
-                  <div id="pk-phone-otp-recaptcha" />
-                  {showSmsOtpFallback && (
-                    <div className="space-y-2.5">
-                      <button
-                        type="button"
-                        disabled={authBusy || !phoneLocal.trim()}
-                        onClick={() => void handleSendOptionalSmsOtp()}
-                        className="w-full min-h-[42px] py-2 px-3 rounded-xl bg-[#0369a1] hover:bg-[#075985] disabled:opacity-60 text-white text-xs font-bold"
-                      >
-                        {authBusy ? 'Sending SMS OTP...' : smsOtpSent ? 'Resend 6-Digit SMS OTP' : 'Send 6-Digit SMS OTP'}
-                      </button>
-                      {smsOtpSent && (
-                        <form onSubmit={handleVerifyOptionalSmsOtp} className="flex gap-2">
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            maxLength={6}
-                            value={smsOtpCode}
-                            onChange={(e) => setSmsOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                            placeholder="6-digit OTP"
-                            className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-[#7dd3fc] text-sm font-mono text-slate-900 dark:text-white"
-                          />
-                          <button
-                            type="submit"
-                            disabled={authBusy || smsOtpCode.length < 4}
-                            className="px-4 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-60 text-white text-xs font-bold"
-                          >
-                            Verify OTP
-                          </button>
-                        </form>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {(localError || otpError) && (
-                  <p role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-700">
-                    {localError || otpError}
-                  </p>
-                )}
-                {(localSuccess || otpStatusMessage) && !(localError || otpError) && (
-                  <p role="status" className="p-3 rounded-xl bg-sky-50 border border-[#bae6fd] text-xs font-medium text-[#0369a1]">
-                    {localSuccess || otpStatusMessage}
-                  </p>
-                )}
-
-                <div className="pt-3 border-t border-sky-200/70 dark:border-slate-800 space-y-2.5">
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={handleGoogleSignIn}
-                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl bg-[#dff1ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/80 dark:border-slate-700 hover:bg-[#bae6fd]/70 dark:hover:bg-slate-800 disabled:opacity-60 text-slate-900 dark:text-white text-xs font-bold flex items-center justify-center gap-2 backdrop-blur-xl"
-                  >
-                    <ShieldCheck className="w-4 h-4 text-[#0284c7]" />
-                    <span>{authBusy ? 'Signing in...' : 'Continue with Gmail Account'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBiometricStatus(null);
-                      setShowBiometricRecoveryModal(true);
-                      void handleStartEyeFaceCameraCheck();
-                    }}
-                    className="w-full min-h-[44px] py-2.5 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center justify-center gap-2"
-                  >
-                    <ScanFace className="w-4 h-4 text-[#0284c7]" />
-                    <span>Face / Eye Biometric Check &amp; Account Recovery</span>
-                  </button>
-                </div>
+                </form>
               </div>
             )}
 
-            {otpStatusMessage && !localError && (
-              <p className="mt-4 p-3 rounded-xl bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-800 dark:text-blue-200">
-                {otpStatusMessage}
-              </p>
-            )}
-            {localSuccess && (
-              <p className="mt-4 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-[#bae6fd] dark:border-sky-800 text-xs text-[#0369a1] dark:text-[#38bdf8]">
+            {/* Unified Status & Error Alerts */}
+            {localSuccess && !localError && (
+              <div
+                role="status"
+                className="p-3 rounded-xl bg-[#eef6ff] border border-[#93c5fd] text-xs font-semibold text-[#0B57D0]"
+              >
                 {localSuccess}
-              </p>
+              </div>
+            )}
+            {otpStatusMessage && !localSuccess && !localError && !otpError && (
+              <div
+                role="status"
+                className="p-3 rounded-xl bg-[#f4faff] border border-[#bfdbfe] text-xs font-medium text-[#0B57D0]"
+              >
+                {otpStatusMessage}
+              </div>
             )}
             {(localError || otpError) && (
-              <p className="mt-4 p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-xs text-rose-700 dark:text-rose-300">
-                {localError || otpError}
-              </p>
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-rose-50 border border-rose-300 text-xs font-medium text-rose-800 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span>{localError || otpError}</span>
+              </div>
             )}
           </div>
+        </main>
+      </div>
+    );
+  }
+
+  // ============================================================================
+  // SCREEN D: Direct Phone Register Screen (Country-Locked E.164 Validation)
+  // ============================================================================
+  if (activeScreen === 'phone_register') {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff] flex items-center justify-center p-4">
+        <GlobalSecurityOverlay />
+        <div className="max-w-md w-full rounded-3xl bg-white/82 backdrop-blur-2xl border border-white/90 shadow-xl p-6 space-y-5">
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardingMode('welcome');
+                setActiveScreen('welcome');
+              }}
+              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-[#eef6ff] text-[#0B57D0]"
+              aria-label="Back to Welcome"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <span className="text-xs font-bold text-[#0B57D0]">Country-Verified Phone Setup</span>
+          </div>
+
+          <h2 className="text-xl font-bold text-slate-900">Verify Your Calling Number</h2>
+          <p className="text-xs text-slate-600">
+            Detected country: <strong>{multiCountry?.countryName || fallbackOperatingCountry.countryName}</strong> (
+            {multiCountry?.dialCode || fallbackOperatingCountry.dialCode}). PK Chat blocks mismatched foreign codes.
+          </p>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setLocalError(null);
+              const check = validatePhoneMatchesOperatingCountry({
+                rawPhone: phoneLocal,
+                selectedCountryCode: selectedCountry.code,
+                selectedDialCode: selectedCountry.dialCode,
+                operatingContext: fallbackOperatingCountry,
+                multiLayerContext: multiCountry,
+              });
+              if (!check.valid) {
+                setLocalError(check.reason || 'Invalid or mismatched phone number.');
+                return;
+              }
+              setAuthBusy(true);
+              try {
+                setPendingPhone(check.e164);
+                if (firebaseUser) {
+                  await linkPhoneForDiscovery(check.e164, true, selectedCountry.dialCode);
+                }
+                setActiveScreen('profile_create');
+              } catch (err) {
+                setLocalError(err instanceof Error ? err.message : 'Unable to save phone number.');
+              } finally {
+                setAuthBusy(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <select
+              value={selectedCountry.code}
+              onChange={(e) => {
+                const found = COUNTRIES.find((c) => c.code === e.target.value);
+                if (found) setSelectedCountry(found);
+              }}
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[#f4faff] border border-[#93c5fd] text-sm font-semibold text-slate-900"
+            >
+              {COUNTRIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.flag} {c.name} ({c.dialCode})
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-3">
+              <span className="min-w-[60px] pb-2 border-b-2 border-[#0B57D0] text-base font-mono font-bold text-[#0B57D0] text-center">
+                {selectedCountry.dialCode}
+              </span>
+              <input
+                type="tel"
+                inputMode="tel"
+                required
+                value={phoneLocal}
+                onChange={(e) => setPhoneLocal(e.target.value)}
+                placeholder="Mobile number"
+                className="flex-1 pb-2 bg-transparent border-b-2 border-[#0B57D0] text-base font-mono text-slate-900 focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={authBusy || !phoneLocal.trim() || Boolean(multiCountry?.vpnOrMismatchDetected)}
+              className="w-full min-h-[46px] py-2.5 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-sm font-bold"
+            >
+              {authBusy ? 'Verifying...' : 'Continue'}
+            </button>
+
+            {localError && (
+              <p className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-800">
+                {localError}
+              </p>
+            )}
+          </form>
         </div>
       </div>
     );
   }
 
-  // Screen 6: Profile Creation Screen
+  // ============================================================================
+  // SCREEN E: Profile Creation Screen (Strict Live Camera Only — NO Gallery Upload)
+  // ============================================================================
   if (activeScreen === 'profile_create') {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-[#d2ebff] via-[#e4f5ff] to-[#b9e2ff] dark:bg-slate-950 py-8 px-4">
-        <div className="max-w-lg mx-auto bg-[#e3f3ff]/84 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-xl">
-          <div className="flex items-center justify-between mb-6">
-            <span className="text-xs font-medium text-[#0284c7] dark:text-[#38bdf8] flex items-center gap-1.5">
+      <div className="min-h-screen bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff] py-8 px-4">
+        <div className="max-w-lg mx-auto bg-white/82 backdrop-blur-2xl border border-white/90 rounded-3xl p-6 sm:p-8 shadow-xl space-y-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#0B57D0] flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4" />
               Verified Account
             </span>
-            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-              Step 3 of 4 · Create Profile
-            </span>
+            <span className="text-xs font-medium text-slate-500">Profile &amp; Live Camera</span>
           </div>
 
-          <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
-            Set up your PK CHAT profile
-          </h2>
-          <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Your phone number stays isolated in private storage. Only your name, country, and preferred language are shared with chat contacts.
-          </p>
+          <h2 className="text-2xl font-bold text-slate-900">Set up your PK Chat profile</h2>
 
-          <div className="mt-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-              <div className="shrink-0">
-                <UserAvatar src={avatarUrl} name={fullName} size="xl" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowPhotoModal(true)}
-                    className="px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-xs font-semibold text-white flex items-center gap-1.5"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>{avatarUrl ? 'Change / Crop Photo' : 'Add Profile Photo'}</span>
-                  </button>
-                  <label className="inline-block px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-semibold text-slate-900 dark:text-white cursor-pointer">
-                    Quick Upload
-                    <input type="file" accept="image/*" onChange={handleAvatarUpload} className="hidden" />
-                  </label>
-                  {avatarUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setAvatarUrl('')}
-                      className="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 flex items-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Remove</span>
-                    </button>
-                  )}
-                </div>
-                <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-                  Add Profile Photo from Gallery or Camera and crop before saving. You can change or remove it anytime.
-                </p>
-              </div>
-            </div>
-            <ProfileImageEditorModal
-              open={showPhotoModal}
-              mode="avatar"
-              initialImageUrl={avatarUrl}
-              onClose={() => setShowPhotoModal(false)}
-              onSaveComplete={(res) => setAvatarUrl(res.dataUrl)}
-            />
+          <LiveIrisCameraCapture
+            title="Live Profile Photo Capture"
+            subtitle="Capture your live profile photo directly via device camera. Gallery uploads are disabled."
+            autoStart={!avatarUrl}
+            capturedPreviewUrl={avatarUrl}
+            skipLabel="Skip Camera Photo (Testing)"
+            onCaptured={(res) => setAvatarUrl(res.dataUrl)}
+            onSkipForTesting={() => setLocalError(null)}
+          />
 
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Full Name
-              </label>
+          <div className="flex items-center gap-3">
+            <UserAvatar src={avatarUrl} name={fullName} size="lg" />
+            <div className="flex-1">
+              <label className="block text-xs font-bold text-slate-700 mb-1">Full Name</label>
               <input
                 type="text"
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="Enter your full name"
-                className="w-full px-4 py-3 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#f4faff] border border-[#93c5fd] text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
               />
             </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Country
-              </label>
-              <select
-                value={selectedCountry.code}
-                onChange={(e) => {
-                  const found = COUNTRIES.find((c) => c.code === e.target.value);
-                  if (found) setSelectedCountry(found);
-                }}
-                className="w-full px-4 py-3 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-              >
-                {COUNTRIES.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.flag} {c.name} ({c.dialCode})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {firebaseUser?.phoneNumber || pendingPhone || userAccount?.phoneNumber ? (
-              <div className="p-3.5 rounded-2xl bg-[#dff1ff]/80 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#0284c7] dark:text-[#38bdf8]">
-                    Registered PK Chat Calling Number
-                  </p>
-                  <p className="text-sm font-mono font-semibold text-slate-900 dark:text-white mt-0.5">
-                    {pendingPhone || userAccount?.phoneNumber || firebaseUser?.phoneNumber}
-                  </p>
-                </div>
-                <span className="px-2.5 py-1 rounded-full bg-[#0284c7]/15 text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-bold">
-                  Active
-                </span>
-              </div>
-            ) : (
-              <div className="p-4 rounded-2xl bg-[#dff1ff]/80 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 space-y-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                    Optional Phone Number for Contact Matching
-                  </label>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400 mb-2">
-                    Only if you enter your phone number (stored as an encrypted SHA-256 hash) can contacts who type your number find &amp; request to connect with you on PK CHAT. You can cancel this anytime.
-                  </p>
-                  <div className="flex gap-2">
-                    <span className="px-3 py-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/70 dark:border-slate-800 text-xs font-mono flex items-center shrink-0">
-                      {selectedCountry.flag} {selectedCountry.dialCode}
-                    </span>
-                    <input
-                      type="tel"
-                      inputMode="tel"
-                      value={discoveryPhone}
-                      onChange={(e) => setDiscoveryPhone(e.target.value)}
-                      placeholder="Optional mobile number (e.g. 071 786 0693)"
-                      className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/70 dark:border-slate-800 text-sm font-mono"
-                    />
-                  </div>
-                </div>
-                <label className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={allowPhoneDiscovery}
-                    onChange={(e) => setAllowPhoneDiscovery(e.target.checked)}
-                    className="mt-0.5 rounded text-[#0284c7]"
-                  />
-                  <span>
-                    Allow PK CHAT contacts who type my phone number to send me a connection request (optional — can be cancelled anytime)
-                  </span>
-                </label>
-              </div>
-            )}
-
-            {/* Date of Birth & Automatic Minor Safety Mode (<18 Protection) */}
-            <div className="p-4 rounded-2xl bg-[#f0f9ff] dark:bg-slate-950 border border-[#bae6fd] dark:border-slate-800 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-slate-900 dark:text-slate-200 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
-                  <span>Date of Birth &amp; Minor Safety Mode (&lt;18)</span>
-                </p>
-                {(() => {
-                  const age = computeAgeFromDob(birthDate);
-                  if (age === null) return null;
-                  return (
-                    <span
-                      className={`text-[11px] font-bold ${
-                        age < 18 ? 'text-amber-700 dark:text-amber-300' : 'text-[#0284c7] dark:text-[#38bdf8]'
-                      }`}
-                    >
-                      Age {age} · {age < 18 ? 'Minor Shield Active' : 'Standard 18+ Verified'}
-                    </span>
-                  );
-                })()}
-              </div>
-              <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  பிறந்த தேதி (Date of Birth — Age under 18 automatically activates Minor Shield)
-                </label>
-                <input
-                  type="date"
-                  value={birthDate}
-                  max={new Date().toISOString().split('T')[0]}
-                  onChange={(e) => {
-                    const nextDob = e.target.value;
-                    setBirthDate(nextDob);
-                    const calculatedAge = computeAgeFromDob(nextDob);
-                    const isMinor = calculatedAge !== null && calculatedAge < 18;
-                    setMinorSafetyMode(isMinor);
-                    try {
-                      window.localStorage.setItem('pk_user_dob', nextDob);
-                      window.localStorage.setItem('pk_minor_safety_mode', isMinor ? 'true' : 'false');
-                    } catch {
-                      // ignore storage issues
-                    }
-                  }}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[#eef8ff]/90 dark:bg-slate-900 border border-[#7dd3fc]/80 dark:border-slate-800 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-[#0284c7]"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMinorSafetyMode(false);
-                    try {
-                      window.localStorage.setItem('pk_minor_safety_mode', 'false');
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className={`py-2 px-3 rounded-xl border font-semibold ${
-                    !minorSafetyMode
-                      ? 'bg-[#0284c7] text-white border-[#0284c7]'
-                      : 'bg-[#e3f3ff]/80 dark:bg-slate-900 border-[#7dd3fc]/70 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  18+ Standard Adult
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMinorSafetyMode(true);
-                    try {
-                      window.localStorage.setItem('pk_minor_safety_mode', 'true');
-                    } catch {
-                      // ignore
-                    }
-                  }}
-                  className={`py-2 px-3 rounded-xl border font-semibold ${
-                    minorSafetyMode
-                      ? 'bg-amber-600 text-white border-amber-600'
-                      : 'bg-[#e3f3ff]/80 dark:bg-slate-900 border-[#7dd3fc]/70 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-                  }`}
-                >
-                  Under 18 · Minor Shield
-                </button>
-              </div>
-              <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                18 வயதுக்குக் குறைவானவர்களுக்கு Minor Safety Mode தானாகவே இயக்கப்பட்டு செக்ஸுவல் மற்றும் சம்மதப் பாதுகாப்பு மீடியா பூட்டப்படும்.
-              </p>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (!fullName.trim()) {
-                  setLocalError('Please enter your full name.');
-                  return;
-                }
-                const profileNameSafety = detectExplicitSexualContent(fullName);
-                if (!profileNameSafety.safe) {
-                  setLocalError(
-                    profileNameSafety.blockedReason ||
-                      'Explicit or sexual names are strictly prohibited on PK CHAT profiles.'
-                  );
-                  return;
-                }
-                if (discoveryPhone.trim()) {
-                  const e164 = normalizePhoneToE164(discoveryPhone, selectedCountry.dialCode);
-                  const digits = e164.replace(/\D/g, '').length;
-                  if (digits < 8 || digits > 15) {
-                    setLocalError('Enter a valid optional phone number (8-15 digits) or leave it blank.');
-                    return;
-                  }
-                }
-                setLocalError(null);
-                setActiveScreen('language_select');
-              }}
-              className="w-full py-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
-            >
-              <span>Next: Choose Language &amp; Culture</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
-
-            {localError && <p className="text-xs text-rose-600">{localError}</p>}
           </div>
+
+          {/* Date of Birth & Minor Safety Mode (<18 Protection) */}
+          <div className="p-4 rounded-2xl bg-[#f4faff] border border-[#bfdbfe] space-y-2.5">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                <Eye className="w-4 h-4 text-[#0B57D0]" />
+                <span>Date of Birth &amp; Minor Safety Mode</span>
+              </p>
+              {(() => {
+                const age = computeAgeFromDob(birthDate);
+                if (age === null) return null;
+                return (
+                  <span className="text-[11px] font-bold text-[#0B57D0]">
+                    Age {age} · {age < 18 ? 'Minor Shield' : '18+ Verified'}
+                  </span>
+                );
+              })()}
+            </div>
+            <input
+              type="date"
+              value={birthDate}
+              max={new Date().toISOString().split('T')[0]}
+              onChange={(e) => {
+                const nextDob = e.target.value;
+                setBirthDate(nextDob);
+                const age = computeAgeFromDob(nextDob);
+                const isMinor = age !== null && age < 18;
+                try {
+                  window.localStorage.setItem('pk_user_dob', nextDob);
+                  window.localStorage.setItem('pk_minor_safety_mode', isMinor ? 'true' : 'false');
+                } catch {
+                  // ignore
+                }
+              }}
+              className="w-full px-3.5 py-2 rounded-xl bg-white border border-[#93c5fd] text-xs font-mono text-slate-900"
+            />
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (!fullName.trim()) {
+                setLocalError('Please enter your full name.');
+                return;
+              }
+              const safety = detectExplicitSexualContent(fullName);
+              if (!safety.safe) {
+                setLocalError(safety.blockedReason || 'Profile name blocked by PK Chat Safety Shield.');
+                return;
+              }
+              setLocalError(null);
+              setActiveScreen('language_select');
+            }}
+            className="w-full py-3 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white text-sm font-bold flex items-center justify-center gap-2"
+          >
+            <span>Next: Choose Language</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+
+          {localError && <p className="text-xs text-rose-600">{localError}</p>}
         </div>
       </div>
     );
   }
 
-  // Screen 7: Preferred Language Selection Screen (NEVER auto-selected from country!)
+  // ============================================================================
+  // SCREEN F: Preferred Language Selection Screen
+  // ============================================================================
   return (
-    <div className="min-h-screen bg-gradient-to-br from-[#d2ebff] via-[#e4f5ff] to-[#b9e2ff] dark:bg-slate-950 py-8 px-4">
-      <div className="max-w-2xl mx-auto bg-[#e3f3ff]/84 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/80 dark:border-slate-800 rounded-3xl p-6 sm:p-8 shadow-xl">
+    <div className="min-h-screen bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff] py-8 px-4">
+      <div className="max-w-2xl mx-auto bg-white/84 backdrop-blur-2xl border border-white/90 rounded-3xl p-6 sm:p-8 shadow-xl">
         <div className="flex items-center justify-between mb-6">
           <button
+            type="button"
             onClick={() => setActiveScreen('profile_create')}
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200"
+            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl hover:bg-[#eef6ff] text-[#0B57D0]"
             aria-label="Back to Profile Creation"
           >
             <ArrowLeft className="w-5 h-5" />
           </button>
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Step 4 of 4 · Independent Language Selection
+          <span className="text-xs font-bold text-[#0B57D0] flex items-center gap-1.5">
+            <Globe className="w-4 h-4" />
+            <span>Preferred Language</span>
           </span>
         </div>
 
-        <h2 className="text-2xl font-bold text-slate-900 dark:text-white">
-          Choose your personal preferred language
-        </h2>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-          PK CHAT never guesses your language from your country ({selectedCountry.name}). Pick the exact language you want to read and hear all incoming messages and calls in.
+        <h2 className="text-2xl font-bold text-slate-900">Choose your preferred language</h2>
+        <p className="mt-1 text-sm text-slate-600">
+          Pick the exact language you want to read and hear all incoming messages and live translated calls in.
         </p>
 
         <div className="mt-5 relative">
@@ -2368,8 +1532,8 @@ export function OnboardingFlow() {
             type="text"
             value={langSearch}
             onChange={(e) => setLangSearch(e.target.value)}
-            placeholder="Search language (e.g. Tamil, English, Sinhala, Japanese)"
-            className="w-full pl-10 pr-4 py-3 rounded-xl bg-[#eef8ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-600"
+            placeholder="Search language (e.g. Tamil, English, Sinhala, Hindi)"
+            className="w-full pl-10 pr-4 py-3 rounded-xl bg-[#f4faff] border border-[#93c5fd] text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B57D0]"
           />
         </div>
 
@@ -2385,188 +1549,70 @@ export function OnboardingFlow() {
                   setLocalError(
                     lang.supported
                       ? null
-                      : `"${lang.name}" is not currently supported for automatic translation. Please choose a supported language.`
+                      : `"${lang.name}" is not currently supported for automatic translation.`
                   );
                 }}
                 className={`p-3.5 rounded-2xl border text-left transition-colors flex items-center justify-between ${
                   isSelected
                     ? lang.supported
-                      ? 'border-[#0284c7] bg-[#bae6fd]/75 dark:bg-sky-950/40'
-                      : 'border-amber-500 bg-amber-50 dark:bg-amber-950/40'
-                    : 'border-[#7dd3fc]/65 bg-[#dff1ff]/60 dark:border-slate-800 hover:bg-[#cdeaff]/80 dark:hover:bg-slate-800/60'
+                      ? 'border-[#0B57D0] bg-[#dbeafe]'
+                      : 'border-amber-500 bg-amber-50'
+                    : 'border-[#bfdbfe] bg-[#f4faff] hover:bg-[#e0efff]'
                 }`}
               >
                 <div>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {lang.name}
-                  </p>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                  <p className="text-sm font-semibold text-slate-900">{lang.name}</p>
+                  <p className="text-xs text-slate-500">
                     {lang.nativeName} · {lang.supported ? 'Supported' : 'Unsupported'}
                   </p>
                 </div>
-                {isSelected && (
-                  lang.supported ? (
-                    <Check className="w-4 h-4 text-[#0284c7] shrink-0" />
+                {isSelected &&
+                  (lang.supported ? (
+                    <Check className="w-4 h-4 text-[#0B57D0] shrink-0" />
                   ) : (
                     <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
-                  )
-                )}
+                  ))}
               </button>
             );
           })}
         </div>
 
-        {/* Inline message panel for unauthenticated/blocked TWA & preview users */}
-        <div id="inline-msg-panel" className="mt-4 space-y-3" aria-live="polite">
-          {otpStatusMessage && !localError && !otpError && (
-            <div
-              role="status"
-              className="p-3 rounded-xl bg-sky-50 border border-[#7dd3fc] text-xs font-medium text-[#0369a1]"
-            >
-              {otpStatusMessage}
-            </div>
-          )}
+        <button
+          type="button"
+          disabled={authBusy}
+          onClick={async () => {
+            const resolvedLang = resolveLanguagePayload(chosenLangCode);
+            setAuthBusy(true);
+            setLocalError(null);
+            try {
+              await completeOnboardingProfile({
+                fullName: fullName.trim() || 'PK Chat Member',
+                avatarUrl,
+                country: selectedCountry,
+                preferredLanguageCode: resolvedLang.code,
+                preferredLanguageName: resolvedLang.name,
+                trusted: true,
+                phoneNumber: pendingPhone || userAccount?.phoneNumber || undefined,
+                phoneCountryCode: selectedCountry.dialCode,
+                detectedCountry: multiCountry?.countryName || selectedCountry.name,
+                irisVerified: Boolean(avatarUrl),
+                allowPhoneDiscovery: true,
+                userMode: 'general',
+                allowLocalFallback: true,
+              });
+            } catch (err) {
+              setLocalError(err instanceof Error ? err.message : 'Unable to save profile.');
+            } finally {
+              setAuthBusy(false);
+            }
+          }}
+          className="mt-6 w-full py-3 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-sm font-bold flex items-center justify-center gap-2"
+        >
+          <span>{authBusy ? 'Opening PK Chat...' : 'Finish & Enter PK Chat'}</span>
+          <ArrowRight className="w-4 h-4" />
+        </button>
 
-          {(localError || otpError) && (() => {
-            const rawErrorText = localError || otpError || '';
-            const extractedCodeMatch = rawErrorText.match(/^\[([^\]]+)\]\s*(.*)$/);
-            const displayCode = extractedCodeMatch?.[1] || otpErrorCode || 'Error';
-            const displayMessage = extractedCodeMatch?.[2] || rawErrorText;
-            return (
-              <div
-                role="alert"
-                className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-400 dark:border-red-800 text-xs text-red-800 dark:text-red-200 space-y-2 break-words"
-              >
-                <div className="flex items-start gap-2">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
-                  <p>
-                    <strong>[{displayCode}]</strong>: {displayMessage}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  {!firebaseUser && (
-                    <button
-                      type="button"
-                      disabled={authBusy}
-                      onClick={handleGoogleSignIn}
-                      className="px-3 py-1.5 rounded-lg bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold"
-                    >
-                      Continue with Sign-In
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    disabled={authBusy}
-                    onClick={handleFinishProfileAndLanguage}
-                    className="px-3 py-1.5 rounded-lg bg-white border border-red-300 text-red-800 text-[11px] font-bold hover:bg-red-100"
-                  >
-                    Continue into PK Chat
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
-
-          {!firebaseUser && (
-            <div className="inline-auth-banner p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-amber-950 dark:text-amber-100 space-y-0.5">
-                <p className="font-bold flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 text-[#0284c7] shrink-0" />
-                  <span>Authentication recommended for cloud sync</span>
-                </p>
-                <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90">
-                  Sign in with Gmail for cloud sync on project <span className="font-mono">pkchat-41ef3</span>, or press <strong>Start PK CHAT</strong> below to enter immediately in your selected mode.
-                </p>
-              </div>
-              <button
-                id="inline-auth-btn"
-                type="button"
-                disabled={authBusy}
-                onClick={handleGoogleSignIn}
-                className="shrink-0 min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold whitespace-nowrap transition-colors"
-              >
-                {authBusy ? 'Connecting...' : 'Continue with Sign-In'}
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="mt-4 p-3.5 rounded-2xl bg-[#dff1ff]/80 border border-[#7dd3fc]/70 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-[#0c4a6e] flex items-center gap-1.5">
-              <Briefcase className="w-3.5 h-3.5 text-[#0284c7]" />
-              <span>Select Your PK CHAT Mode</span>
-            </span>
-            <span className="text-[11px] font-semibold text-[#0284c7]">
-              Active: {userModeChoice === 'business' ? 'Business / Advertiser' : 'General Use'}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              data-mode="general"
-              aria-pressed={userModeChoice === 'general'}
-              onClick={() => {
-                setUserModeChoice('general');
-                setActiveUserMode('general', firebaseUser?.uid);
-                setLocalError(null);
-              }}
-              className={`mode-btn p-2.5 rounded-xl border text-left transition-all ${
-                userModeChoice === 'general'
-                  ? 'bg-[#e8f5ff] border-[#0284c7] ring-2 ring-[#0284c7]/30'
-                  : 'bg-[#eef8ff]/60 border-[#7dd3fc]/60 hover:bg-[#e3f3ff]'
-              }`}
-            >
-              <p className="text-xs font-bold text-slate-900">General Use Mode</p>
-              <p className="text-[11px] text-slate-600">
-                Chat, Calls, Live Classes · 90-day (3-month) free trial, then $10/yr (once every 12 months)
-              </p>
-            </button>
-            <button
-              type="button"
-              data-mode="business"
-              aria-pressed={userModeChoice === 'business'}
-              onClick={() => {
-                setUserModeChoice('business');
-                setActiveUserMode('business', firebaseUser?.uid);
-                setLocalError(null);
-              }}
-              className={`mode-btn p-2.5 rounded-xl border text-left transition-all ${
-                userModeChoice === 'business'
-                  ? 'bg-[#e8f5ff] border-[#0284c7] ring-2 ring-[#0284c7]/30'
-                  : 'bg-[#eef8ff]/60 border-[#7dd3fc]/60 hover:bg-[#e3f3ff]'
-              }`}
-            >
-              <p className="text-xs font-bold text-slate-900">Business / Advertiser Mode</p>
-              <p className="text-[11px] text-slate-600">
-                $0 setup · Pay $5/$10 on publish or $100/yr Unlimited Ads &amp; Videos
-              </p>
-            </button>
-          </div>
-        </div>
-
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-slate-100 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400 flex items-center gap-2">
-            <Lock className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8] shrink-0" />
-            <span>
-              {isVipFounderFreeNumber(pendingPhone || userAccount?.phoneNumber || firebaseUser?.phoneNumber)
-                ? 'VIP Founder · Lifetime 100% Free Access (Subscription, Ads & Videos)'
-                : '90-day (3-month) free trial · Then $10/year (once every 12 months) via Play Store'}
-            </span>
-          </div>
-          <button
-            id="startButton"
-            type="button"
-            disabled={authBusy}
-            onClick={() => {
-              setActiveUserMode(userModeChoice, firebaseUser?.uid);
-              void handleFinishProfileAndLanguage();
-            }}
-            className="min-h-[46px] px-6 py-3 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] disabled:opacity-50 text-white text-sm font-bold transition-colors whitespace-nowrap shadow-sm"
-          >
-            {authBusy ? 'Entering PK CHAT...' : 'Start PK CHAT'}
-          </button>
-        </div>
+        {localError && <p className="mt-3 text-xs text-rose-600">{localError}</p>}
       </div>
     </div>
   );

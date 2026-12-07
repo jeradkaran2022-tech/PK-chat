@@ -93,6 +93,7 @@ export function MessengerDisasterAlerts({
   const { disasterAlerts, consentedLocation, userProfile, setActiveScreen } = usePkChat();
 
   const [internalLang, setInternalLang] = useState<DisasterAlertLanguageCode>('en');
+  const [openGlobeAlertId, setOpenGlobeAlertId] = useState<string | null>(null);
   const [supabaseAlerts, setSupabaseAlerts] = useState<MessengerDisasterAlertItem[]>([]);
   const [translationCache, setTranslationCache] = useState<
     Record<string, { title: string; description: string }>
@@ -337,29 +338,52 @@ export function MessengerDisasterAlerts({
                   </span>
                 </div>
 
-                {/* Inline தமிழ் | English | සිංහල Instant Language Switcher */}
-                <div
-                  role="group"
-                  aria-label="Switch emergency alert language"
-                  className="inline-flex items-center gap-0.5 rounded-lg bg-[#e8f5ff] dark:bg-slate-800/90 p-0.5 border border-[#bae6fd]/80 dark:border-slate-700"
-                >
-                  {EMERGENCY_CHANNEL_PRIMARY_LANGUAGES.map((lang) => {
-                    const active = alertLang === lang.code;
-                    return (
-                      <button
-                        key={lang.code}
-                        type="button"
-                        onClick={() => handleLanguageSelect(lang.code)}
-                        className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold transition-colors ${
-                          active
-                            ? 'bg-[#0284c7] text-white shadow-xs'
-                            : 'text-[#0369a1] dark:text-sky-200 hover:bg-white/70 dark:hover:bg-slate-700'
-                        }`}
-                      >
-                        {lang.label}
-                      </button>
-                    );
-                  })}
+                {/* Single English + Globe (🌐) Language Switcher (Default English, Zero Hardcoded 3-Language Bar) */}
+                <div className="relative shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setOpenGlobeAlertId((prev) => (prev === alert.id ? null : alert.id))
+                    }
+                    aria-expanded={openGlobeAlertId === alert.id}
+                    aria-label="Switch emergency alert language"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#e8f5ff] dark:bg-slate-800/90 hover:bg-sky-100 dark:hover:bg-slate-700 border border-[#bae6fd]/80 dark:border-slate-700 text-[10.5px] font-bold text-[#0369a1] dark:text-sky-200 transition-colors"
+                  >
+                    <span>
+                      {DISASTER_ALERT_LANGUAGES.find((l) => l.code === alertLang)?.label || 'English'}
+                    </span>
+                    <Globe className="w-3 h-3" />
+                  </button>
+                  {openGlobeAlertId === alert.id && (
+                    <div
+                      role="menu"
+                      aria-label="Select alert language"
+                      className="absolute right-0 mt-1 w-36 max-h-48 overflow-y-auto rounded-xl bg-white dark:bg-[#182229] border border-sky-200 dark:border-slate-700 shadow-lg py-1 z-20"
+                    >
+                      {DISASTER_ALERT_LANGUAGES.map((lang) => {
+                        const active = alertLang === lang.code;
+                        return (
+                          <button
+                            key={lang.code}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              handleLanguageSelect(lang.code);
+                              setOpenGlobeAlertId(null);
+                            }}
+                            className={`w-full px-2.5 py-1 text-left text-[11px] flex items-center justify-between gap-1.5 transition-colors ${
+                              active
+                                ? 'bg-sky-50 dark:bg-sky-950/60 font-bold text-[#0284c7] dark:text-[#38bdf8]'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <span className="truncate">{lang.label}</span>
+                            {active && <span>✓</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
 

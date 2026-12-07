@@ -82,6 +82,10 @@ import {
   subscribeLiveClassRoomsFromSupabase,
 } from '../lib/livekitClass';
 import { isStaticHostedWithoutApi, resolveApiUrl } from '../lib/api';
+import {
+  acquireCrystalClearMediaStream,
+  stopAndReleaseMediaStream,
+} from '../lib/mediaCallEngine';
 
 const BOARD_COLORS = ['#0F172A', '#0284C7', '#38BDF8', '#DC2626', '#D97706', '#7C3AED'];
 
@@ -155,9 +159,13 @@ export function ClassWhiteboardView() {
   const [langPickerTarget, setLangPickerTarget] = useState<'student' | 'teacher' | null>(null);
   const [langSearch, setLangSearch] = useState<string>('');
   const [notice, setNotice] = useState<string | null>(null);
-  const [liveVideoRoomOpen, setLiveVideoRoomOpen] = useState<boolean>(false);
+  const [liveVideoRoomOpen, setLiveVideoRoomOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(parseClassRoomFromInput(window.location.href));
+  });
   const [activeLiveRooms, setActiveLiveRooms] = useState<LiveClassRoomRecord[]>([]);
   const [creatingRoomBusy, setCreatingRoomBusy] = useState<boolean>(false);
+  const creatingRoomLockRef = useRef<boolean>(false);
 
   // Dedicated 4-Tab PK Live Class Hub + Isolated Class Messages + Class Calls + Class Settings
   const [liveClassTab, setLiveClassTab] = useState<'board' | 'messages' | 'calls' | 'settings'>('board');
@@ -236,27 +244,40 @@ export function ClassWhiteboardView() {
   // Listen for URL/event deep link opens while already inside app
   useEffect(() => {
     const onOpenRoom = (ev: Event) => {
-      const nextRoom = (ev as CustomEvent<string>).detail;
-      if (nextRoom) {
-        setRoomId(sanitizeClassRoomId(nextRoom));
+      const detail = (ev as CustomEvent<string | { roomId?: string; autoOpen?: boolean }>).detail;
+      if (typeof detail === 'string' && detail.trim()) {
+        setRoomId(sanitizeClassRoomId(detail));
+        setLiveVideoRoomOpen(true);
+      } else if (detail && typeof detail === 'object' && detail.roomId) {
+        setRole('student');
+        setRoomId(sanitizeClassRoomId(detail.roomId));
+        if (detail.autoOpen !== false) {
+          setLiveVideoRoomOpen(true);
+        }
       }
     };
     window.addEventListener('pkchat-open-class-room', onOpenRoom);
     return () => window.removeEventListener('pkchat-open-class-room', onOpenRoom);
   }, []);
 
-  // Live Supabase `public.rooms` active classroom lobby (zero Firebase)
+  // Live Supabase `public.rooms` active classroom lobby (zero Firebase, strictly deduplicated)
   useEffect(() => {
     let cancelled = false;
+    const dedupeRooms = (list: LiveClassRoomRecord[]) => {
+      const seen = new Map<string, LiveClassRoomRecord>();
+      for (const rm of list) {
+        if (rm?.roomCode && !seen.has(rm.roomCode)) {
+          seen.set(rm.roomCode, rm);
+        }
+      }
+      return Array.from(seen.values()).slice(0, 30);
+    };
     void fetchActiveLiveClassRoomsFromSupabase().then((rooms) => {
-      if (!cancelled) setActiveLiveRooms(rooms);
+      if (!cancelled) setActiveLiveRooms(dedupeRooms(rooms));
     });
     const unsubRooms = subscribeLiveClassRoomsFromSupabase({
       onUpsert: (room) => {
-        setActiveLiveRooms((prev) => {
-          const filtered = prev.filter((r) => r.roomCode !== room.roomCode);
-          return [room, ...filtered].slice(0, 30);
-        });
+        setActiveLiveRooms((prev) => dedupeRooms([room, ...prev.filter((r) => r.roomCode !== room.roomCode)]));
       },
       onEnded: (endedCode) => {
         setActiveLiveRooms((prev) => prev.filter((r) => r.roomCode !== endedCode));
@@ -533,43 +554,39 @@ export function ClassWhiteboardView() {
     };
   }, [roomId, userUid, userName, role, teacherLangCode, studentLangCode]);
 
-  // Camera lifecycle (supports Front / Back Camera Flip cleanly)
+  // Camera lifecycle (supports Front / Back Camera Flip cleanly with crystal-clear release)
   useEffect(() => {
     if (cameraOff) {
-      mediaStreamRef.current?.getVideoTracks().forEach((t) => t.stop());
+      stopAndReleaseMediaStream(mediaStreamRef.current, videoRef.current);
       mediaStreamRef.current = null;
-      if (videoRef.current) videoRef.current.srcObject = null;
       return;
     }
     let cancelled = false;
-    navigator.mediaDevices
-      ?.getUserMedia({
-        video: {
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          facingMode: { ideal: classCameraFacing },
-        },
-        audio: false,
-      })
-      .then((stream) => {
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        mediaStreamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      })
-      .catch(() => {
+    void acquireCrystalClearMediaStream({
+      wantVideo: true,
+      wantAudio: false,
+      facingMode: classCameraFacing,
+    }).then((res) => {
+      if (cancelled) {
+        stopAndReleaseMediaStream(res.stream);
+        return;
+      }
+      if (!res.stream || !res.hasVideo) {
         setCameraOff(true);
         setNotice('Camera unavailable — running whiteboard & subtitle mode.');
-      });
+        return;
+      }
+      mediaStreamRef.current = res.stream;
+      if (videoRef.current) {
+        videoRef.current.muted = true;
+        videoRef.current.srcObject = res.stream;
+        videoRef.current.play().catch(() => {});
+      }
+    });
 
     return () => {
       cancelled = true;
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
+      stopAndReleaseMediaStream(mediaStreamRef.current, videoRef.current);
       mediaStreamRef.current = null;
     };
   }, [cameraOff, classCameraFacing]);
@@ -577,11 +594,11 @@ export function ClassWhiteboardView() {
   useEffect(() => {
     return () => {
       speechRecRef.current?.stop();
-      micStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      stopAndReleaseMediaStream(micStreamRef.current);
       micStreamRef.current = null;
-      mediaStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      stopAndReleaseMediaStream(mediaStreamRef.current, videoRef.current);
       mediaStreamRef.current = null;
-      screenStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      stopAndReleaseMediaStream(screenStreamRef.current, screenVideoRef.current);
       screenStreamRef.current = null;
       callSignalChannelRef.current?.close();
       callSignalChannelRef.current = null;
@@ -592,7 +609,7 @@ export function ClassWhiteboardView() {
           // ignore
         }
       }
-      classRecordAudioStreamRef.current?.getTracks().forEach((tr) => tr.stop());
+      stopAndReleaseMediaStream(classRecordAudioStreamRef.current);
       savedRecordingsRef.current.forEach((rec) => {
         try {
           URL.revokeObjectURL(rec.blobUrl);
@@ -1397,7 +1414,8 @@ export function ClassWhiteboardView() {
   };
 
   const handleCreateNewClass = async () => {
-    if (creatingRoomBusy) return;
+    if (creatingRoomLockRef.current || creatingRoomBusy) return;
+    creatingRoomLockRef.current = true;
     setCreatingRoomBusy(true);
     try {
       const newRoomCode = generateLiveRoomCode();
@@ -1407,15 +1425,23 @@ export function ClassWhiteboardView() {
         hostId: userUid,
         hostName: userName,
       });
+      // Release any idle whiteboard preview camera before opening full Live Room so hardware never conflicts
+      stopAndReleaseMediaStream(mediaStreamRef.current, videoRef.current);
+      mediaStreamRef.current = null;
+      setCameraOff(true);
+
       setRole('teacher');
       setRoomId(created.roomCode);
-      setActiveLiveRooms((prev) => [
-        created,
-        ...prev.filter((r) => r.roomCode !== created.roomCode),
-      ]);
-      setNotice(`Live class room created (${created.roomCode}) — opening LiveKit room...`);
+      setActiveLiveRooms((prev) => {
+        const filtered = prev.filter((r) => r.roomCode !== created.roomCode);
+        return [created, ...filtered].slice(0, 30);
+      });
+      setNotice(
+        `Live room ready (${created.roomCode}) — copy the Room Link inside the header to invite others!`
+      );
       setLiveVideoRoomOpen(true);
     } finally {
+      creatingRoomLockRef.current = false;
       setCreatingRoomBusy(false);
     }
   };

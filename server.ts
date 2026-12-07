@@ -807,6 +807,193 @@ async function startServer() {
     res.json(runPKChatReadinessCheck());
   });
 
+  // 1a. Multi-Layer Country Geolocation Endpoint (Universal IP + GPS reverse country check)
+  app.get('/api/geo/country', async (req, res) => {
+    const clientKey = `geo:${req.ip || 'unknown'}`;
+    if (!checkRateLimit(clientKey, 30, 60_000)) {
+      return res.status(429).json({ ok: false, error: 'Too many geolocation requests.' });
+    }
+
+    const latRaw = typeof req.query.lat === 'string' ? req.query.lat.trim() : '';
+    const lngRaw = typeof req.query.lng === 'string' ? req.query.lng.trim() : '';
+
+    if (latRaw && lngRaw) {
+      const lat = Number(latRaw);
+      const lng = Number(lngRaw);
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180
+      ) {
+        return res.status(400).json({ ok: false, error: 'Invalid GPS coordinates.' });
+      }
+      try {
+        const gpsUrl = `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${encodeURIComponent(
+          lat.toFixed(4)
+        )}&longitude=${encodeURIComponent(lng.toFixed(4))}&localityLanguage=en`;
+        const gpsRes = await fetch(gpsUrl, {
+          signal: AbortSignal.timeout(4000),
+          headers: { Accept: 'application/json' },
+        });
+        if (gpsRes.ok) {
+          const data = (await gpsRes.json()) as {
+            countryCode?: string;
+            countryName?: string;
+          };
+          const code = String(data.countryCode || '').trim().toUpperCase();
+          if (/^[A-Z]{2}$/.test(code)) {
+            return res.json({
+              ok: true,
+              countryCode: code,
+              countryName: String(data.countryName || code).slice(0, 80),
+              source: 'gps',
+              isServerFallback: false,
+            });
+          }
+        }
+      } catch {
+        // Fall through cleanly
+      }
+      return res.json({ ok: false, source: 'gps', error: 'Unable to resolve country from GPS coordinates.' });
+    }
+
+    // Check trusted CDN/edge country headers first
+    const headerCode = String(
+      req.headers['cf-ipcountry'] ||
+        req.headers['x-vercel-ip-country'] ||
+        req.headers['x-appengine-country'] ||
+        ''
+    )
+      .trim()
+      .toUpperCase();
+    if (/^[A-Z]{2}$/.test(headerCode) && headerCode !== 'XX' && headerCode !== 'T1') {
+      return res.json({
+        ok: true,
+        countryCode: headerCode,
+        countryName: headerCode,
+        source: 'ip_header',
+        isServerFallback: false,
+      });
+    }
+
+    const isPrivateOrLoopbackIp = (ip: string): boolean => {
+      const clean = ip.replace(/^::ffff:/i, '').trim().toLowerCase();
+      if (!clean) return true;
+      if (
+        clean === '::1' ||
+        clean === 'localhost' ||
+        clean.startsWith('127.') ||
+        clean.startsWith('10.') ||
+        clean.startsWith('192.168.') ||
+        clean.startsWith('169.254.') ||
+        clean.startsWith('fc') ||
+        clean.startsWith('fd') ||
+        clean.startsWith('fe80')
+      ) {
+        return true;
+      }
+      if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)) return true;
+      return false;
+    };
+
+    const isValidIpLiteral = (ip: string): boolean => {
+      const clean = ip.replace(/^::ffff:/i, '').trim();
+      const ipv4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+      const ipv6 = /^[0-9a-fA-F:]{3,45}$/;
+      return ipv4.test(clean) || (clean.includes(':') && ipv6.test(clean));
+    };
+
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map((part) => part.trim().replace(/^::ffff:/i, ''))
+      .filter(Boolean);
+    const remoteRaw = String(req.ip || req.socket?.remoteAddress || '').replace(/^::ffff:/i, '').trim();
+    const candidates = [...forwarded, remoteRaw].filter((ip) => isValidIpLiteral(ip));
+    const publicClientIp = candidates.find((ip) => !isPrivateOrLoopbackIp(ip)) || '';
+    const isServerFallback = !publicClientIp;
+
+    try {
+      const lookupUrl = publicClientIp
+        ? `https://ipwho.is/${encodeURIComponent(publicClientIp)}`
+        : 'https://ipwho.is/';
+      const ipRes = await fetch(lookupUrl, {
+        signal: AbortSignal.timeout(3500),
+        headers: { Accept: 'application/json' },
+      });
+      if (ipRes.ok) {
+        const data = (await ipRes.json()) as {
+          success?: boolean;
+          country_code?: string;
+          country?: string;
+          calling_code?: string;
+          timezone?: { id?: string };
+          security?: { vpn?: boolean; proxy?: boolean; tor?: boolean };
+        };
+        const code = String(data.country_code || '').trim().toUpperCase();
+        if (data.success !== false && /^[A-Z]{2}$/.test(code)) {
+          return res.json({
+            ok: true,
+            countryCode: code,
+            countryName: String(data.country || code).slice(0, 80),
+            dialCode: data.calling_code ? `+${String(data.calling_code).replace(/\D/g, '')}` : undefined,
+            timezone: typeof data.timezone?.id === 'string' ? data.timezone.id : undefined,
+            isProxySuspected: Boolean(data.security?.vpn || data.security?.proxy || data.security?.tor),
+            source: 'ip',
+            isServerFallback,
+          });
+        }
+      }
+    } catch {
+      // Fall through to secondary allowlisted provider
+    }
+
+    try {
+      const fallbackUrl = publicClientIp
+        ? `https://ipapi.co/${encodeURIComponent(publicClientIp)}/json/`
+        : 'https://ipapi.co/json/';
+      const fbRes = await fetch(fallbackUrl, {
+        signal: AbortSignal.timeout(3500),
+        headers: { Accept: 'application/json', 'User-Agent': 'pk-chat-geo/1.0' },
+      });
+      if (fbRes.ok) {
+        const data = (await fbRes.json()) as {
+          country_code?: string;
+          country_name?: string;
+          country_calling_code?: string;
+          timezone?: string;
+        };
+        const code = String(data.country_code || '').trim().toUpperCase();
+        if (/^[A-Z]{2}$/.test(code)) {
+          return res.json({
+            ok: true,
+            countryCode: code,
+            countryName: String(data.country_name || code).slice(0, 80),
+            dialCode:
+              typeof data.country_calling_code === 'string' && data.country_calling_code.startsWith('+')
+                ? data.country_calling_code
+                : undefined,
+            timezone: typeof data.timezone === 'string' ? data.timezone : undefined,
+            isProxySuspected: false,
+            source: 'ip',
+            isServerFallback,
+          });
+        }
+      }
+    } catch {
+      // Safe graceful fallback
+    }
+
+    return res.json({
+      ok: false,
+      source: 'ip',
+      isServerFallback: true,
+      error: 'IP country lookup temporarily unavailable.',
+    });
+  });
+
   // 1b. Security State, 10s Recheck Engine, AI Guardian & Gmail Owner Approvals
   app.get('/api/security/status', (_req, res) => {
     res.json({

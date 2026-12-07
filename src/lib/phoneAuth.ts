@@ -72,7 +72,22 @@ export interface OperatingCountryContext {
   countryCode: string;
   dialCode: string;
   countryName: string;
-  source: 'timezone' | 'locale' | 'default';
+  source: 'gps' | 'ip' | 'timezone' | 'locale' | 'default';
+}
+
+export interface MultiLayerCountryResult {
+  countryCode: string;
+  dialCode: string;
+  countryName: string;
+  primarySource: 'gps' | 'ip' | 'timezone' | 'locale' | 'default';
+  layers: {
+    ip?: { countryCode: string; countryName: string; dialCode: string; isServerFallback?: boolean; isProxySuspected?: boolean };
+    gps?: { countryCode: string; countryName: string; dialCode: string; latitude: number; longitude: number };
+    timezone?: { timeZone: string; countryCode: string; countryName: string; dialCode: string };
+    locale?: { countryCode: string; countryName: string; dialCode: string };
+  };
+  vpnOrMismatchDetected: boolean;
+  mismatchReason?: string;
 }
 
 const TIMEZONE_TO_COUNTRY: Record<
@@ -87,15 +102,24 @@ const TIMEZONE_TO_COUNTRY: Record<
   'America/Chicago': { countryCode: 'US', dialCode: '+1', countryName: 'United States' },
   'America/Denver': { countryCode: 'US', dialCode: '+1', countryName: 'United States' },
   'America/Los_Angeles': { countryCode: 'US', dialCode: '+1', countryName: 'United States' },
+  'America/Phoenix': { countryCode: 'US', dialCode: '+1', countryName: 'United States' },
   'America/Toronto': { countryCode: 'CA', dialCode: '+1', countryName: 'Canada' },
+  'America/Vancouver': { countryCode: 'CA', dialCode: '+1', countryName: 'Canada' },
   'Asia/Singapore': { countryCode: 'SG', dialCode: '+65', countryName: 'Singapore' },
   'Asia/Kuala_Lumpur': { countryCode: 'MY', dialCode: '+60', countryName: 'Malaysia' },
   'Asia/Dubai': { countryCode: 'AE', dialCode: '+971', countryName: 'United Arab Emirates' },
+  'Asia/Riyadh': { countryCode: 'SA', dialCode: '+966', countryName: 'Saudi Arabia' },
   'Australia/Sydney': { countryCode: 'AU', dialCode: '+61', countryName: 'Australia' },
+  'Australia/Melbourne': { countryCode: 'AU', dialCode: '+61', countryName: 'Australia' },
+  'Australia/Perth': { countryCode: 'AU', dialCode: '+61', countryName: 'Australia' },
+  'Pacific/Auckland': { countryCode: 'NZ', dialCode: '+64', countryName: 'New Zealand' },
   'Europe/Paris': { countryCode: 'FR', dialCode: '+33', countryName: 'France' },
   'Europe/Berlin': { countryCode: 'DE', dialCode: '+49', countryName: 'Germany' },
+  'Europe/Madrid': { countryCode: 'ES', dialCode: '+34', countryName: 'Spain' },
   'Europe/Zurich': { countryCode: 'CH', dialCode: '+41', countryName: 'Switzerland' },
   'Asia/Tokyo': { countryCode: 'JP', dialCode: '+81', countryName: 'Japan' },
+  'Asia/Seoul': { countryCode: 'KR', dialCode: '+82', countryName: 'South Korea' },
+  'America/Sao_Paulo': { countryCode: 'BR', dialCode: '+55', countryName: 'Brazil' },
 };
 
 const COUNTRY_DIAL_MAP: Record<string, { dialCode: string; countryName: string }> = {
@@ -107,12 +131,47 @@ const COUNTRY_DIAL_MAP: Record<string, { dialCode: string; countryName: string }
   SG: { dialCode: '+65', countryName: 'Singapore' },
   MY: { dialCode: '+60', countryName: 'Malaysia' },
   AE: { dialCode: '+971', countryName: 'United Arab Emirates' },
+  SA: { dialCode: '+966', countryName: 'Saudi Arabia' },
   AU: { dialCode: '+61', countryName: 'Australia' },
+  NZ: { dialCode: '+64', countryName: 'New Zealand' },
   FR: { dialCode: '+33', countryName: 'France' },
   DE: { dialCode: '+49', countryName: 'Germany' },
+  ES: { dialCode: '+34', countryName: 'Spain' },
   CH: { dialCode: '+41', countryName: 'Switzerland' },
   JP: { dialCode: '+81', countryName: 'Japan' },
+  KR: { dialCode: '+82', countryName: 'South Korea' },
+  BR: { dialCode: '+55', countryName: 'Brazil' },
 };
+
+export function lookupCountryMetaByCode(
+  countryCode: string,
+  fallbackName?: string,
+  fallbackDialCode?: string
+): { countryCode: string; dialCode: string; countryName: string } {
+  const code = String(countryCode || '').trim().toUpperCase();
+  const known = COUNTRY_DIAL_MAP[code];
+  if (known) {
+    return {
+      countryCode: code,
+      dialCode: known.dialCode,
+      countryName: known.countryName,
+    };
+  }
+  return {
+    countryCode: code || 'LK',
+    dialCode: fallbackDialCode || '+94',
+    countryName: fallbackName || code || 'Sri Lanka',
+  };
+}
+
+export function isValidVerifiedPhone(raw?: string | null): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('@')) return false;
+  if (/secure\s*line|pk\s*chat/i.test(trimmed)) return false;
+  const digits = trimmed.replace(/\D/g, '');
+  return digits.length >= 8 && digits.length <= 15;
+}
 
 export function detectOperatingCountryContext(
   timezoneOverride?: string,
@@ -148,6 +207,198 @@ export function detectOperatingCountryContext(
   };
 }
 
+/**
+ * Multi-layer real country detection across mobile GPS, Chromebook/laptop/desktop IP geolocation,
+ * and system timezone/locale with VPN/spoofing mismatch detection.
+ */
+export async function detectMultiLayerCountryContext(options?: {
+  requestGps?: boolean;
+}): Promise<MultiLayerCountryResult> {
+  const layers: MultiLayerCountryResult['layers'] = {};
+
+  // Layer C: System Timezone & Locale (instant, works offline & on Chromebooks/Laptops)
+  let detectedTz = '';
+  if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+    try {
+      detectedTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    } catch {
+      detectedTz = '';
+    }
+  }
+  if (detectedTz && TIMEZONE_TO_COUNTRY[detectedTz]) {
+    layers.timezone = {
+      timeZone: detectedTz,
+      ...TIMEZONE_TO_COUNTRY[detectedTz],
+    };
+  }
+  const localeCode = detectInitialCountryCodeFromLocale();
+  if (localeCode && COUNTRY_DIAL_MAP[localeCode]) {
+    layers.locale = {
+      countryCode: localeCode,
+      ...COUNTRY_DIAL_MAP[localeCode],
+    };
+  }
+
+  // Layer A: Server IP Geolocation (universal for Chromebook / Laptop / Desktop / Mobile)
+  if (typeof fetch === 'function') {
+    try {
+      const ipRes = await fetch('/api/geo/country', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (ipRes.ok) {
+        const data = (await ipRes.json()) as {
+          ok?: boolean;
+          countryCode?: string;
+          countryName?: string;
+          dialCode?: string;
+          isServerFallback?: boolean;
+          isProxySuspected?: boolean;
+        };
+        if (data.ok && data.countryCode) {
+          const meta = lookupCountryMetaByCode(data.countryCode, data.countryName, data.dialCode);
+          layers.ip = {
+            ...meta,
+            isServerFallback: Boolean(data.isServerFallback),
+            isProxySuspected: Boolean(data.isProxySuspected),
+          };
+        }
+      }
+    } catch {
+      // Graceful fallback to GPS / timezone layers
+    }
+  }
+
+  // Layer B: Browser GPS / Wi-Fi Geolocation API when permitted
+  if (
+    options?.requestGps !== false &&
+    typeof navigator !== 'undefined' &&
+    navigator.geolocation &&
+    typeof navigator.geolocation.getCurrentPosition === 'function'
+  ) {
+    try {
+      const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: false,
+          timeout: 5000,
+          maximumAge: 300000,
+        });
+      });
+      const lat = pos.coords.latitude;
+      const lng = pos.coords.longitude;
+      if (Number.isFinite(lat) && Number.isFinite(lng) && typeof fetch === 'function') {
+        const gpsRes = await fetch(
+          `/api/geo/country?lat=${encodeURIComponent(lat.toFixed(4))}&lng=${encodeURIComponent(lng.toFixed(4))}`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (gpsRes.ok) {
+          const data = (await gpsRes.json()) as {
+            ok?: boolean;
+            countryCode?: string;
+            countryName?: string;
+          };
+          if (data.ok && data.countryCode) {
+            const meta = lookupCountryMetaByCode(data.countryCode, data.countryName);
+            layers.gps = {
+              ...meta,
+              latitude: lat,
+              longitude: lng,
+            };
+          }
+        }
+      }
+    } catch {
+      // GPS denied or unavailable on desktop/Chromebook — IP + Timezone layers remain active
+    }
+  }
+
+  // Resolve primary authoritative country
+  let primarySource: MultiLayerCountryResult['primarySource'] = 'default';
+  let resolved = { countryCode: 'LK', dialCode: '+94', countryName: 'Sri Lanka' };
+  if (layers.gps) {
+    primarySource = 'gps';
+    resolved = {
+      countryCode: layers.gps.countryCode,
+      dialCode: layers.gps.dialCode,
+      countryName: layers.gps.countryName,
+    };
+  } else if (layers.ip && !layers.ip.isServerFallback) {
+    primarySource = 'ip';
+    resolved = {
+      countryCode: layers.ip.countryCode,
+      dialCode: layers.ip.dialCode,
+      countryName: layers.ip.countryName,
+    };
+  } else if (layers.timezone) {
+    primarySource = 'timezone';
+    resolved = {
+      countryCode: layers.timezone.countryCode,
+      dialCode: layers.timezone.dialCode,
+      countryName: layers.timezone.countryName,
+    };
+  } else if (layers.ip) {
+    primarySource = 'ip';
+    resolved = {
+      countryCode: layers.ip.countryCode,
+      dialCode: layers.ip.dialCode,
+      countryName: layers.ip.countryName,
+    };
+  } else if (layers.locale) {
+    primarySource = 'locale';
+    resolved = {
+      countryCode: layers.locale.countryCode,
+      dialCode: layers.locale.dialCode,
+      countryName: layers.locale.countryName,
+    };
+  }
+
+  // Anti-scam VPN / proxy / location spoofing cross-check
+  let vpnOrMismatchDetected = false;
+  let mismatchReason: string | undefined;
+
+  const isSameNorthAmericaRegion = (a: string, b: string) =>
+    (a === 'US' && b === 'CA') || (a === 'CA' && b === 'US');
+
+  if (layers.ip?.isProxySuspected && !layers.ip.isServerFallback) {
+    vpnOrMismatchDetected = true;
+    mismatchReason =
+      'VPN, Proxy, or Tor network detected. Disable VPN/Proxy so PK Chat can verify your real country phone code.';
+  } else if (
+    layers.gps &&
+    layers.ip &&
+    !layers.ip.isServerFallback &&
+    layers.gps.countryCode !== layers.ip.countryCode
+  ) {
+    vpnOrMismatchDetected = true;
+    mismatchReason = `Location mismatch detected: GPS shows ${layers.gps.countryName} (${layers.gps.dialCode}), while your network IP shows ${layers.ip.countryName} (${layers.ip.dialCode}). Disable VPN/Proxy and retry.`;
+  } else if (
+    layers.ip &&
+    !layers.ip.isServerFallback &&
+    layers.timezone &&
+    layers.ip.countryCode !== layers.timezone.countryCode &&
+    !isSameNorthAmericaRegion(layers.ip.countryCode, layers.timezone.countryCode)
+  ) {
+    vpnOrMismatchDetected = true;
+    mismatchReason = `VPN / Country mismatch detected: Network IP is in ${layers.ip.countryName} (${layers.ip.dialCode}), while your device timezone (${layers.timezone.timeZone}) is ${layers.timezone.countryName} (${layers.timezone.dialCode}). Disable VPN/Proxy or align your device region.`;
+  } else if (
+    layers.gps &&
+    layers.timezone &&
+    layers.gps.countryCode !== layers.timezone.countryCode &&
+    !isSameNorthAmericaRegion(layers.gps.countryCode, layers.timezone.countryCode)
+  ) {
+    vpnOrMismatchDetected = true;
+    mismatchReason = `Region mismatch detected: GPS shows ${layers.gps.countryName} (${layers.gps.dialCode}), while your device timezone (${layers.timezone.timeZone}) is ${layers.timezone.countryName} (${layers.timezone.dialCode}).`;
+  }
+
+  return {
+    ...resolved,
+    primarySource,
+    layers,
+    vpnOrMismatchDetected,
+    mismatchReason,
+  };
+}
+
 export interface CountryPhoneValidationResult {
   valid: boolean;
   e164: string;
@@ -159,6 +410,7 @@ export function validatePhoneMatchesOperatingCountry(params: {
   selectedCountryCode: string;
   selectedDialCode: string;
   operatingContext?: OperatingCountryContext;
+  multiLayerContext?: MultiLayerCountryResult | null;
 }): CountryPhoneValidationResult {
   const raw = params.rawPhone.trim();
   const selectedDial = params.selectedDialCode.trim();
@@ -186,17 +438,41 @@ export function validatePhoneMatchesOperatingCountry(params: {
     };
   }
 
-  const operating = params.operatingContext;
-  if (
-    operating &&
-    operating.source === 'timezone' &&
-    params.selectedCountryCode !== operating.countryCode
-  ) {
-    return {
-      valid: false,
-      e164,
-      reason: `Please verify with a phone number from your operating country/network (${operating.countryName} ${operating.dialCode}), not a mismatched foreign code (${selectedDial}).`,
-    };
+  // Enforce multi-layer anti-scam VPN & country match when available
+  const multi = params.multiLayerContext;
+  if (multi) {
+    if (multi.vpnOrMismatchDetected) {
+      return {
+        valid: false,
+        e164,
+        reason:
+          multi.mismatchReason ||
+          'VPN or location spoofing mismatch detected. Disable VPN/Proxy to save your verified phone number.',
+      };
+    }
+    if (
+      multi.primarySource !== 'default' &&
+      (params.selectedCountryCode !== multi.countryCode || selectedDial !== multi.dialCode)
+    ) {
+      return {
+        valid: false,
+        e164,
+        reason: `Anti-Scam Country Lock: Detected location is ${multi.countryName} (${multi.dialCode}), which does not match selected country ${params.selectedCountryCode} (${selectedDial}).`,
+      };
+    }
+  } else {
+    const operating = params.operatingContext;
+    if (
+      operating &&
+      (operating.source === 'timezone' || operating.source === 'gps' || operating.source === 'ip') &&
+      params.selectedCountryCode !== operating.countryCode
+    ) {
+      return {
+        valid: false,
+        e164,
+        reason: `Please verify with a phone number from your operating country/network (${operating.countryName} ${operating.dialCode}), not a mismatched foreign code (${selectedDial}).`,
+      };
+    }
   }
 
   if (selectedDial === '+94') {
@@ -206,6 +482,15 @@ export function validatePhoneMatchesOperatingCountry(params: {
         valid: false,
         e164,
         reason: 'Enter a valid 9-digit Sri Lanka (+94) mobile number starting with 7 (e.g. 77 123 4567).',
+      };
+    }
+  } else if (selectedDial === '+91') {
+    const national = digits.slice(2);
+    if (!/^[6-9]\d{9}$/.test(national)) {
+      return {
+        valid: false,
+        e164,
+        reason: 'Enter a valid 10-digit India (+91) mobile number starting with 6–9.',
       };
     }
   }
