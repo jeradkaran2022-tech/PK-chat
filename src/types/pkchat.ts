@@ -181,6 +181,10 @@ export interface ChatMessage {
   replyToText?: string;
   forwardedFrom?: string;
   deleted: boolean;
+  deletedForEveryone?: boolean;
+  deletedAtMs?: number;
+  edited?: boolean;
+  editedAtMs?: number;
   deletedForUserIds?: string[];
   burnAfterSeconds?: number;
   expiresAtMs?: number;

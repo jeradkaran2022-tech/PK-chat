@@ -4729,6 +4729,96 @@ async function startServer() {
     });
   });
 
+  // Post-Delivery-ACK Temporary Record Cleanup (Strictly refuses cleanup unless ackConfirmed === true)
+  app.post('/api/delivery-ack/cleanup', async (req, res) => {
+    const clientKey = req.ip || 'unknown';
+    if (!checkRateLimit(`ack_cleanup:${clientKey}`, 120, 60_000)) {
+      res.status(429).json({ error: 'Too many cleanup requests. Please retry shortly.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      kind?: unknown;
+      recordId?: unknown;
+      chatId?: unknown;
+      receiverUid?: unknown;
+      status?: unknown;
+      ackConfirmed?: unknown;
+    };
+
+    if (body.ackConfirmed !== true) {
+      res.status(400).json({
+        error: 'Delivery ACK confirmation is required before deleting temporary server records.',
+        cleaned: false,
+        ackVerified: false,
+      });
+      return;
+    }
+
+    const kind = body.kind === 'call' ? 'call' : body.kind === 'message' ? 'message' : '';
+    const recordId = typeof body.recordId === 'string' ? body.recordId.trim().slice(0, 160) : '';
+    const chatId = typeof body.chatId === 'string' ? body.chatId.trim().slice(0, 160) : '';
+    const callStatus = typeof body.status === 'string' ? body.status.trim().toLowerCase() : '';
+
+    if (!kind || !recordId) {
+      res.status(400).json({ error: 'Valid kind and recordId are required.', cleaned: false });
+      return;
+    }
+
+    if (kind === 'call' && !['ended', 'declined', 'missed'].includes(callStatus)) {
+      res.status(400).json({
+        error: 'Active calls cannot be cleaned up until ended, declined, or missed.',
+        cleaned: false,
+      });
+      return;
+    }
+
+    const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
+    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+    if (!supabaseUrl || !serviceKey) {
+      res.json({
+        cleaned: false,
+        ackVerified: true,
+        localPreserved: true,
+        mode: 'client_rls_fallback',
+      });
+      return;
+    }
+
+    try {
+      const table = kind === 'call' ? 'calls' : 'messages';
+      const idColumn = kind === 'call' ? 'call_id' : 'message_id';
+      const query =
+        kind === 'message' && chatId
+          ? `${idColumn}=eq.${encodeURIComponent(recordId)}&chat_id=eq.${encodeURIComponent(chatId)}`
+          : `${idColumn}=eq.${encodeURIComponent(recordId)}`;
+
+      const delResp = await fetch(`${supabaseUrl}/rest/v1/${table}?${query}`, {
+        method: 'DELETE',
+        headers: {
+          apikey: serviceKey,
+          Authorization: `Bearer ${serviceKey}`,
+          Prefer: 'return=minimal',
+        },
+      });
+
+      res.json({
+        cleaned: delResp.ok,
+        ackVerified: true,
+        localPreserved: true,
+        mode: 'server_service_role',
+      });
+    } catch {
+      res.json({
+        cleaned: false,
+        ackVerified: true,
+        localPreserved: true,
+        mode: 'non_fatal_retry_later',
+      });
+    }
+  });
+
   // Automated Celebration & Midnight Global New Year Greeting Generator
   app.post('/api/greetings/ai-auto', async (req, res) => {
     const clientKey = req.ip || 'unknown';

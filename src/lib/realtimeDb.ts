@@ -15,6 +15,10 @@ import {
   upsertCallToSupabase,
 } from './supabaseRealtime';
 import { getSupabaseClient } from './supabaseClient';
+import {
+  subscribeGlobalPresenceSnapshot,
+  trackGlobalPresenceUser,
+} from './supabaseRealtime';
 
 export const RTDB_MAX_DATA_URL_CHARS = 250000;
 
@@ -476,6 +480,14 @@ export function subscribeChatTypingFromRtdb(
     onTypingChange(typingMap.size > 0);
   };
 
+  // Remove any publisher-only channel on the same topic before attaching broadcast listeners
+  const existingEntry = activeTypingChannels.get(safeChat);
+  if (existingEntry) {
+    if (existingEntry.idleTimer) clearTimeout(existingEntry.idleTimer);
+    activeTypingChannels.delete(safeChat);
+    void client.removeChannel(existingEntry.channel);
+  }
+
   const ch = client
     .channel(`pkchat:typing:${safeChat}`, {
       config: { broadcast: { self: false } },
@@ -502,96 +514,9 @@ export function subscribeChatTypingFromRtdb(
 }
 
 // =========================================================================
-// Real Supabase Realtime Presence + Last Seen Tracking
+// Real Supabase Realtime Presence + Last Seen Tracking (Unified Shared Hub)
 // =========================================================================
-let sharedPresenceChannel: ReturnType<ReturnType<typeof getSupabaseClient>['channel']> | null = null;
-let sharedPresenceSubscribed = false;
-let trackedPresenceUid: string | null = null;
-const onlinePresenceUids = new Set<string>();
-const presenceSubscribersByUid = new Map<
-  string,
-  Set<(presence: { online: boolean; lastSeenMs: number | null }) => void>
->();
 const lastKnownSeenMsByUid = new Map<string, number>();
-
-function syncOnlineUidsFromPresenceChannel() {
-  if (!sharedPresenceChannel) return;
-  try {
-    const state = sharedPresenceChannel.presenceState() as Record<
-      string,
-      Array<{ uid?: string; online_at?: string }>
-    >;
-    const nextOnline = new Set<string>();
-    const nowMs = Date.now();
-    for (const [key, metas] of Object.entries(state || {})) {
-      if (key) nextOnline.add(key);
-      if (Array.isArray(metas)) {
-        for (const m of metas) {
-          if (m?.uid) nextOnline.add(m.uid);
-        }
-      }
-    }
-
-    // Track users who just went offline
-    for (const prevUid of onlinePresenceUids) {
-      if (!nextOnline.has(prevUid)) {
-        lastKnownSeenMsByUid.set(prevUid, nowMs);
-      }
-    }
-    onlinePresenceUids.clear();
-    for (const uid of nextOnline) {
-      onlinePresenceUids.add(uid);
-      lastKnownSeenMsByUid.set(uid, nowMs);
-    }
-
-    for (const [watchedUid, listeners] of presenceSubscribersByUid.entries()) {
-      const isOnline = onlinePresenceUids.has(watchedUid);
-      const lastSeenMs = lastKnownSeenMsByUid.get(watchedUid) ?? null;
-      for (const cb of listeners) {
-        try {
-          cb({ online: isOnline, lastSeenMs });
-        } catch {
-          // ignore listener error
-        }
-      }
-    }
-  } catch {
-    // Non-fatal
-  }
-}
-
-function ensureSharedPresenceChannel(presenceKey?: string) {
-  if (sharedPresenceChannel) return sharedPresenceChannel;
-  const client = getSupabaseClient();
-  const key = presenceKey || `viewer_${Math.random().toString(36).slice(2, 8)}`;
-  const ch = client.channel('pkchat:presence:global', {
-    config: { presence: { key } },
-  });
-  sharedPresenceChannel = ch;
-  sharedPresenceSubscribed = false;
-
-  ch.on('presence', { event: 'sync' }, () => {
-    syncOnlineUidsFromPresenceChannel();
-  })
-    .on('presence', { event: 'join' }, () => {
-      syncOnlineUidsFromPresenceChannel();
-    })
-    .on('presence', { event: 'leave' }, () => {
-      syncOnlineUidsFromPresenceChannel();
-    })
-    .subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        sharedPresenceSubscribed = true;
-        if (trackedPresenceUid) {
-          void ch.track({ uid: trackedPresenceUid, online_at: new Date().toISOString() }).catch(() => {});
-        }
-        syncOnlineUidsFromPresenceChannel();
-      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-        sharedPresenceSubscribed = false;
-      }
-    });
-  return ch;
-}
 
 export async function setUserOnlinePresenceInRtdb(uid: string, online: boolean): Promise<void> {
   const cleanUid = String(uid || '').trim();
@@ -600,27 +525,7 @@ export async function setUserOnlinePresenceInRtdb(uid: string, online: boolean):
     const client = getSupabaseClient();
     const nowIso = new Date().toISOString();
 
-    if (online) {
-      trackedPresenceUid = cleanUid;
-      if (sharedPresenceChannel && sharedPresenceSubscribed) {
-        await sharedPresenceChannel.track({ uid: cleanUid, online_at: nowIso });
-      } else {
-        // Recreate channel keyed with actual uid if not yet subscribed with this uid
-        if (sharedPresenceChannel) {
-          void client.removeChannel(sharedPresenceChannel);
-          sharedPresenceChannel = null;
-          sharedPresenceSubscribed = false;
-        }
-        ensureSharedPresenceChannel(cleanUid);
-      }
-    } else {
-      if (trackedPresenceUid === cleanUid) {
-        trackedPresenceUid = null;
-      }
-      if (sharedPresenceChannel) {
-        await sharedPresenceChannel.untrack().catch(() => {});
-      }
-    }
+    await trackGlobalPresenceUser(cleanUid, online);
 
     // Best-effort Supabase profiles last_seen + online_status update when authenticated
     const { data: sessionData } = await client.auth.getSession();
@@ -645,25 +550,24 @@ export function subscribeUserPresenceFromRtdb(
   const cleanUid = String(uid || '').trim();
   if (!cleanUid) return () => {};
 
-  let set = presenceSubscribersByUid.get(cleanUid);
-  if (!set) {
-    set = new Set();
-    presenceSubscribersByUid.set(cleanUid, set);
-  }
-  set.add(onPresence);
+  let cancelled = false;
+  let latestOnline = false;
 
-  ensureSharedPresenceChannel(trackedPresenceUid || undefined);
-
-  // Immediately report real current presence state (never fake always-online)
-  const currentlyOnline = onlinePresenceUids.has(cleanUid);
-  onPresence({
-    online: currentlyOnline,
-    lastSeenMs: lastKnownSeenMsByUid.get(cleanUid) ?? null,
+  const unsubscribeHub = subscribeGlobalPresenceSnapshot((snapshot) => {
+    if (cancelled) return;
+    latestOnline = snapshot.onlineUids.includes(cleanUid);
+    const hubLastSeen = snapshot.lastSeenByUid[cleanUid];
+    if (typeof hubLastSeen === 'number' && Number.isFinite(hubLastSeen)) {
+      lastKnownSeenMsByUid.set(cleanUid, hubLastSeen);
+    }
+    onPresence({
+      online: latestOnline,
+      lastSeenMs: lastKnownSeenMsByUid.get(cleanUid) ?? null,
+    });
   });
 
   // Also fetch real last_seen from Supabase profiles when user is currently offline
-  let cancelled = false;
-  if (!currentlyOnline) {
+  if (!latestOnline) {
     void (async () => {
       try {
         const client = getSupabaseClient();
@@ -677,10 +581,11 @@ export function subscribeUserPresenceFromRtdb(
         if (Number.isFinite(parsedMs)) {
           lastKnownSeenMsByUid.set(cleanUid, parsedMs);
         }
-        const liveOnline = onlinePresenceUids.has(cleanUid);
         onPresence({
-          online: liveOnline,
-          lastSeenMs: Number.isFinite(parsedMs) ? parsedMs : lastKnownSeenMsByUid.get(cleanUid) ?? null,
+          online: latestOnline,
+          lastSeenMs: Number.isFinite(parsedMs)
+            ? parsedMs
+            : lastKnownSeenMsByUid.get(cleanUid) ?? null,
         });
       } catch {
         // Non-fatal
@@ -690,13 +595,7 @@ export function subscribeUserPresenceFromRtdb(
 
   return () => {
     cancelled = true;
-    const listeners = presenceSubscribersByUid.get(cleanUid);
-    if (listeners) {
-      listeners.delete(onPresence);
-      if (listeners.size === 0) {
-        presenceSubscribersByUid.delete(cleanUid);
-      }
-    }
+    unsubscribeHub();
   };
 }
 
@@ -742,6 +641,18 @@ export interface RtdbMessageMeta {
 }
 
 const META_STORAGE_PREFIX = 'pkchat_msg_meta_';
+const META_UPDATE_EVENT = 'pkchat:msg-meta-updated';
+
+function emitMessageMetaUpdated(safeChatId: string, map: Record<string, RtdbMessageMeta>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent(META_UPDATE_EVENT, { detail: { safeChatId, map } })
+    );
+  } catch {
+    // Non-fatal
+  }
+}
 
 export function subscribeChatMessageMetaFromRtdb(
   chatId: string,
@@ -750,7 +661,17 @@ export function subscribeChatMessageMetaFromRtdb(
   const safeChatId = sanitizeRtdbKey(chatId);
   if (!safeChatId) return () => {};
   onMetaMap(readLocalJson<Record<string, RtdbMessageMeta>>(`${META_STORAGE_PREFIX}${safeChatId}`, {}));
-  return () => {};
+  if (typeof window === 'undefined') return () => {};
+  const handler = (ev: Event) => {
+    const detail = (ev as CustomEvent<{ safeChatId?: string; map?: Record<string, RtdbMessageMeta> }>).detail;
+    if (detail?.safeChatId === safeChatId && detail.map) {
+      onMetaMap(detail.map);
+    }
+  };
+  window.addEventListener(META_UPDATE_EVENT, handler);
+  return () => {
+    window.removeEventListener(META_UPDATE_EVENT, handler);
+  };
 }
 
 export async function toggleMessageReactionInRtdb(
@@ -770,6 +691,7 @@ export async function toggleMessageReactionInRtdb(
   else nextReactions[safeUid] = emoji.slice(0, 16);
   map[safeMsgId] = { ...cur, reactions: nextReactions };
   writeLocalJson(`${META_STORAGE_PREFIX}${safeChatId}`, map);
+  emitMessageMetaUpdated(safeChatId, map);
   return true;
 }
 
@@ -784,6 +706,7 @@ export async function editMessageInRtdb(
   const map = readLocalJson<Record<string, RtdbMessageMeta>>(`${META_STORAGE_PREFIX}${safeChatId}`, {});
   map[safeMsgId] = { ...(map[safeMsgId] || {}), editedText: editedText.trim().slice(0, 4000), editedAtMs: Date.now() };
   writeLocalJson(`${META_STORAGE_PREFIX}${safeChatId}`, map);
+  emitMessageMetaUpdated(safeChatId, map);
   return true;
 }
 
@@ -797,6 +720,7 @@ export async function deleteMessageForEveryoneInRtdb(
   const map = readLocalJson<Record<string, RtdbMessageMeta>>(`${META_STORAGE_PREFIX}${safeChatId}`, {});
   map[safeMsgId] = { ...(map[safeMsgId] || {}), deletedForEveryone: true, editedAtMs: Date.now() };
   writeLocalJson(`${META_STORAGE_PREFIX}${safeChatId}`, map);
+  emitMessageMetaUpdated(safeChatId, map);
   return true;
 }
 
@@ -897,14 +821,24 @@ export async function triggerChatEffectInRtdb(
   };
   try {
     const client = getSupabaseClient();
-    const ch = client.channel(`pkchat:effects:${safeChatId}`, {
-      config: { broadcast: { self: false } },
-    });
-    ch.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        void ch.send({ type: 'broadcast', event: 'chat-effect', payload: ev });
-      }
-    });
+    const topic = `pkchat:effects:${safeChatId}`;
+    const existing = (client.getChannels?.() || []).find(
+      (c) => c && (c.topic === `realtime:${topic}` || c.topic === topic)
+    );
+    if (existing && existing.state === 'joined') {
+      void existing.send({ type: 'broadcast', event: 'chat-effect', payload: ev });
+      return true;
+    }
+    const ch = existing || client.channel(topic, { config: { broadcast: { self: false } } });
+    if (ch.state === 'joined') {
+      void ch.send({ type: 'broadcast', event: 'chat-effect', payload: ev });
+    } else if (ch.state !== 'joining') {
+      ch.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          void ch.send({ type: 'broadcast', event: 'chat-effect', payload: ev });
+        }
+      });
+    }
   } catch {
     // Non-fatal
   }
@@ -918,8 +852,19 @@ export function subscribeChatEffectsFromRtdb(
   const safeChatId = sanitizeRtdbKey(chatId);
   if (!safeChatId) return () => {};
   const client = getSupabaseClient();
+  const topic = `pkchat:effects:${safeChatId}`;
+  try {
+    const existing = (client.getChannels?.() || []).find(
+      (c) => c && (c.topic === `realtime:${topic}` || c.topic === topic)
+    );
+    if (existing) {
+      void client.removeChannel(existing);
+    }
+  } catch {
+    // Non-fatal
+  }
   const ch = client
-    .channel(`pkchat:effects:${safeChatId}`, { config: { broadcast: { self: false } } })
+    .channel(topic, { config: { broadcast: { self: false } } })
     .on('broadcast', { event: 'chat-effect' }, (msg) => {
       const val = (msg.payload || {}) as Partial<RtdbChatEffectEvent>;
       if (!val.effectId || !val.effectType) return;

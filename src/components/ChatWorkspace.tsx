@@ -120,6 +120,16 @@ import {
   subscribeSupabaseDisasterAlerts,
 } from '../lib/messengerDisasterAlerts';
 import { QrCodeModal, QrModalInitialTab } from './QrCodeModal';
+import { PkMediaModal, PkMediaModalItem } from './PkMediaModal';
+import {
+  CleanMediaItem,
+  CleanMediaType,
+  createCleanMediaSnapshot,
+  mediaSrcToBlob,
+  setCleanMedia,
+  shareMediaToContacts,
+  shareMediaToStatus,
+} from '../lib/cleanMediaShare';
 import {
   compressChatPhoto,
   formatFileSize,
@@ -927,6 +937,7 @@ export function ChatWorkspace() {
     startDirectChat,
     createGroupChat,
     sendMessage,
+    editMessage,
     deleteMessage,
     deleteMessageForMe,
     deletedForMeIds,
@@ -952,6 +963,7 @@ export function ChatWorkspace() {
     schedulePKPost,
     cancelScheduledPost,
     statuses,
+    createStatusUpdate,
     sharePhotoToManyContacts,
     intentionalDataOff,
     appLanguage,
@@ -1442,6 +1454,7 @@ export function ChatWorkspace() {
     totalBytes: number;
   } | null>(null);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
+  const sendingComposerRef = useRef(false);
   const [pendingAttachment, setPendingAttachment] = useState<{
     messageType: 'image' | 'document' | 'video';
     mediaName: string;
@@ -1538,15 +1551,17 @@ export function ChatWorkspace() {
     currentlyBlocked: boolean;
   } | null>(null);
   const [blockBusy, setBlockBusy] = useState(false);
-  const [lightboxImage, setLightboxImage] = useState<{ src: string; name: string } | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<PkMediaModalItem | null>(null);
   const [sharePhotoTarget, setSharePhotoTarget] = useState<{
     src: string;
-    name: string;
+    name?: string;
+    type?: CleanMediaType;
     caption?: string;
   } | null>(null);
   const [shareSelectedUids, setShareSelectedUids] = useState<string[]>([]);
   const [shareContactFilter, setShareContactFilter] = useState('');
   const [sharePhotoBusy, setSharePhotoBusy] = useState(false);
+  const [shareStatusBusy, setShareStatusBusy] = useState(false);
   const [sharePhotoResult, setSharePhotoResult] = useState<string | null>(null);
 
   const allShareableContacts = useMemo(() => {
@@ -2358,8 +2373,46 @@ export function ChatWorkspace() {
     setAnimatedGreetingText(null);
   }, [currentChatId]);
 
+  const publishCleanMediaToStatus = useCallback(
+    async (snapshot: CleanMediaItem): Promise<void> => {
+      const frozen = createCleanMediaSnapshot(snapshot.type, snapshot.src);
+      if (!frozen) {
+        throw new Error('Selected media is unavailable.');
+      }
+      setCleanMedia(frozen.type, frozen.src);
+      const res = await shareMediaToStatus(
+        async (statusPayload) => {
+          let blob: Blob | undefined;
+          let mimeType = statusPayload.type === 'video' ? 'video/mp4' : 'image/jpeg';
+          try {
+            const converted = await mediaSrcToBlob(statusPayload.mediaUrl, statusPayload.type);
+            blob = converted.blob;
+            mimeType = converted.mimeType;
+          } catch {
+            if (!/^https?:\/\//i.test(statusPayload.mediaUrl)) {
+              throw new Error('Unable to read selected media for Status.');
+            }
+          }
+          await createStatusUpdate({
+            mediaType: statusPayload.type === 'video' ? 'video' : 'image',
+            fileOrBlob: blob,
+            directMediaUrl: statusPayload.mediaUrl,
+            mimeTypeOverride: mimeType,
+            caption: '',
+          });
+        },
+        { clearAfterPost: false, mediaOverride: frozen }
+      );
+      if (!res.ok) {
+        throw new Error('Selected media is unavailable for Status.');
+      }
+    },
+    [createStatusUpdate]
+  );
+
   const handleSendText = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (sendingComposerRef.current) return;
     if ((!messageInput.trim() && !pendingAttachment) || !currentChatId) return;
     setChatActionError(null);
     const participantIds =
@@ -2381,10 +2434,21 @@ export function ChatWorkspace() {
       !pendingAttachment && composerEmojiLang !== 'en'
         ? localizeGreetingEmojiMessage(scanResult.sanitizedText, composerEmojiLang)
         : scanResult.sanitizedText;
-    const attachmentToSend = pendingAttachment;
+    // Preserve an immutable snapshot of the selected attachment until send completes cleanly
+    const attachmentToSend = pendingAttachment ? { ...pendingAttachment } : null;
+    const isCleanPhotoOrVideo =
+      attachmentToSend?.messageType === 'image' || attachmentToSend?.messageType === 'video';
+    const cleanMediaSnapshot =
+      isCleanPhotoOrVideo && attachmentToSend?.mediaPreviewData
+        ? createCleanMediaSnapshot(
+            attachmentToSend.messageType === 'video' ? 'video' : 'photo',
+            attachmentToSend.mediaPreviewData
+          )
+        : null;
     const styledText = !attachmentToSend ? applyStylishFont(rawText, fontStyle) : rawText;
+
+    sendingComposerRef.current = true;
     setMessageInput('');
-    setPendingAttachment(null);
     setShowAttachMenu(false);
     setShowStickers(false);
     setGlobeLangSidebarOpen(false);
@@ -2416,19 +2480,16 @@ export function ChatWorkspace() {
 
     try {
       const msgType = attachmentToSend ? attachmentToSend.messageType : 'text';
-      const baseAttachmentText =
-        attachmentToSend?.messageType === 'image'
-          ? rawText || `Photo: ${attachmentToSend.mediaName}`
-          : attachmentToSend?.messageType === 'document'
-            ? rawText || `${attachmentToSend.mediaName} (${attachmentToSend.sizeLabel})`
-            : attachmentToSend?.messageType === 'video'
-              ? rawText || `Video: ${attachmentToSend.mediaName} (${attachmentToSend.sizeLabel})`
-              : styledText;
+      const baseAttachmentText = isCleanPhotoOrVideo
+        ? rawText
+        : attachmentToSend?.messageType === 'document'
+          ? rawText || `${attachmentToSend.mediaName} (${attachmentToSend.sizeLabel})`
+          : styledText;
       const fallbackText =
-        attachmentToSend &&
-        attachmentToSend.requireConsentBlur &&
-        (attachmentToSend.messageType === 'image' || attachmentToSend.messageType === 'video')
-          ? `${CONSENT_BLUR_PREFIX} ${baseAttachmentText}`
+        attachmentToSend && attachmentToSend.requireConsentBlur && isCleanPhotoOrVideo
+          ? baseAttachmentText
+            ? `${CONSENT_BLUR_PREFIX} ${baseAttachmentText}`
+            : CONSENT_BLUR_PREFIX
           : baseAttachmentText;
 
       const disappearingSeconds =
@@ -2448,9 +2509,9 @@ export function ChatWorkspace() {
         participantIds,
         text: fallbackText,
         messageType: msgType,
-        mediaName: attachmentToSend?.mediaName,
+        mediaName: isCleanPhotoOrVideo ? '' : attachmentToSend?.mediaName,
         mediaMimeType: attachmentToSend?.mediaMimeType,
-        mediaPreviewData: attachmentToSend?.mediaPreviewData,
+        mediaPreviewData: cleanMediaSnapshot ? cleanMediaSnapshot.src : attachmentToSend?.mediaPreviewData,
         e2eeEnabled:
           !attachmentToSend && activeScreen === 'individual_chat'
             ? Boolean(activeDirectChat?.e2eeEnabled)
@@ -2459,11 +2520,23 @@ export function ChatWorkspace() {
         replyToText: replyTarget?.originalText,
         burnAfterSeconds: disappearingSeconds,
       });
+
+      // Clear pending attachment & snapshot ONLY after sendMessage succeeds cleanly
+      if (attachmentToSend) {
+        setPendingAttachment((prev) =>
+          prev?.mediaPreviewData === attachmentToSend.mediaPreviewData ? null : prev
+        );
+      }
+      if (isCleanPhotoOrVideo) {
+        setCleanMedia('photo', null);
+      }
       setReplyTarget(null);
     } catch (err) {
       setMessageInput(rawText);
       if (attachmentToSend) setPendingAttachment(attachmentToSend);
       setChatActionError(err instanceof Error ? err.message : 'Unable to send message.');
+    } finally {
+      sendingComposerRef.current = false;
     }
   };
 
@@ -2699,10 +2772,12 @@ export function ChatWorkspace() {
   const handleSaveEditedMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentChatId || !editingMsg || !editingMsgText.trim()) return;
-    const ok = await editMessageInRtdb(currentChatId, editingMsg.messageId, editingMsgText.trim());
-    if (ok) {
-      setChatSecurityToast('✏️ Message edited.');
+    const cleanText = editingMsgText.trim();
+    const ok = await editMessage(editingMsg.messageId, cleanText);
+    if (!ok) {
+      await editMessageInRtdb(currentChatId, editingMsg.messageId, cleanText);
     }
+    setChatSecurityToast('✏️ Message edited.');
     setEditingMsg(null);
     setEditingMsgText('');
   };
@@ -2846,9 +2921,10 @@ export function ChatWorkspace() {
         sizeLabel = compressed.sizeLabel;
       }
 
+      setCleanMedia('photo', mediaPreviewData);
       setPendingAttachment({
         messageType: 'image',
-        mediaName: file.name || `photo_${Date.now()}.jpg`,
+        mediaName: '',
         mediaMimeType,
         mediaPreviewData,
         sizeLabel: `${sizeLabel} · ${avScan.badge}`,
@@ -3009,9 +3085,10 @@ export function ChatWorkspace() {
         },
       });
 
+      setCleanMedia('video', uploaded.url);
       setPendingAttachment({
         messageType: 'video',
-        mediaName: file.name,
+        mediaName: '',
         mediaMimeType: uploaded.mimeType,
         mediaPreviewData: uploaded.url,
         durationLabel: videoDurationLabel,
@@ -7367,7 +7444,9 @@ export function ChatWorkspace() {
                 })
                 .map((msg) => {
                 const msgMeta = messageMetaMap[msg.messageId];
-                const isDeleted = Boolean(msg.deleted || msgMeta?.deletedForEveryone);
+                const isDeleted = Boolean(
+                  msg.deleted || msg.deletedForEveryone || msgMeta?.deletedForEveryone
+                );
                 const isMine =
                   msg.senderId === userProfile?.uid && !msg.senderName.includes('Cross-Language Partner');
                 const myTargetLang = userProfile?.preferredLanguage || 'en';
@@ -7376,7 +7455,9 @@ export function ChatWorkspace() {
                 );
                 const showOrig = showOriginalMap[msg.messageId] ?? globalShowOriginal;
                 const decryptedText = decryptedCache[msg.messageId];
-                const rawOriginal = msgMeta?.editedText || decryptedText || msg.originalText;
+                const rawOriginal = msg.edited
+                  ? msg.originalText
+                  : msgMeta?.editedText || decryptedText || msg.originalText;
                 const themeNotice = !isDeleted ? parseThemeNoticeMessage(rawOriginal) : null;
                 if (themeNotice) {
                   return (
@@ -7403,12 +7484,14 @@ export function ChatWorkspace() {
                 // Private Chat Box media rule: never block or blur photos/videos users choose to send or view in private chat
                 const isConsentMediaRevealed = true;
                 const minorSafetyLocked = false;
-                const displayedText = msgMeta?.editedText
-                  ? msgMeta.editedText
-                  : showOrig
-                    ? baseOriginal
-                    : parseConsentProtectedMedia(translatedObj?.translatedText || '').cleanText ||
-                      baseOriginal;
+                const displayedText = msg.edited
+                  ? baseOriginal
+                  : msgMeta?.editedText
+                    ? msgMeta.editedText
+                    : showOrig
+                      ? baseOriginal
+                      : parseConsentProtectedMedia(translatedObj?.translatedText || '').cleanText ||
+                        baseOriginal;
                 const docBadge =
                   msg.messageType === 'document'
                     ? getDocExtensionBadge(msg.mediaName, msg.mediaMimeType)
@@ -7607,13 +7690,17 @@ export function ChatWorkspace() {
                             <>
                               <button
                                 type="button"
+                                data-media-type="photo"
+                                data-media-src={msg.mediaPreviewData}
+                                data-media-name={msg.mediaName || 'pk-chat-photo.jpg'}
                                 onClick={() =>
                                   setLightboxImage({
                                     src: msg.mediaPreviewData!,
                                     name: msg.mediaName || 'pk-chat-photo.jpg',
+                                    type: 'photo',
                                   })
                                 }
-                                className="block w-full text-left cursor-zoom-in"
+                                className="pk-chat-media-card block w-full text-left cursor-zoom-in"
                               >
                                 <img
                                   src={msg.mediaPreviewData}
@@ -7792,8 +7879,7 @@ export function ChatWorkspace() {
                                 </div>
                               )}
                               {msg.mediaPreviewData && (
-                                <div className="flex items-center justify-between text-[11px]">
-                                  <span className="truncate opacity-80">{msg.mediaName || 'Video clip'}</span>
+                                <div className="flex items-center justify-end text-[11px]">
                                   <div className="flex items-center gap-2 shrink-0">
                                     {consentMeta.isProtected && (
                                       <button
@@ -7809,6 +7895,23 @@ export function ChatWorkspace() {
                                         <span>Re-Hide</span>
                                       </button>
                                     )}
+                                    <button
+                                      type="button"
+                                      data-media-type="video"
+                                      data-media-src={msg.mediaPreviewData}
+                                      data-media-name={msg.mediaName || 'pk-chat-video.mp4'}
+                                      onClick={() =>
+                                        setLightboxImage({
+                                          src: msg.mediaPreviewData!,
+                                          name: msg.mediaName || 'pk-chat-video.mp4',
+                                          type: 'video',
+                                        })
+                                      }
+                                      className="pk-chat-media-card inline-flex items-center gap-1 hover:underline font-semibold"
+                                    >
+                                      <Eye className="w-3.5 h-3.5" />
+                                      <span>Full Screen</span>
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -8288,7 +8391,7 @@ export function ChatWorkspace() {
                         >
                         {isPinned && <Pin className="w-3 h-3 text-[#0284C7] dark:text-[#38BDF8]" />}
                         {isStarred && <Star className="w-3 h-3 fill-amber-400 text-amber-500" />}
-                        {!isDeleted && msgMeta?.editedText && (
+                        {!isDeleted && (msg.edited || msgMeta?.editedText) && (
                           <span className="italic opacity-85 mr-0.5">edited</span>
                         )}
                         {!isDeleted && typeof msg.burnAfterSeconds === 'number' && msg.burnAfterSeconds > 0 && (
@@ -8808,39 +8911,94 @@ export function ChatWorkspace() {
                   )}
                   <div className="min-w-0">
                     <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                      {pendingAttachment.mediaName}
+                      {pendingAttachment.messageType === 'image'
+                        ? 'Photo ready'
+                        : pendingAttachment.messageType === 'video'
+                          ? 'Video ready'
+                          : pendingAttachment.mediaName}
                     </p>
                     <p className="text-[11px] text-[#0284c7] dark:text-[#38bdf8]">
                       {pendingAttachment.messageType === 'image'
-                        ? 'Compressed & ready · Add optional caption below and tap Send'
+                        ? 'Tap Send, Share to Contacts, or Share Status'
                         : pendingAttachment.messageType === 'video'
-                        ? `${pendingAttachment.sizeLabel} · Video ready · Add optional caption below and tap Send`
+                        ? `${pendingAttachment.durationLabel ? `${pendingAttachment.durationLabel} · ` : ''}Tap Send, Share to Contacts, or Share Status`
                         : `${pendingAttachment.sizeLabel} · Ready to send`}
                     </p>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  {pendingAttachment.messageType === 'image' && pendingAttachment.mediaPreviewData && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSharePhotoResult(null);
-                        setShareSelectedUids([]);
-                        setSharePhotoTarget({
-                          src: pendingAttachment.mediaPreviewData!,
-                          name: pendingAttachment.mediaName,
-                          caption: messageInput.trim() || undefined,
-                        });
-                      }}
-                      className="px-2.5 py-1.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold flex items-center gap-1"
-                    >
-                      <Share2 className="w-3.5 h-3.5" />
-                      <span>Send to Many (100+)</span>
-                    </button>
-                  )}
+                  {(pendingAttachment.messageType === 'image' || pendingAttachment.messageType === 'video') &&
+                    pendingAttachment.mediaPreviewData && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={shareStatusBusy}
+                          onClick={async () => {
+                            if (shareStatusBusy) return;
+                            const cleanType: CleanMediaType =
+                              pendingAttachment.messageType === 'video' ? 'video' : 'photo';
+                            const snapshot = createCleanMediaSnapshot(
+                              cleanType,
+                              pendingAttachment.mediaPreviewData
+                            );
+                            if (!snapshot) return;
+                            setShareStatusBusy(true);
+                            setChatActionError(null);
+                            try {
+                              await publishCleanMediaToStatus(snapshot);
+                              setPendingAttachment((prev) =>
+                                prev?.mediaPreviewData === snapshot.src ? null : prev
+                              );
+                              setCleanMedia('photo', null);
+                              setChatSecurityToast(
+                                snapshot.type === 'video'
+                                  ? 'Video posted to your 24-hour Status!'
+                                  : 'Photo posted to your 24-hour Status!'
+                              );
+                            } catch (err) {
+                              setChatActionError(
+                                err instanceof Error ? err.message : 'Unable to post to Status.'
+                              );
+                            } finally {
+                              setShareStatusBusy(false);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-[11px] font-bold"
+                        >
+                          {shareStatusBusy ? 'Posting...' : 'Status'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const cleanType: CleanMediaType =
+                              pendingAttachment.messageType === 'video' ? 'video' : 'photo';
+                            const snapshot = createCleanMediaSnapshot(
+                              cleanType,
+                              pendingAttachment.mediaPreviewData
+                            );
+                            if (!snapshot) return;
+                            setCleanMedia(snapshot.type, snapshot.src);
+                            setSharePhotoResult(null);
+                            setShareSelectedUids([]);
+                            setSharePhotoTarget({
+                              src: snapshot.src,
+                              type: snapshot.type,
+                              name: '',
+                            });
+                          }}
+                          className="px-2.5 py-1.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-[11px] font-bold flex items-center gap-1"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                          <span>Share (100+)</span>
+                        </button>
+                      </>
+                    )}
                   <button
                     type="button"
-                    onClick={() => setPendingAttachment(null)}
+                    onClick={() => {
+                      setPendingAttachment(null);
+                      setCleanMedia('photo', null);
+                    }}
                     className="p-1.5 rounded-lg hover:bg-black/10 text-slate-600 dark:text-slate-300 shrink-0"
                     aria-label="Remove attachment"
                   >
@@ -10322,59 +10480,33 @@ export function ChatWorkspace() {
         </div>
       </div>
 
-      {/* Fullscreen Photo Lightbox Modal */}
-      {lightboxImage && (
-        <div
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"
-          onClick={() => setLightboxImage(null)}
-        >
-          <div
-            className="max-w-3xl w-full flex items-center justify-between text-white mb-3"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <span className="text-sm font-semibold truncate pr-4">{lightboxImage.name}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setSharePhotoResult(null);
-                  setShareSelectedUids([]);
-                  setSharePhotoTarget({
-                    src: lightboxImage.src,
-                    name: lightboxImage.name,
-                  });
-                }}
-                className="px-3.5 py-2 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>Share to 100+</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => triggerMediaDownload(lightboxImage.src, lightboxImage.name)}
-                className="px-3.5 py-2 rounded-xl bg-[#0369a1] hover:bg-[#0284c7] text-white text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLightboxImage(null)}
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white"
-                aria-label="Close photo preview"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-          <img
-            src={lightboxImage.src}
-            alt={lightboxImage.name}
-            onClick={(e) => e.stopPropagation()}
-            className="max-h-[80vh] max-w-full rounded-2xl object-contain shadow-2xl"
-          />
-        </div>
-      )}
+      {/* Fullscreen Photo & Video Media Modal with Landscape Video Rotate Control */}
+      <PkMediaModal
+        media={lightboxImage}
+        onOpenMedia={(item) => setLightboxImage(item)}
+        onClose={() => setLightboxImage(null)}
+        onDownload={(src, name) => triggerMediaDownload(src, name)}
+        onShareMedia={(src, type) => {
+          const snapshot = createCleanMediaSnapshot(type, src);
+          if (!snapshot) return;
+          setCleanMedia(snapshot.type, snapshot.src);
+          setSharePhotoResult(null);
+          setShareSelectedUids([]);
+          setSharePhotoTarget({ src: snapshot.src, type: snapshot.type, name: '' });
+        }}
+        onShareToStatus={async (src, type) => {
+          const snapshot = createCleanMediaSnapshot(type, src);
+          if (!snapshot) {
+            throw new Error('Selected media is unavailable.');
+          }
+          await publishCleanMediaToStatus(snapshot);
+          setChatSecurityToast(
+            snapshot.type === 'video'
+              ? 'Video posted to your 24-hour Status!'
+              : 'Photo posted to your 24-hour Status!'
+          );
+        }}
+      />
 
       {/* Forward Message Modal */}
       {forwardMsg && (
@@ -10617,23 +10749,25 @@ export function ChatWorkspace() {
         </div>
       )}
 
-      {/* Multi-Select Unlimited Photo Share Modal (No 5-Contact Limit — 100+ Contacts Supported) */}
+      {/* Multi-Select Unlimited Photo & Video Share Modal (100+ Contacts + One-Tap Status) */}
       {sharePhotoTarget && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Share Photo to Multiple Contacts"
-          className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+          aria-label="Share Media to Multiple Contacts or Status"
+          className="fixed inset-0 z-[98] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
         >
           <div className="max-w-md w-full max-h-[88vh] flex flex-col rounded-3xl bg-[#e3f3ff]/92 dark:bg-slate-900/95 backdrop-blur-2xl border border-[#7dd3fc] dark:border-sky-500/30 shadow-2xl overflow-hidden">
             <div className="px-5 py-4 bg-gradient-to-r from-[#0284c7] to-[#00B4D8] text-white flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-sm font-bold flex items-center gap-1.5">
                   <Share2 className="w-4 h-4 shrink-0" />
-                  <span>Multi-Select Photo Share (100+ Contacts)</span>
+                  <span>
+                    Share {sharePhotoTarget.type === 'video' ? 'Video' : 'Photo'} (Contacts &amp; Status)
+                  </span>
                 </h3>
                 <p className="text-[11px] text-sky-100 truncate">
-                  Zero 5-person limit · Select as many contacts as needed
+                  Send individually to selected contacts or post directly to Status
                 </p>
               </div>
               <button
@@ -10648,19 +10782,66 @@ export function ChatWorkspace() {
 
             <div className="p-4 space-y-3 flex-1 overflow-y-auto text-xs">
               <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-[#dff1ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/75 dark:border-slate-800">
-                <img
-                  src={sharePhotoTarget.src}
-                  alt={sharePhotoTarget.name}
-                  className="w-12 h-12 rounded-xl object-cover shrink-0"
-                />
+                {sharePhotoTarget.type === 'video' ? (
+                  <video
+                    src={sharePhotoTarget.src}
+                    muted
+                    playsInline
+                    className="w-12 h-12 rounded-xl object-cover bg-black shrink-0"
+                  />
+                ) : (
+                  <img
+                    src={sharePhotoTarget.src}
+                    alt=""
+                    className="w-12 h-12 rounded-xl object-cover shrink-0"
+                  />
+                )}
                 <div className="min-w-0 flex-1">
                   <p className="font-bold text-slate-900 dark:text-white truncate">
-                    {sharePhotoTarget.name}
+                    {sharePhotoTarget.type === 'video' ? 'Selected Video' : 'Selected Photo'}
                   </p>
                   <p className="text-[11px] text-[#0284c7] dark:text-[#38bdf8] font-semibold">
                     {shareSelectedUids.length} selected · Unlimited Recipients
                   </p>
                 </div>
+                <button
+                  type="button"
+                  disabled={shareStatusBusy || sharePhotoBusy}
+                  onClick={async () => {
+                    if (!sharePhotoTarget || shareStatusBusy || sharePhotoBusy) return;
+                    const snapshot = createCleanMediaSnapshot(
+                      sharePhotoTarget.type === 'video' ? 'video' : 'photo',
+                      sharePhotoTarget.src
+                    );
+                    if (!snapshot) return;
+                    setShareStatusBusy(true);
+                    setSharePhotoResult(null);
+                    try {
+                      await publishCleanMediaToStatus(snapshot);
+                      setChatSecurityToast(
+                        snapshot.type === 'video'
+                          ? 'Video posted to your 24-hour Status!'
+                          : 'Photo posted to your 24-hour Status!'
+                      );
+                      setPendingAttachment((prev) =>
+                        prev?.mediaPreviewData === snapshot.src ? null : prev
+                      );
+                      setCleanMedia('photo', null);
+                      setShareSelectedUids([]);
+                      setSharePhotoResult(null);
+                      setSharePhotoTarget(null);
+                    } catch (err) {
+                      setSharePhotoResult(
+                        err instanceof Error ? err.message : 'Unable to post to Status.'
+                      );
+                    } finally {
+                      setShareStatusBusy(false);
+                    }
+                  }}
+                  className="px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-[11px] font-bold shrink-0"
+                >
+                  {shareStatusBusy ? 'Posting...' : 'Share Status'}
+                </button>
               </div>
 
               <div className="flex items-center gap-2">
@@ -10692,7 +10873,7 @@ export function ChatWorkspace() {
               <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
                 {allShareableContacts.length === 0 ? (
                   <p className="text-center text-slate-500 py-6">
-                    Add PK Chat contacts first to share photos across multiple chats cleanly.
+                    Add PK Chat contacts first to share photos or videos across multiple chats cleanly.
                   </p>
                 ) : (
                   allShareableContacts
@@ -10756,34 +10937,68 @@ export function ChatWorkspace() {
               </button>
               <button
                 type="button"
-                disabled={sharePhotoBusy || shareSelectedUids.length === 0}
+                disabled={sharePhotoBusy || shareStatusBusy || shareSelectedUids.length === 0}
                 onClick={async () => {
-                  if (!sharePhotoTarget || shareSelectedUids.length === 0) return;
+                  if (!sharePhotoTarget || sharePhotoBusy || shareStatusBusy) return;
+                  const targetUids = Array.from(new Set(shareSelectedUids.filter(Boolean)));
+                  if (targetUids.length === 0) return;
+                  const snapshot = createCleanMediaSnapshot(
+                    sharePhotoTarget.type === 'video' ? 'video' : 'photo',
+                    sharePhotoTarget.src
+                  );
+                  if (!snapshot) {
+                    setSharePhotoResult('Selected media is unavailable. Please select it again.');
+                    return;
+                  }
                   setSharePhotoBusy(true);
                   setSharePhotoResult(null);
                   try {
-                    const recipientsPayload = shareSelectedUids.map((uid) => {
-                      const c = allShareableContacts.find((item) => item.uid === uid);
-                      const prof = directoryProfiles.find((p) => p.uid === uid);
-                      return {
-                        uid,
-                        fullName: c?.name || prof?.fullName,
-                        preferredLanguage: prof?.preferredLanguage,
-                        preferredLanguageName: prof?.preferredLanguageName,
-                      };
-                    });
-                    const res = await sharePhotoToManyContacts({
-                      recipients: recipientsPayload,
-                      photoDataUrl: sharePhotoTarget.src,
-                      mediaName: sharePhotoTarget.name,
-                      caption: sharePhotoTarget.caption,
-                    });
-                    setSharePhotoResult(
-                      `✔ Photo delivered to ${res.deliveredCount} of ${shareSelectedUids.length} contact(s) with zero forwarding cap!`
+                    setCleanMedia(snapshot.type, snapshot.src);
+                    let deliveredCount = 0;
+                    await shareMediaToContacts(
+                      targetUids,
+                      async (payload) => {
+                        const c = allShareableContacts.find((item) => item.uid === payload.to);
+                        const prof = directoryProfiles.find((p) => p.uid === payload.to);
+                        const singleRes = await sharePhotoToManyContacts({
+                          recipients: [
+                            {
+                              uid: payload.to,
+                              fullName: c?.name || prof?.fullName,
+                              preferredLanguage: prof?.preferredLanguage,
+                              preferredLanguageName: prof?.preferredLanguageName,
+                            },
+                          ],
+                          photoDataUrl: payload.mediaUrl,
+                          mediaType: payload.type,
+                          mediaName: '',
+                          caption: '',
+                        });
+                        if (singleRes.deliveredCount <= 0) {
+                          throw new Error('Recipient delivery failed.');
+                        }
+                        deliveredCount += singleRes.deliveredCount;
+                      },
+                      { clearAfterSend: false, mediaOverride: snapshot }
                     );
-                    setChatSecurityToast(
-                      `📸 Photo shared simultaneously to ${res.deliveredCount} contact(s)!`
-                    );
+
+                    const label = snapshot.type === 'video' ? 'Video' : 'Photo';
+                    if (deliveredCount > 0) {
+                      setChatSecurityToast(
+                        `${label} shared cleanly to ${deliveredCount} of ${targetUids.length} contact(s)!`
+                      );
+                      setPendingAttachment((prev) =>
+                        prev?.mediaPreviewData === snapshot.src ? null : prev
+                      );
+                      setCleanMedia('photo', null);
+                      setShareSelectedUids([]);
+                      setSharePhotoResult(null);
+                      setSharePhotoTarget(null);
+                    } else {
+                      setSharePhotoResult(
+                        `Unable to deliver ${label.toLowerCase()} to the selected contacts. Please try again.`
+                      );
+                    }
                   } catch (err) {
                     setSharePhotoResult(
                       err instanceof Error ? err.message : 'Unable to send to selected contacts.'

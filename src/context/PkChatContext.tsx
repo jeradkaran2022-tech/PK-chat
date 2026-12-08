@@ -29,10 +29,14 @@ import {
 } from '../lib/firebase';
 import {
   broadcastChatActivityToSupabase,
+  broadcastDeleteMessageForEveryoneInSupabase,
+  broadcastEditMessageInSupabase,
   broadcastSupabaseCallSignal,
   buildActiveCallSignalTopic,
   buildUserCallSignalTopic,
   deleteStatusInSupabase,
+  deleteTemporaryCompletedCallFromSupabase,
+  deleteTemporaryDeliveredMessageFromSupabase,
   fetchActiveStatusesFromSupabase,
   fetchChatMessagesFromSupabase,
   fetchPendingScheduledMessagesFromSupabase,
@@ -65,7 +69,22 @@ import {
   verifyEmailOtpWithSupabase,
   type ChatActivityEvent,
   type ChatActivityKind,
+  type MessageMutationEvent,
 } from '../lib/supabaseRealtime';
+import {
+  applyLocalDeleteForEveryone,
+  applyLocalMessageEdit,
+  loadLocalFirstCalls,
+  loadLocalFirstMessages,
+  mergeMessageListsSafely,
+  mergeMessageRecord,
+  persistCallAndAckCleanup,
+  persistMessageAndAckCleanup,
+  saveLocalFirstCall,
+  saveLocalFirstMessage,
+  saveLocalFirstMessagesBatch,
+} from '../lib/localFirstStorage';
+import { PK_BACKUP_RESTORED_EVENT } from '../lib/backupRestore';
 import {
   isValidFaceDescriptor,
   saveRegisteredPhotoAccountLocally,
@@ -252,7 +271,9 @@ import {
   uploadStatusMedia,
 } from '../lib/statusMedia';
 import {
+  deleteMessageForEveryoneInRtdb,
   deleteStatusFromRtdb,
+  editMessageInRtdb,
   publishCallToRtdb,
   publishMessageToRtdb,
   publishStatusToRtdb,
@@ -525,6 +546,7 @@ interface PkChatContextValue {
     burnAfterSeconds?: number;
     simulateIncomingReplyFrom?: { uid: string; name: string; languageCode: string; languageName: string };
   }) => Promise<void>;
+  editMessage: (messageId: string, newText: string) => Promise<boolean>;
   deleteMessage: (messageId: string) => Promise<void>;
   deleteMessageForMe: (messageId: string) => Promise<void>;
   deletedForMeIds: string[];
@@ -668,6 +690,7 @@ interface PkChatContextValue {
   createStatusUpdate: (params: {
     mediaType: 'text' | 'image' | 'video';
     fileOrBlob?: File | Blob;
+    directMediaUrl?: string;
     mimeTypeOverride?: string;
     textContent?: string;
     backgroundColor?: string;
@@ -742,7 +765,8 @@ interface PkChatContextValue {
       preferredLanguageName?: string;
     }>;
     photoDataUrl: string;
-    mediaName: string;
+    mediaName?: string;
+    mediaType?: 'image' | 'photo' | 'video';
     caption?: string;
   }) => Promise<{ deliveredCount: number; failedCount: number }>;
 }
@@ -2208,8 +2232,66 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     }
   }, [contacts, firebaseUser, isLocalPreviewSession]);
 
+  // Hydrate local-first IndexedDB + localStorage vault on boot so messages & calls stay preserved locally even after temporary server cleanup
+  useEffect(() => {
+    let cancelled = false;
+    void loadLocalFirstMessages().then((localMsgs) => {
+      if (cancelled || localMsgs.length === 0) return;
+      localMsgs.forEach((m) => {
+        if (m.messageId) knownMessageIdsRef.current.add(m.messageId);
+      });
+      setMessages((prev) => mergeMessageListsSafely(localMsgs, prev));
+    });
+    void loadLocalFirstCalls().then((localCalls) => {
+      if (cancelled || localCalls.length === 0) return;
+      setCallRecords((prev) => mergeCallRecordLists(prev, localCalls, 40));
+    });
+    const onBackupRestored = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{
+          restoredMessages?: ChatMessage[];
+          restoredCalls?: CallRecord[];
+          unhiddenDeletedForMeIds?: string[];
+        }>
+      ).detail;
+      if (!detail) return;
+      if (Array.isArray(detail.restoredMessages) && detail.restoredMessages.length > 0) {
+        detail.restoredMessages.forEach((m) => {
+          if (m?.messageId) knownMessageIdsRef.current.add(m.messageId);
+        });
+        setMessages((prev) => mergeMessageListsSafely(prev, detail.restoredMessages!));
+      }
+      if (Array.isArray(detail.restoredCalls) && detail.restoredCalls.length > 0) {
+        setCallRecords((prev) => mergeCallRecordLists(prev, detail.restoredCalls!, 100));
+      }
+      if (Array.isArray(detail.unhiddenDeletedForMeIds) && detail.unhiddenDeletedForMeIds.length > 0) {
+        const unhideSet = new Set(detail.unhiddenDeletedForMeIds);
+        setDeletedForMeIds((prev) => prev.filter((id) => !unhideSet.has(id)));
+      }
+    };
+    window.addEventListener(PK_BACKUP_RESTORED_EVENT, onBackupRestored);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener(PK_BACKUP_RESTORED_EVENT, onBackupRestored);
+    };
+  }, []);
+
   useEffect(() => {
     saveLocalCallRecords(callRecords);
+    // Persist every call record locally first; delete temporary server row ONLY for terminal calls after ACK
+    callRecords.forEach((call) => {
+      if (!call?.callId) return;
+      if (call.status === 'ended' || call.status === 'declined' || call.status === 'missed') {
+        void persistCallAndAckCleanup({
+          call,
+          cleanupServerCall: (callId, status, ackConfirmed) =>
+            deleteTemporaryCompletedCallFromSupabase({ callId, status, ackConfirmed }),
+        });
+      } else {
+        void saveLocalFirstCall(call);
+      }
+    });
   }, [callRecords]);
 
   // Dedicated incoming & active call signaling listener over Supabase Realtime + `calls` table (zero Firebase calls)
@@ -2220,6 +2302,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
     void fetchRecentCallsFromSupabase(uid, ownPhone).then((remoteCalls) => {
       if (cancelled || remoteCalls.length === 0) return;
+      remoteCalls.forEach((c) => {
+        void saveLocalFirstCall(c);
+      });
       setCallRecords((prev) => mergeCallRecordLists(prev, remoteCalls, 40));
     });
 
@@ -2233,6 +2318,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           return;
         }
         if (!incomingCall) return;
+        void saveLocalFirstCall(incomingCall);
         setCallRecords((prev) => mergeCallRecordLists(prev, [incomingCall], 40));
         // Receiver device confirms receipt immediately so caller transitions from "Calling..." -> "Ringing..."
         if (
@@ -2273,7 +2359,77 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     };
   }, [supabaseUser?.id, userAccount?.phoneNumber, userAccount?.uid, userProfile?.uid]);
 
-  // Global Supabase Realtime message listener across ALL user chats (notifications + unread counts + delivery acks + live typing/recording)
+  // Step 4: Apply remote Edit & Delete-for-Everyone mutations across both sides using the exact same messageId
+  // (works even if already read AND even if the temporary server row was pruned after Step 3 ACK).
+  const handleRemoteMessageMutation = useCallback((ev: MessageMutationEvent) => {
+    const cleanMsgId = String(ev?.messageId || '').trim();
+    if (!cleanMsgId) return;
+
+    if (ev.action === 'delete_for_everyone') {
+      const deletedAtMs =
+        typeof ev.deletedAtMs === 'number' && Number.isFinite(ev.deletedAtMs)
+          ? ev.deletedAtMs
+          : Date.now();
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.messageId !== cleanMsgId) return m;
+          secureShredMediaObjectUrl(m.mediaPreviewData);
+          return {
+            ...m,
+            deleted: true,
+            deletedForEveryone: true,
+            deletedAtMs,
+            originalText: 'This message was deleted',
+            encryptedPayload: '',
+            mediaPreviewData: '',
+            mediaName: '',
+            updatedAt: new Date(deletedAtMs).toISOString(),
+          };
+        })
+      );
+      if (ev.chatId) {
+        void deleteMessageForEveryoneInRtdb(ev.chatId, cleanMsgId);
+      }
+      void applyLocalDeleteForEveryone({
+        messageId: cleanMsgId,
+        chatId: ev.chatId,
+        deletedAtMs,
+      });
+      return;
+    }
+
+    if (ev.action === 'edit') {
+      const cleanText = String(ev.newText || '').trim().slice(0, 4000);
+      if (!cleanText) return;
+      const editedAtMs =
+        typeof ev.editedAtMs === 'number' && Number.isFinite(ev.editedAtMs)
+          ? ev.editedAtMs
+          : Date.now();
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.messageId !== cleanMsgId || m.deleted || m.deletedForEveryone) return m;
+          return {
+            ...m,
+            originalText: cleanText,
+            edited: true,
+            editedAtMs,
+            updatedAt: new Date(editedAtMs).toISOString(),
+          };
+        })
+      );
+      if (ev.chatId) {
+        void editMessageInRtdb(ev.chatId, cleanMsgId, cleanText);
+      }
+      void applyLocalMessageEdit({
+        messageId: cleanMsgId,
+        chatId: ev.chatId,
+        newText: cleanText,
+        editedAtMs,
+      });
+    }
+  }, []);
+
+  // Global Supabase Realtime message listener across ALL user chats (notifications + unread counts + delivery acks + live typing/recording + edit/delete sync)
   useEffect(() => {
     const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || '';
     if (!uid || uid === 'pkchat_local_user') return;
@@ -2281,16 +2437,32 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
     const acknowledgeDeliveryIfNeeded = (msg: ChatMessage) => {
       if (!msg.messageId || msg.deleted || !msg.senderId || msg.senderId === uid) return;
-      if (Array.isArray(msg.deliveredTo) && msg.deliveredTo.includes(uid)) return;
+      if (Array.isArray(msg.deliveredTo) && msg.deliveredTo.includes(uid)) {
+        void saveLocalFirstMessage(msg);
+        return;
+      }
       if (deliveredAckIdsRef.current.has(msg.messageId)) return;
       deliveredAckIdsRef.current.add(msg.messageId);
       const nextDelivered = Array.from(new Set([...(msg.deliveredTo || []), uid])).slice(0, 50);
-      void markMessageDeliveredInSupabase({
-        chatId: msg.chatId,
-        messageId: msg.messageId,
-        senderId: msg.senderId,
-        deliveredTo: nextDelivered,
-        readBy: msg.readBy || [],
+      // Local-first pipeline: save on device FIRST -> emit delivery ACK -> delete temporary server copy ONLY after ACK
+      void persistMessageAndAckCleanup({
+        message: msg,
+        receiverUid: uid,
+        emitDeliveryAck: () =>
+          markMessageDeliveredInSupabase({
+            chatId: msg.chatId,
+            messageId: msg.messageId,
+            senderId: msg.senderId,
+            deliveredTo: nextDelivered,
+            readBy: msg.readBy || [],
+          }),
+        cleanupServerRecord: (messageId, chatId, ackConfirmed) =>
+          deleteTemporaryDeliveredMessageFromSupabase({
+            messageId,
+            chatId,
+            receiverUid: uid,
+            ackConfirmed,
+          }),
       });
     };
 
@@ -2373,12 +2545,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         if (m.messageId) knownMessageIdsRef.current.add(m.messageId);
         acknowledgeDeliveryIfNeeded(m);
       });
-      setMessages((prev) => {
-        const byId = new Map<string, ChatMessage>();
-        prev.forEach((m) => byId.set(m.messageId, m));
-        remoteMsgs.forEach((m) => byId.set(m.messageId, m));
-        return Array.from(byId.values());
-      });
+      setMessages((prev) => mergeMessageListsSafely(prev, remoteMsgs));
     });
 
     const unsubAllChats = subscribeAllUserMessagesFromSupabase(
@@ -2395,7 +2562,11 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
             : incomingMsg;
         setMessages((prev) =>
           prev.some((m) => m.messageId === normalizedIncoming.messageId)
-            ? prev
+            ? prev.map((m) =>
+                m.messageId === normalizedIncoming.messageId
+                  ? mergeMessageRecord(m, normalizedIncoming)
+                  : m
+              )
             : [...prev, normalizedIncoming]
         );
         if (normalizedIncoming.chatType === 'direct' && normalizedIncoming.chatId) {
@@ -2432,7 +2603,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           )
         );
       },
-      handleChatActivityEvent
+      handleChatActivityEvent,
+      handleRemoteMessageMutation
     );
 
     return () => {
@@ -2443,25 +2615,32 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // ignore cleanup error
       }
     };
-  }, [handleChatActivityEvent, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+  }, [
+    handleChatActivityEvent,
+    handleRemoteMessageMutation,
+    supabaseUser?.id,
+    userAccount?.uid,
+    userProfile?.uid,
+  ]);
 
-  // Active chat Supabase Realtime + DB message sync (merged cleanly with localStorage)
+  // Active chat Supabase Realtime + DB message sync (merged cleanly with localStorage — never loses local messages on server pruning)
   useEffect(() => {
     if (!activeChatId) return;
     const uid = supabaseUser?.id || userProfile?.uid || userAccount?.uid || '';
     let cancelled = false;
+
+    void loadLocalFirstMessages(activeChatId).then((localChatMsgs) => {
+      if (cancelled || localChatMsgs.length === 0) return;
+      setMessages((prev) => mergeMessageListsSafely(localChatMsgs, prev));
+    });
 
     void fetchChatMessagesFromSupabase(activeChatId, 100).then((remoteMsgs) => {
       if (cancelled || remoteMsgs.length === 0) return;
       remoteMsgs.forEach((m) => {
         if (m.messageId) knownMessageIdsRef.current.add(m.messageId);
       });
-      setMessages((prev) => {
-        const byId = new Map<string, ChatMessage>();
-        prev.forEach((m) => byId.set(m.messageId, m));
-        remoteMsgs.forEach((m) => byId.set(m.messageId, m));
-        return Array.from(byId.values());
-      });
+      void saveLocalFirstMessagesBatch(remoteMsgs);
+      setMessages((prev) => mergeMessageListsSafely(prev, remoteMsgs));
     });
 
     const unsubChat = subscribeChatMessagesFromSupabase(
@@ -2480,13 +2659,27 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           !deliveredAckIdsRef.current.has(incomingMsg.messageId)
         ) {
           deliveredAckIdsRef.current.add(incomingMsg.messageId);
-          void markMessageDeliveredInSupabase({
-            chatId: incomingMsg.chatId,
-            messageId: incomingMsg.messageId,
-            senderId: incomingMsg.senderId,
-            deliveredTo: Array.from(new Set([...(incomingMsg.deliveredTo || []), uid])),
-            readBy: incomingMsg.readBy || [],
+          void persistMessageAndAckCleanup({
+            message: incomingMsg,
+            receiverUid: uid,
+            emitDeliveryAck: () =>
+              markMessageDeliveredInSupabase({
+                chatId: incomingMsg.chatId,
+                messageId: incomingMsg.messageId,
+                senderId: incomingMsg.senderId,
+                deliveredTo: Array.from(new Set([...(incomingMsg.deliveredTo || []), uid])),
+                readBy: incomingMsg.readBy || [],
+              }),
+            cleanupServerRecord: (messageId, chatId, ackConfirmed) =>
+              deleteTemporaryDeliveredMessageFromSupabase({
+                messageId,
+                chatId,
+                receiverUid: uid,
+                ackConfirmed,
+              }),
           });
+        } else {
+          void saveLocalFirstMessage(incomingMsg);
         }
         setMessages((prev) =>
           prev.some((m) => m.messageId === incomingMsg.messageId) ? prev : [...prev, incomingMsg]
@@ -2507,7 +2700,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           )
         );
       },
-      handleChatActivityEvent
+      handleChatActivityEvent,
+      handleRemoteMessageMutation
     );
 
     return () => {
@@ -2518,7 +2712,14 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // ignore cleanup error
       }
     };
-  }, [activeChatId, handleChatActivityEvent, supabaseUser?.id, userAccount?.uid, userProfile?.uid]);
+  }, [
+    activeChatId,
+    handleChatActivityEvent,
+    handleRemoteMessageMutation,
+    supabaseUser?.id,
+    userAccount?.uid,
+    userProfile?.uid,
+  ]);
 
   // Supabase Statuses hydration + Realtime subscription (merged cleanly with localStorage)
   useEffect(() => {
@@ -2826,7 +3027,8 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
               playNotificationTone(incomingChannel);
             }
           }
-          setMessages(list);
+          // Never overwrite locally saved device messages when server snapshots prune temporary records
+          setMessages((prev) => mergeMessageListsSafely(prev, list));
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'messages')
       )
@@ -5851,10 +6053,13 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         originalText: params.text.slice(0, 10000),
         encryptedPayload,
         e2eeEnabled: useE2ee,
-        mediaName: params.mediaName?.slice(0, 255),
+        mediaName:
+          params.messageType === 'image' || params.messageType === 'video'
+            ? ''
+            : params.mediaName?.slice(0, 255),
         mediaMimeType: params.mediaMimeType?.slice(0, 100),
         mediaPreviewData:
-          params.mediaPreviewData && params.mediaPreviewData.length <= 340000
+          params.mediaPreviewData && params.mediaPreviewData.length <= 5_000_000
             ? params.mediaPreviewData
             : undefined,
         replyToId: params.replyToId,
@@ -5866,13 +6071,22 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         readBy: [uid],
         createdAt: new Date().toISOString(),
       };
+      // Save outgoing message locally on device FIRST so sender history never depends on temporary server storage
+      void saveLocalFirstMessage(localMsg);
       setMessages((prev) =>
         prev.some((m) => m.messageId === messageId) ? prev : [...prev, localMsg]
       );
+      const previewText =
+        params.text.trim().slice(0, 120) ||
+        (params.messageType === 'video'
+          ? 'Video'
+          : params.messageType === 'image'
+            ? 'Photo'
+            : '');
       setDirectChats((prev) =>
         prev.map((c) =>
           c.chatId === params.chatId
-            ? { ...c, lastMessage: params.text.slice(0, 120), lastSenderId: senderId }
+            ? { ...c, lastMessage: previewText, lastSenderId: senderId }
             : c
         )
       );
@@ -5970,33 +6184,143 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     [directoryProfiles, globalSecurityState.status, userProfile]
   );
 
+  const editMessage = useCallback(
+    async (messageId: string, newText: string): Promise<boolean> => {
+      const cleanMsgId = String(messageId || '').trim();
+      const cleanText = String(newText || '').trim().slice(0, 4000);
+      if (!cleanMsgId || !cleanText) return false;
+
+      const targetMsg = messages.find((m) => m.messageId === cleanMsgId);
+      if (targetMsg?.deleted || targetMsg?.deletedForEveryone) return false;
+
+      const uid = supabaseUser?.id || auth.currentUser?.uid || userProfile?.uid || 'pkchat_local_user';
+      if (targetMsg?.senderId && targetMsg.senderId !== uid && uid !== 'pkchat_local_user') {
+        return false;
+      }
+
+      const editedAtMs = Date.now();
+      const chatId = targetMsg?.chatId || activeChatId || '';
+      const participantIds = targetMsg?.participantIds || [];
+
+      // 1) Update local state immediately using exact messageId
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.messageId === cleanMsgId
+            ? {
+                ...m,
+                originalText: cleanText,
+                edited: true,
+                editedAtMs,
+                updatedAt: new Date(editedAtMs).toISOString(),
+              }
+            : m
+        )
+      );
+
+      // 2) Persist edit locally on device (IndexedDB + localStorage + meta map)
+      if (chatId) {
+        await editMessageInRtdb(chatId, cleanMsgId, cleanText);
+      }
+      await applyLocalMessageEdit({
+        messageId: cleanMsgId,
+        chatId: chatId || undefined,
+        newText: cleanText,
+        editedAtMs,
+      });
+
+      // 3) Sync edit across both sides over Supabase Realtime using the exact same messageId
+      if (chatId) {
+        void broadcastEditMessageInSupabase({
+          chatId,
+          messageId: cleanMsgId,
+          senderId: uid,
+          participantIds,
+          newText: cleanText,
+          editedAtMs,
+        });
+      }
+
+      // 4) Best-effort legacy Firestore sync when signed in (never blocks edit)
+      if (auth.currentUser && !isLocalPreviewSession) {
+        try {
+          await updateDoc(doc(db, 'messages', cleanMsgId), {
+            originalText: cleanText,
+            edited: true,
+            editedAtMs,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Non-fatal: Supabase Realtime + local-first already persisted
+        }
+      }
+
+      return true;
+    },
+    [activeChatId, isLocalPreviewSession, messages, supabaseUser?.id, userProfile?.uid]
+  );
+
   const deleteMessage = useCallback(
     async (messageId: string) => {
-      const targetMsg = messages.find((m) => m.messageId === messageId);
+      const cleanMsgId = String(messageId || '').trim();
+      if (!cleanMsgId) return;
+      const targetMsg = messages.find((m) => m.messageId === cleanMsgId);
       secureShredMediaObjectUrl(targetMsg?.mediaPreviewData);
       const shreddedLabel = secureShredTextPayload();
+      const deletedAtMs = Date.now();
+      const uid = supabaseUser?.id || auth.currentUser?.uid || userProfile?.uid || 'pkchat_local_user';
+      const chatId = targetMsg?.chatId || activeChatId || '';
+      const participantIds = targetMsg?.participantIds || [];
 
-      if (!auth.currentUser && isLocalPreviewSession) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.messageId === messageId
-              ? {
-                  ...m,
-                  deleted: true,
-                  originalText: shreddedLabel,
-                  encryptedPayload: '',
-                  mediaPreviewData: '',
-                  mediaName: '',
-                }
-              : m
-          )
-        );
+      // 1) Always update local state immediately for Delete for Everyone (works even if already read!)
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.messageId === cleanMsgId
+            ? {
+                ...m,
+                deleted: true,
+                deletedForEveryone: true,
+                deletedAtMs,
+                originalText: shreddedLabel,
+                encryptedPayload: '',
+                mediaPreviewData: '',
+                mediaName: '',
+                updatedAt: new Date(deletedAtMs).toISOString(),
+              }
+            : m
+        )
+      );
+
+      // 2) Persist Delete-for-Everyone tombstone locally on device (exact messageId)
+      if (chatId) {
+        await deleteMessageForEveryoneInRtdb(chatId, cleanMsgId);
+      }
+      await applyLocalDeleteForEveryone({
+        messageId: cleanMsgId,
+        chatId: chatId || undefined,
+        deletedAtMs,
+      });
+
+      // 3) Sync Delete for Everyone across BOTH sides over Supabase Realtime using the exact same messageId
+      //    (works even if already read AND even if temporary server copy was cleaned up in Step 3!)
+      if (chatId) {
+        void broadcastDeleteMessageForEveryoneInSupabase({
+          chatId,
+          messageId: cleanMsgId,
+          senderId: uid,
+          participantIds,
+          deletedAtMs,
+        });
+      }
+
+      if (!auth.currentUser || isLocalPreviewSession) {
         return;
       }
 
       try {
-        await updateDoc(doc(db, 'messages', messageId), {
+        await updateDoc(doc(db, 'messages', cleanMsgId), {
           deleted: true,
+          deletedForEveryone: true,
+          deletedAtMs,
           originalText: shreddedLabel,
           encryptedPayload: '',
           mediaPreviewData: '',
@@ -6004,10 +6328,10 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `messages/${messageId}`);
+        handleFirestoreError(err, OperationType.UPDATE, `messages/${cleanMsgId}`);
       }
     },
-    [isLocalPreviewSession, messages]
+    [activeChatId, isLocalPreviewSession, messages, supabaseUser?.id, userProfile?.uid]
   );
 
   const [deletedForMeIds, setDeletedForMeIds] = useState<string[]>(() => {
@@ -7192,14 +7516,27 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         preferredLanguageName?: string;
       }>;
       photoDataUrl: string;
-      mediaName: string;
+      mediaName?: string;
+      mediaType?: 'image' | 'photo' | 'video';
       caption?: string;
     }): Promise<{ deliveredCount: number; failedCount: number }> => {
-      const uid = auth.currentUser?.uid || (isLocalPreviewSession ? 'pkchat_preview_user' : '');
-      if (!uid) throw new Error('Sign in required to share photos.');
+      const uid =
+        supabaseUser?.id ||
+        auth.currentUser?.uid ||
+        userProfile?.uid ||
+        userAccount?.uid ||
+        (isLocalPreviewSession ? 'pkchat_preview_user' : 'pkchat_local_user');
+      if (!uid) throw new Error('Sign in required to share media.');
+      const cleanMediaSrc = String(params.photoDataUrl || '').trim();
+      if (!cleanMediaSrc) throw new Error('Selected media is unavailable.');
+
       const uniqueRecipients = Array.from(
         new Map(params.recipients.filter((r) => r.uid && r.uid !== uid).map((r) => [r.uid, r])).values()
       );
+      if (uniqueRecipients.length === 0) {
+        return { deliveredCount: 0, failedCount: 0 };
+      }
+
       let deliveredCount = 0;
       let failedCount = 0;
       const chunkSize = 12;
@@ -7214,45 +7551,56 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
                 (c) => c.participantIds.includes(recipient.uid) && c.participantIds.includes(uid)
               );
               const chatId =
-                existing?.chatId || `chat_${sorted[0]}_${sorted[1]}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+                existing?.chatId ||
+                `chat_${sorted[0]}_${sorted[1]}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
 
-              if (!existing && auth.currentUser) {
-                await setDoc(
-                  doc(db, 'chats', chatId),
-                  {
-                    chatId,
-                    participantIds: sorted,
-                    createdBy: uid,
-                    title: recipient.fullName || 'PK Contact',
-                    e2eeEnabled: true,
-                    createdAt: serverTimestamp(),
-                    updatedAt: serverTimestamp(),
-                  },
-                  { merge: true }
+              if (!existing) {
+                setDirectChats((prev) =>
+                  prev.some((c) => c.chatId === chatId)
+                    ? prev
+                    : [
+                        ...prev,
+                        {
+                          chatId,
+                          participantIds: sorted,
+                          createdBy: uid,
+                          title: recipient.fullName || 'PK Contact',
+                          e2eeEnabled: true,
+                        },
+                      ]
                 );
-              } else if (!existing && isLocalPreviewSession) {
-                setDirectChats((prev) => [
-                  ...prev,
-                  {
-                    chatId,
-                    participantIds: sorted,
-                    createdBy: uid,
-                    title: recipient.fullName || 'PK Contact',
-                    e2eeEnabled: true,
-                  },
-                ]);
+                if (auth.currentUser) {
+                  try {
+                    await setDoc(
+                      doc(db, 'chats', chatId),
+                      {
+                        chatId,
+                        participantIds: sorted,
+                        createdBy: uid,
+                        title: recipient.fullName || 'PK Contact',
+                        e2eeEnabled: true,
+                        createdAt: serverTimestamp(),
+                        updatedAt: serverTimestamp(),
+                      },
+                      { merge: true }
+                    );
+                  } catch {
+                    // Non-fatal: Supabase Realtime + local directChats already handle delivery
+                  }
+                }
               }
 
+              const isVideoShare = params.mediaType === 'video';
               await sendMessage({
                 chatId,
                 chatType: 'direct',
                 participantIds: sorted,
-                text: (params.caption || `Shared photo: ${params.mediaName}`).trim(),
-                messageType: 'image',
-                e2eeEnabled: true,
-                mediaName: params.mediaName || 'photo.jpg',
-                mediaMimeType: 'image/jpeg',
-                mediaPreviewData: params.photoDataUrl,
+                text: (params.caption || '').trim(),
+                messageType: isVideoShare ? 'video' : 'image',
+                e2eeEnabled: false,
+                mediaName: '',
+                mediaMimeType: isVideoShare ? 'video/mp4' : 'image/jpeg',
+                mediaPreviewData: cleanMediaSrc,
               });
               deliveredCount += 1;
             } catch {
@@ -7264,7 +7612,14 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
 
       return { deliveredCount, failedCount };
     },
-    [directChats, isLocalPreviewSession, sendMessage]
+    [
+      directChats,
+      isLocalPreviewSession,
+      sendMessage,
+      supabaseUser?.id,
+      userAccount?.uid,
+      userProfile?.uid,
+    ]
   );
 
   const publishOfficialDisasterAlert = useCallback(
@@ -7790,6 +8145,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     async (params: {
       mediaType: 'text' | 'image' | 'video';
       fileOrBlob?: File | Blob;
+      directMediaUrl?: string;
       mimeTypeOverride?: string;
       textContent?: string;
       backgroundColor?: string;
@@ -7803,7 +8159,12 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       if (globalSecurityState.status === 'LOCKDOWN') {
         throw new Error('Posting Status updates is paused during Emergency Security Lockdown.');
       }
-      const uid = userProfile?.uid || userAccount?.uid || 'pkchat_local_user';
+      const uid =
+        supabaseUser?.id ||
+        auth.currentUser?.uid ||
+        userProfile?.uid ||
+        userAccount?.uid ||
+        'pkchat_local_user';
       const statusId = `st_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const privacyMode = params.privacyMode || statusPrivacyDefault;
       const excludedViewerIds = params.excludedViewerIds ?? statusExcludedDefault;
@@ -7832,39 +8193,63 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       let mediaMimeType = '';
       let storagePath = '';
       if (params.mediaType !== 'text') {
-        if (!params.fileOrBlob) {
-          throw new Error('Select a photo or record/select a video to post a media Status.');
-        }
-        if (params.mediaType === 'image' && typeof FileReader !== 'undefined') {
-          const previewDataUrl = await new Promise<string>((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-            reader.onerror = () => resolve('');
-            reader.readAsDataURL(params.fileOrBlob!);
-          });
-          if (previewDataUrl) {
-            const imgSafety = await analyzeImageDataUrlForExplicitContent(
-              previewDataUrl,
-              params.fileOrBlob instanceof File ? params.fileOrBlob.name : 'status_image'
-            );
-            if (!imgSafety.safe) {
-              throw new Error(
-                imgSafety.blockedReason ||
-                  'Photo Status blocked by PK CHAT Visual Explicit Content Shield.'
+        const cleanDirectUrl = String(params.directMediaUrl || '').trim();
+        const canUseDirectUrl =
+          cleanDirectUrl.startsWith('https://') ||
+          cleanDirectUrl.startsWith('http://') ||
+          cleanDirectUrl.startsWith('data:') ||
+          cleanDirectUrl.startsWith('blob:');
+
+        if (params.fileOrBlob) {
+          if (params.mediaType === 'image' && typeof FileReader !== 'undefined') {
+            const previewDataUrl = await new Promise<string>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+              reader.onerror = () => resolve('');
+              reader.readAsDataURL(params.fileOrBlob!);
+            });
+            if (previewDataUrl) {
+              const imgSafety = await analyzeImageDataUrlForExplicitContent(
+                previewDataUrl,
+                params.fileOrBlob instanceof File ? params.fileOrBlob.name : 'status_image'
               );
+              if (!imgSafety.safe) {
+                throw new Error(
+                  imgSafety.blockedReason ||
+                    'Photo Status blocked by PK CHAT Visual Explicit Content Shield.'
+                );
+              }
             }
           }
+          try {
+            const uploaded = await uploadStatusMedia({
+              uid,
+              mediaType: params.mediaType,
+              fileOrBlob: params.fileOrBlob,
+              mimeTypeOverride: params.mimeTypeOverride,
+              onProgress: params.onProgress,
+            });
+            mediaUrl = uploaded.mediaUrl;
+            mediaMimeType = uploaded.mediaMimeType;
+            storagePath = uploaded.storagePath;
+          } catch (uploadErr) {
+            if (canUseDirectUrl) {
+              mediaUrl = cleanDirectUrl;
+              mediaMimeType =
+                params.mimeTypeOverride ||
+                (params.mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+            } else {
+              throw uploadErr;
+            }
+          }
+        } else if (canUseDirectUrl) {
+          mediaUrl = cleanDirectUrl;
+          mediaMimeType =
+            params.mimeTypeOverride ||
+            (params.mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+        } else {
+          throw new Error('Select a photo or record/select a video to post a media Status.');
         }
-        const uploaded = await uploadStatusMedia({
-          uid,
-          mediaType: params.mediaType,
-          fileOrBlob: params.fileOrBlob,
-          mimeTypeOverride: params.mimeTypeOverride,
-          onProgress: params.onProgress,
-        });
-        mediaUrl = uploaded.mediaUrl;
-        mediaMimeType = uploaded.mediaMimeType;
-        storagePath = uploaded.storagePath;
       } else {
         const cleanText = (params.textContent || '').trim();
         if (!cleanText) {
@@ -8507,6 +8892,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     startDirectChat,
     createGroupChat,
     sendMessage,
+    editMessage,
     deleteMessage,
     deleteMessageForMe,
     deletedForMeIds,

@@ -14,6 +14,10 @@ import {
   isValidFaceDescriptor,
   type RegisteredPhotoAccount,
 } from './photoFaceMatcher';
+import {
+  buildLightweightServerPayload,
+  sanitizeServerMediaRef,
+} from './lightweightScaleHooks';
 
 export type SupabaseCallSignalEvent =
   | 'incoming-call'
@@ -895,7 +899,10 @@ function mapStatusUpdateToSupabaseRow(status: StatusUpdate): SupabaseStatusRow {
     text_content: status.textContent ? status.textContent.slice(0, 700) : null,
     background_color: status.backgroundColor ? status.backgroundColor.slice(0, 32) : null,
     font_style: status.fontStyle || null,
-    media_url: status.mediaUrl || null,
+    media_url: sanitizeServerMediaRef(status.mediaUrl, {
+      allowSmallImageDataUrl: true,
+      maxDataUrlBytes: 120_000,
+    }),
     media_mime_type: status.mediaMimeType ? status.mediaMimeType.slice(0, 80) : null,
     storage_path: status.storagePath ? status.storagePath.slice(0, 260) : null,
     caption: status.caption ? status.caption.slice(0, 500) : null,
@@ -1359,12 +1366,12 @@ export async function publishMessageToSupabase(msg: {
   if (!safeChatId || !msg.messageId || !msg.senderId) return false;
 
   const createdAt = new Date().toISOString();
-  const safeMediaUrl = isValidHttpsMediaUrl(msg.mediaUrl) ? msg.mediaUrl!.trim() : null;
+  const safeMediaUrl = sanitizeServerMediaRef(msg.mediaUrl);
   const expiresAtIso =
     typeof msg.expiresAtMs === 'number' && Number.isFinite(msg.expiresAtMs) && msg.expiresAtMs > Date.now()
       ? new Date(msg.expiresAtMs).toISOString()
       : null;
-  const rowPayload: SupabaseMessageRow = {
+  const rowPayload: SupabaseMessageRow = buildLightweightServerPayload({
     message_id: msg.messageId.slice(0, 128),
     chat_id: msg.chatId.slice(0, 128),
     chat_type: msg.chatType === 'group' ? 'group' : 'direct',
@@ -1383,7 +1390,7 @@ export async function publishMessageToSupabase(msg: {
     read_by: [msg.senderId],
     ...(expiresAtIso ? { expires_at: expiresAtIso } : {}),
     created_at: createdAt,
-  };
+  });
 
   let broadcastOk = false;
   try {
@@ -1686,6 +1693,319 @@ export async function markMessageDeliveredInSupabase(params: {
   return dbOk || broadcastOk;
 }
 
+/**
+ * Deletes a temporary delivered message row from Supabase/server ONLY when delivery ACK is confirmed.
+ * Never touches local device storage.
+ */
+export async function deleteTemporaryDeliveredMessageFromSupabase(params: {
+  messageId: string;
+  chatId: string;
+  receiverUid: string;
+  ackConfirmed: boolean;
+}): Promise<boolean> {
+  if (!params.ackConfirmed) return false;
+  const cleanMsgId = String(params.messageId || '').trim();
+  const cleanChatId = String(params.chatId || '').trim();
+  const cleanReceiver = String(params.receiverUid || '').trim();
+  if (!cleanMsgId || !cleanChatId || !cleanReceiver) return false;
+
+  let cleaned = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('messages')
+      .delete()
+      .eq('message_id', cleanMsgId)
+      .eq('chat_id', cleanChatId);
+    if (!error) cleaned = true;
+  } catch {
+    // Non-fatal: fall through to backend cleanup relay if available
+  }
+
+  if (!cleaned && typeof fetch !== 'undefined') {
+    try {
+      const resp = await fetch('/api/delivery-ack/cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'message',
+          recordId: cleanMsgId,
+          chatId: cleanChatId,
+          receiverUid: cleanReceiver,
+          ackConfirmed: true,
+        }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { cleaned?: boolean; ackVerified?: boolean };
+        cleaned = Boolean(data.cleaned || data.ackVerified);
+      }
+    } catch {
+      // Non-fatal in offline/static mode
+    }
+  }
+
+  return cleaned;
+}
+
+/**
+ * Deletes a temporary completed/missed call row from Supabase/server ONLY after local save ACK is confirmed.
+ * Strictly refuses active ringing/connected calls and never touches local device call history.
+ */
+export async function deleteTemporaryCompletedCallFromSupabase(params: {
+  callId: string;
+  status: string;
+  ackConfirmed: boolean;
+}): Promise<boolean> {
+  if (!params.ackConfirmed) return false;
+  const cleanCallId = String(params.callId || '').trim();
+  const cleanStatus = String(params.status || '').trim().toLowerCase();
+  if (!cleanCallId || !['ended', 'declined', 'missed'].includes(cleanStatus)) {
+    return false;
+  }
+
+  let cleaned = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('calls')
+      .delete()
+      .eq('call_id', cleanCallId);
+    if (!error) cleaned = true;
+  } catch {
+    // Non-fatal
+  }
+
+  if (!cleaned && typeof fetch !== 'undefined') {
+    try {
+      const resp = await fetch('/api/delivery-ack/cleanup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'call',
+          recordId: cleanCallId,
+          status: cleanStatus,
+          ackConfirmed: true,
+        }),
+      });
+      if (resp.ok) {
+        const data = (await resp.json()) as { cleaned?: boolean; ackVerified?: boolean };
+        cleaned = Boolean(data.cleaned || data.ackVerified);
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  return cleaned;
+}
+
+export interface MessageMutationEvent {
+  action: 'edit' | 'delete_for_everyone';
+  messageId: string;
+  chatId: string;
+  senderId: string;
+  participantIds?: string[];
+  newText?: string;
+  editedAtMs?: number;
+  deletedAtMs?: number;
+}
+
+function parseMessageMutationPayload(raw: Record<string, unknown>): MessageMutationEvent | null {
+  const action =
+    raw.action === 'edit' || raw.action === 'delete_for_everyone' ? raw.action : null;
+  const messageId = String(raw.message_id || raw.messageId || '').trim();
+  const chatId = String(raw.chat_id || raw.chatId || '').trim();
+  const senderId = String(raw.sender_id || raw.senderId || '').trim();
+  if (!action || !messageId || !chatId) return null;
+  const participantIds = Array.isArray(raw.participant_ids)
+    ? raw.participant_ids.filter((id): id is string => typeof id === 'string').slice(0, 100)
+    : Array.isArray(raw.participantIds)
+      ? raw.participantIds.filter((id): id is string => typeof id === 'string').slice(0, 100)
+      : undefined;
+  return {
+    action,
+    messageId,
+    chatId,
+    senderId,
+    participantIds,
+    newText: typeof raw.new_text === 'string'
+      ? raw.new_text.slice(0, 4000)
+      : typeof raw.original_text === 'string'
+        ? raw.original_text.slice(0, 4000)
+        : undefined,
+    editedAtMs:
+      typeof raw.edited_at_ms === 'number' && Number.isFinite(raw.edited_at_ms)
+        ? raw.edited_at_ms
+        : undefined,
+    deletedAtMs:
+      typeof raw.deleted_at_ms === 'number' && Number.isFinite(raw.deleted_at_ms)
+        ? raw.deleted_at_ms
+        : undefined,
+  };
+}
+
+/**
+ * Step 4: Broadcast Edit Message across both sides using the exact same messageId
+ * (works even if the temporary server row was already cleaned up after Step 3 ACK, or already read).
+ */
+export async function broadcastEditMessageInSupabase(params: {
+  chatId: string;
+  messageId: string;
+  senderId: string;
+  participantIds?: string[];
+  newText: string;
+  editedAtMs?: number;
+}): Promise<boolean> {
+  const safeChatId = sanitizeSupabaseChannelKey(params.chatId);
+  const cleanMsgId = String(params.messageId || '').trim();
+  const cleanSenderId = String(params.senderId || '').trim();
+  const cleanText = String(params.newText || '').trim().slice(0, 4000);
+  if (!safeChatId || !cleanMsgId || !cleanText) return false;
+
+  const editedAtMs =
+    typeof params.editedAtMs === 'number' && Number.isFinite(params.editedAtMs)
+      ? params.editedAtMs
+      : Date.now();
+  const payload = {
+    action: 'edit',
+    message_id: cleanMsgId.slice(0, 128),
+    chat_id: params.chatId.slice(0, 128),
+    sender_id: cleanSenderId.slice(0, 128),
+    participant_ids: Array.isArray(params.participantIds) ? params.participantIds.slice(0, 100) : [],
+    new_text: cleanText,
+    edited_at_ms: editedAtMs,
+  };
+
+  let broadcastOk = false;
+  try {
+    const chatCh = await getOrJoinBroadcastChannel(`pkchat:chat:${safeChatId}`);
+    if (chatCh) {
+      await chatCh.send({ type: 'broadcast', event: 'message-edited', payload });
+      broadcastOk = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  const targets = Array.from(
+    new Set(
+      (params.participantIds || [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => Boolean(id) && id !== 'pkchat_local_user')
+    )
+  ).slice(0, 40);
+
+  for (const targetUid of targets) {
+    const safeTarget = sanitizeSupabaseChannelKey(targetUid);
+    if (!safeTarget) continue;
+    try {
+      const inboxCh = await getOrJoinBroadcastChannel(`pkchat:inbox:${safeTarget}`);
+      if (inboxCh) {
+        await inboxCh.send({ type: 'broadcast', event: 'message-edited', payload });
+        broadcastOk = true;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  let dbOk = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('messages')
+      .update({ original_text: cleanText })
+      .eq('message_id', cleanMsgId);
+    if (!error) dbOk = true;
+  } catch {
+    // Non-fatal: temporary row may already be pruned after Step 3 ACK
+  }
+
+  return broadcastOk || dbOk;
+}
+
+/**
+ * Step 4: Broadcast Delete for Everyone across both sides using the exact same messageId
+ * (works even if the message has already been read AND even if the temporary server row was cleaned after ACK).
+ */
+export async function broadcastDeleteMessageForEveryoneInSupabase(params: {
+  chatId: string;
+  messageId: string;
+  senderId: string;
+  participantIds?: string[];
+  deletedAtMs?: number;
+}): Promise<boolean> {
+  const safeChatId = sanitizeSupabaseChannelKey(params.chatId);
+  const cleanMsgId = String(params.messageId || '').trim();
+  const cleanSenderId = String(params.senderId || '').trim();
+  if (!safeChatId || !cleanMsgId) return false;
+
+  const deletedAtMs =
+    typeof params.deletedAtMs === 'number' && Number.isFinite(params.deletedAtMs)
+      ? params.deletedAtMs
+      : Date.now();
+  const payload = {
+    action: 'delete_for_everyone',
+    message_id: cleanMsgId.slice(0, 128),
+    chat_id: params.chatId.slice(0, 128),
+    sender_id: cleanSenderId.slice(0, 128),
+    participant_ids: Array.isArray(params.participantIds) ? params.participantIds.slice(0, 100) : [],
+    deleted_at_ms: deletedAtMs,
+  };
+
+  let broadcastOk = false;
+  try {
+    const chatCh = await getOrJoinBroadcastChannel(`pkchat:chat:${safeChatId}`);
+    if (chatCh) {
+      await chatCh.send({ type: 'broadcast', event: 'message-deleted-for-everyone', payload });
+      broadcastOk = true;
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  const targets = Array.from(
+    new Set(
+      (params.participantIds || [])
+        .map((id) => String(id || '').trim())
+        .filter((id) => Boolean(id) && id !== 'pkchat_local_user')
+    )
+  ).slice(0, 40);
+
+  for (const targetUid of targets) {
+    const safeTarget = sanitizeSupabaseChannelKey(targetUid);
+    if (!safeTarget) continue;
+    try {
+      const inboxCh = await getOrJoinBroadcastChannel(`pkchat:inbox:${safeTarget}`);
+      if (inboxCh) {
+        await inboxCh.send({ type: 'broadcast', event: 'message-deleted-for-everyone', payload });
+        broadcastOk = true;
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  let dbOk = false;
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('messages')
+      .update({
+        deleted: true,
+        original_text: 'This message was deleted',
+        media_url: null,
+        media_name: null,
+      })
+      .eq('message_id', cleanMsgId);
+    if (!error) dbOk = true;
+  } catch {
+    // Non-fatal: temporary row may already be pruned after Step 3 ACK
+  }
+
+  return broadcastOk || dbOk;
+}
+
 export async function broadcastChatActivityToSupabase(params: {
   chatId: string;
   userId: string;
@@ -1768,7 +2088,8 @@ export function subscribeChatMessagesFromSupabase(
     deliveredTo: string[];
     readBy: string[];
   }) => void,
-  onActivity?: (ev: ChatActivityEvent) => void
+  onActivity?: (ev: ChatActivityEvent) => void,
+  onMessageMutation?: (ev: MessageMutationEvent) => void
 ): () => void {
   const safeChatId = sanitizeSupabaseChannelKey(chatId);
   if (!safeChatId) return () => {};
@@ -1792,6 +2113,11 @@ export function subscribeChatMessagesFromSupabase(
     if (!onActivity) return;
     const parsed = parseChatActivityPayload(raw);
     if (parsed && parsed.chatId === chatId) onActivity(parsed);
+  };
+  const handleMutationPayload = (raw: Record<string, unknown>) => {
+    if (!onMessageMutation) return;
+    const parsed = parseMessageMutationPayload(raw);
+    if (parsed && parsed.chatId === chatId) onMessageMutation(parsed);
   };
 
   const channel = client
@@ -1820,7 +2146,37 @@ export function subscribeChatMessagesFromSupabase(
         filter: `chat_id=eq.${safeFilterChatId}`,
       },
       (payload) => {
-        handleReceiptPayload((payload.new || {}) as Record<string, unknown>);
+        const nextRow = (payload.new || {}) as Record<string, unknown>;
+        const oldRow = (payload.old || {}) as Record<string, unknown>;
+        handleReceiptPayload(nextRow);
+        if (onMessageMutation) {
+          const messageId = String(nextRow.message_id || nextRow.id || '').trim();
+          const senderId = String(nextRow.sender_id || '').trim();
+          if (messageId && nextRow.deleted === true) {
+            onMessageMutation({
+              action: 'delete_for_everyone',
+              messageId,
+              chatId,
+              senderId,
+              deletedAtMs: Date.now(),
+            });
+          } else if (
+            messageId &&
+            typeof nextRow.original_text === 'string' &&
+            nextRow.original_text.trim() &&
+            oldRow.original_text !== undefined &&
+            nextRow.original_text !== oldRow.original_text
+          ) {
+            onMessageMutation({
+              action: 'edit',
+              messageId,
+              chatId,
+              senderId,
+              newText: nextRow.original_text.slice(0, 4000),
+              editedAtMs: Date.now(),
+            });
+          }
+        }
       }
     )
     .on('broadcast', { event: 'new-message' }, (payload) => {
@@ -1833,6 +2189,18 @@ export function subscribeChatMessagesFromSupabase(
     })
     .on('broadcast', { event: 'chat-activity' }, (payload) => {
       handleActivityPayload((payload.payload || {}) as Record<string, unknown>);
+    })
+    .on('broadcast', { event: 'message-edited' }, (payload) => {
+      handleMutationPayload({
+        ...((payload.payload || {}) as Record<string, unknown>),
+        action: 'edit',
+      });
+    })
+    .on('broadcast', { event: 'message-deleted-for-everyone' }, (payload) => {
+      handleMutationPayload({
+        ...((payload.payload || {}) as Record<string, unknown>),
+        action: 'delete_for_everyone',
+      });
     })
     .subscribe();
 
@@ -1850,6 +2218,18 @@ export function subscribeChatMessagesFromSupabase(
     })
     .on('broadcast', { event: 'chat-activity' }, (payload) => {
       handleActivityPayload((payload.payload || {}) as Record<string, unknown>);
+    })
+    .on('broadcast', { event: 'message-edited' }, (payload) => {
+      handleMutationPayload({
+        ...((payload.payload || {}) as Record<string, unknown>),
+        action: 'edit',
+      });
+    })
+    .on('broadcast', { event: 'message-deleted-for-everyone' }, (payload) => {
+      handleMutationPayload({
+        ...((payload.payload || {}) as Record<string, unknown>),
+        action: 'delete_for_everyone',
+      });
     })
     .subscribe();
 
@@ -1876,7 +2256,8 @@ export function subscribeAllUserMessagesFromSupabase(
     deliveredTo: string[];
     readBy: string[];
   }) => void,
-  onActivity?: (ev: ChatActivityEvent) => void
+  onActivity?: (ev: ChatActivityEvent) => void,
+  onMessageMutation?: (ev: MessageMutationEvent) => void
 ): () => void {
   const cleanUid = String(uid || '').trim();
   const safeUid = sanitizeSupabaseChannelKey(cleanUid);
@@ -1911,6 +2292,21 @@ export function subscribeAllUserMessagesFromSupabase(
     onReadReceipt({ messageId, deliveredTo, readBy });
   };
 
+  const handleMutationPayload = (raw: Record<string, unknown>) => {
+    if (!onMessageMutation) return;
+    const parsed = parseMessageMutationPayload(raw);
+    if (!parsed) return;
+    if (
+      Array.isArray(parsed.participantIds) &&
+      parsed.participantIds.length > 0 &&
+      parsed.senderId !== cleanUid &&
+      !parsed.participantIds.includes(cleanUid)
+    ) {
+      return;
+    }
+    onMessageMutation(parsed);
+  };
+
   const pgChannel = client
     .channel(`${inboxTopic}:pg_${Math.random().toString(36).slice(2, 7)}`)
     .on(
@@ -1933,7 +2329,47 @@ export function subscribeAllUserMessagesFromSupabase(
         table: 'messages',
       },
       (payload) => {
-        handleReceiptPayload((payload.new || {}) as Record<string, unknown>);
+        const nextRow = (payload.new || {}) as Record<string, unknown>;
+        const oldRow = (payload.old || {}) as Record<string, unknown>;
+        handleReceiptPayload(nextRow);
+        if (onMessageMutation) {
+          const messageId = String(nextRow.message_id || nextRow.id || '').trim();
+          const chatId = String(nextRow.chat_id || '').trim();
+          const senderId = String(nextRow.sender_id || '').trim();
+          const participantIds = Array.isArray(nextRow.participant_ids)
+            ? nextRow.participant_ids.filter((id): id is string => typeof id === 'string')
+            : [];
+          if (participantIds.length > 0 && senderId !== cleanUid && !participantIds.includes(cleanUid)) {
+            return;
+          }
+          if (messageId && chatId && nextRow.deleted === true) {
+            onMessageMutation({
+              action: 'delete_for_everyone',
+              messageId,
+              chatId,
+              senderId,
+              participantIds,
+              deletedAtMs: Date.now(),
+            });
+          } else if (
+            messageId &&
+            chatId &&
+            typeof nextRow.original_text === 'string' &&
+            nextRow.original_text.trim() &&
+            oldRow.original_text !== undefined &&
+            nextRow.original_text !== oldRow.original_text
+          ) {
+            onMessageMutation({
+              action: 'edit',
+              messageId,
+              chatId,
+              senderId,
+              participantIds,
+              newText: nextRow.original_text.slice(0, 4000),
+              editedAtMs: Date.now(),
+            });
+          }
+        }
       }
     )
     .subscribe();
@@ -1956,6 +2392,18 @@ export function subscribeAllUserMessagesFromSupabase(
         onActivity(parsed);
       }
     })
+    .on('broadcast', { event: 'message-edited' }, (payload) => {
+      handleMutationPayload({
+        ...((payload.payload || {}) as Record<string, unknown>),
+        action: 'edit',
+      });
+    })
+    .on('broadcast', { event: 'message-deleted-for-everyone' }, (payload) => {
+      handleMutationPayload({
+        ...((payload.payload || {}) as Record<string, unknown>),
+        action: 'delete_for_everyone',
+      });
+    })
     .subscribe();
 
   return () => {
@@ -1973,6 +2421,205 @@ export function subscribeAllUserMessagesFromSupabase(
   };
 }
 
+type GlobalPresenceSnapshot = {
+  onlineUids: string[];
+  lastSeenByUid: Record<string, number>;
+};
+
+type GlobalPresenceListener = (state: GlobalPresenceSnapshot) => void;
+
+let sharedGlobalPresenceChannel: RealtimeChannel | null = null;
+let sharedGlobalPresenceSubscribed = false;
+let sharedGlobalPresenceKey = '';
+let sharedGlobalPresenceTracked: { uid: string; showOnline: boolean } | null = null;
+const sharedGlobalPresenceOnlineSet = new Set<string>();
+const sharedGlobalPresenceLastSeenMap: Record<string, number> = {};
+const sharedGlobalPresenceListeners = new Set<GlobalPresenceListener>();
+
+function buildGlobalPresenceSnapshot(): GlobalPresenceSnapshot {
+  return {
+    onlineUids: Array.from(sharedGlobalPresenceOnlineSet),
+    lastSeenByUid: { ...sharedGlobalPresenceLastSeenMap },
+  };
+}
+
+function notifyGlobalPresenceListeners(): void {
+  const snapshot = buildGlobalPresenceSnapshot();
+  sharedGlobalPresenceListeners.forEach((listener) => {
+    try {
+      listener(snapshot);
+    } catch {
+      // Non-fatal listener error
+    }
+  });
+}
+
+function syncSharedGlobalPresenceState(ch: RealtimeChannel): void {
+  try {
+    const rawState = ch.presenceState() as Record<
+      string,
+      Array<{ uid?: string; showOnline?: boolean; ts?: number; online_at?: string }>
+    >;
+    const nextOnline = new Set<string>();
+    const now = Date.now();
+    for (const [key, metas] of Object.entries(rawState || {})) {
+      if (!Array.isArray(metas) || metas.length === 0) continue;
+      const visibleMeta = metas.find((m) => m && m.showOnline !== false);
+      if (visibleMeta) {
+        const resolvedUid = String(visibleMeta.uid || key).trim();
+        if (resolvedUid) {
+          nextOnline.add(resolvedUid);
+          sharedGlobalPresenceLastSeenMap[resolvedUid] = now;
+        }
+      }
+    }
+    for (const prevUid of sharedGlobalPresenceOnlineSet) {
+      if (!nextOnline.has(prevUid)) {
+        sharedGlobalPresenceLastSeenMap[prevUid] = now;
+      }
+    }
+    sharedGlobalPresenceOnlineSet.clear();
+    nextOnline.forEach((id) => sharedGlobalPresenceOnlineSet.add(id));
+    notifyGlobalPresenceListeners();
+  } catch {
+    // Non-fatal
+  }
+}
+
+function applySharedGlobalPresenceTrack(ch: RealtimeChannel): void {
+  const target = sharedGlobalPresenceTracked;
+  if (!target || !target.uid || target.uid === 'pkchat_local_user') return;
+  if (target.showOnline) {
+    void ch
+      .track({
+        uid: target.uid,
+        online: true,
+        showOnline: true,
+        ts: Date.now(),
+        online_at: new Date().toISOString(),
+      })
+      .catch(() => {});
+  } else {
+    void ch.untrack().catch(() => {});
+  }
+}
+
+function ensureSharedGlobalPresenceChannel(preferredKey?: string): RealtimeChannel | null {
+  const client = getSupabaseClient();
+  const cleanKey = String(preferredKey || '').trim();
+
+  if (sharedGlobalPresenceChannel) {
+    return sharedGlobalPresenceChannel;
+  }
+
+  // Remove any stale orphaned channel on the same topic before attaching callbacks
+  try {
+    const existingChannels = client.getChannels?.() || [];
+    for (const existing of existingChannels) {
+      if (
+        existing &&
+        (existing.topic === 'realtime:pkchat:presence:global' ||
+          existing.topic === 'pkchat:presence:global')
+      ) {
+        void client.removeChannel(existing);
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  sharedGlobalPresenceKey =
+    cleanKey && cleanKey !== 'pkchat_local_user'
+      ? cleanKey
+      : `viewer_${Math.random().toString(36).slice(2, 8)}`;
+  sharedGlobalPresenceSubscribed = false;
+
+  const ch = client.channel('pkchat:presence:global', {
+    config: { presence: { key: sharedGlobalPresenceKey } },
+  });
+  sharedGlobalPresenceChannel = ch;
+
+  ch.on('presence', { event: 'sync' }, () => {
+    syncSharedGlobalPresenceState(ch);
+  })
+    .on('presence', { event: 'join' }, () => {
+      syncSharedGlobalPresenceState(ch);
+    })
+    .on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
+      const now = Date.now();
+      if (key) sharedGlobalPresenceLastSeenMap[String(key).trim()] = now;
+      if (Array.isArray(leftPresences)) {
+        for (const meta of leftPresences as Array<{ uid?: string }>) {
+          if (meta?.uid) sharedGlobalPresenceLastSeenMap[String(meta.uid).trim()] = now;
+        }
+      }
+      syncSharedGlobalPresenceState(ch);
+    })
+    .subscribe((status) => {
+      if (sharedGlobalPresenceChannel !== ch) return;
+      if (status === 'SUBSCRIBED') {
+        sharedGlobalPresenceSubscribed = true;
+        applySharedGlobalPresenceTrack(ch);
+        syncSharedGlobalPresenceState(ch);
+      } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+        sharedGlobalPresenceSubscribed = false;
+        if (sharedGlobalPresenceChannel === ch) {
+          sharedGlobalPresenceChannel = null;
+        }
+      }
+    });
+
+  return ch;
+}
+
+function releaseSharedGlobalPresenceChannelIfIdle(): void {
+  if (sharedGlobalPresenceListeners.size > 0 || sharedGlobalPresenceTracked?.showOnline) return;
+  const ch = sharedGlobalPresenceChannel;
+  if (!ch) return;
+  sharedGlobalPresenceChannel = null;
+  sharedGlobalPresenceSubscribed = false;
+  sharedGlobalPresenceKey = '';
+  try {
+    void ch.untrack().catch(() => {});
+  } catch {
+    // ignore
+  }
+  try {
+    const client = getSupabaseClient();
+    void client.removeChannel(ch);
+  } catch {
+    // ignore
+  }
+}
+
+export async function trackGlobalPresenceUser(uid: string, showOnline: boolean): Promise<void> {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid || cleanUid === 'pkchat_local_user') return;
+
+  sharedGlobalPresenceTracked = { uid: cleanUid, showOnline };
+  const ch = ensureSharedGlobalPresenceChannel(cleanUid);
+  if (ch && sharedGlobalPresenceSubscribed) {
+    applySharedGlobalPresenceTrack(ch);
+  }
+  if (!showOnline) {
+    releaseSharedGlobalPresenceChannelIfIdle();
+  }
+}
+
+export function subscribeGlobalPresenceSnapshot(onChange: GlobalPresenceListener): () => void {
+  sharedGlobalPresenceListeners.add(onChange);
+  ensureSharedGlobalPresenceChannel(sharedGlobalPresenceTracked?.uid);
+  try {
+    onChange(buildGlobalPresenceSnapshot());
+  } catch {
+    // Non-fatal
+  }
+  return () => {
+    sharedGlobalPresenceListeners.delete(onChange);
+    releaseSharedGlobalPresenceChannelIfIdle();
+  };
+}
+
 export function subscribeGlobalOnlinePresenceInSupabase(
   uid: string,
   showOnline: boolean,
@@ -1981,80 +2628,31 @@ export function subscribeGlobalOnlinePresenceInSupabase(
   const cleanUid = String(uid || '').trim();
   if (!cleanUid || cleanUid === 'pkchat_local_user') return () => {};
 
-  const client = getSupabaseClient();
-  const lastSeenMap: Record<string, number> = {};
-
-  const emitSnapshot = (ch: RealtimeChannel) => {
-    try {
-      const rawState = ch.presenceState() as Record<
-        string,
-        Array<{ uid?: string; showOnline?: boolean; ts?: number }>
-      >;
-      const onlineSet = new Set<string>();
-      for (const [key, metas] of Object.entries(rawState || {})) {
-        if (!Array.isArray(metas) || metas.length === 0) continue;
-        const visibleMeta = metas.find((m) => m && m.showOnline !== false);
-        if (visibleMeta) {
-          onlineSet.add(String(visibleMeta.uid || key).trim());
-        }
-      }
-      onChange({
-        onlineUids: Array.from(onlineSet),
-        lastSeenByUid: { ...lastSeenMap },
-      });
-    } catch {
-      // Non-fatal
-    }
-  };
-
-  const presenceChannel = client
-    .channel('pkchat:presence:global', {
-      config: { presence: { key: cleanUid } },
-    })
-    .on('presence', { event: 'sync' }, () => {
-      emitSnapshot(presenceChannel);
-    })
-    .on('presence', { event: 'join' }, () => {
-      emitSnapshot(presenceChannel);
-    })
-    .on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
-      const now = Date.now();
-      if (key) lastSeenMap[String(key).trim()] = now;
-      if (Array.isArray(leftPresences)) {
-        for (const meta of leftPresences as Array<{ uid?: string }>) {
-          if (meta?.uid) lastSeenMap[String(meta.uid).trim()] = now;
-        }
-      }
-      emitSnapshot(presenceChannel);
-    })
-    .subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        if (showOnline) {
-          void presenceChannel
-            .track({
-              uid: cleanUid,
-              online: true,
-              showOnline: true,
-              ts: Date.now(),
-            })
-            .catch(() => {});
-        } else {
-          void presenceChannel.untrack().catch(() => {});
-        }
-      }
-    });
+  sharedGlobalPresenceTracked = { uid: cleanUid, showOnline };
+  sharedGlobalPresenceListeners.add(onChange);
+  const ch = ensureSharedGlobalPresenceChannel(cleanUid);
+  if (ch && sharedGlobalPresenceSubscribed) {
+    applySharedGlobalPresenceTrack(ch);
+  }
+  try {
+    onChange(buildGlobalPresenceSnapshot());
+  } catch {
+    // Non-fatal
+  }
 
   return () => {
-    try {
-      void presenceChannel.untrack().catch(() => {});
-    } catch {
-      // ignore
+    sharedGlobalPresenceListeners.delete(onChange);
+    if (sharedGlobalPresenceTracked?.uid === cleanUid) {
+      sharedGlobalPresenceTracked = { uid: cleanUid, showOnline: false };
+      if (sharedGlobalPresenceChannel && sharedGlobalPresenceSubscribed) {
+        try {
+          void sharedGlobalPresenceChannel.untrack().catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
     }
-    try {
-      void client.removeChannel(presenceChannel);
-    } catch {
-      // ignore
-    }
+    releaseSharedGlobalPresenceChannelIfIdle();
   };
 }
 

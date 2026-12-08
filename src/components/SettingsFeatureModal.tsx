@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   AtSign,
@@ -6,6 +6,7 @@ import {
   Calendar,
   Check,
   Database,
+  Download,
   Globe,
   HelpCircle,
   Laptop,
@@ -19,6 +20,7 @@ import {
   ShoppingBag,
   Star,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -28,6 +30,12 @@ import {
   runPkChatSystemSelfTest,
   type SystemSelfTestReport,
 } from '../lib/systemSelfTest';
+import {
+  downloadLocalBackupFile,
+  getLastBackupMeta,
+  restoreFromBackupBundle,
+  type PkBackupMeta,
+} from '../lib/backupRestore';
 
 export type SettingsFeaturePanelId =
   | 'reserve_username'
@@ -245,6 +253,56 @@ export function SettingsFeatureModal({
     readJsonStorage(`${storagePrefix}chat_font_size`, 'medium')
   );
   const [chatPrefsSaved, setChatPrefsSaved] = useState(false);
+
+  // Step 5: Backup & Restore (messages, voice notes, and call logs — zero duplicates)
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [backupRestoreNotice, setBackupRestoreNotice] = useState<string | null>(null);
+  const [backupRestoreError, setBackupRestoreError] = useState<string | null>(null);
+  const [lastBackupMeta, setLastBackupMeta] = useState<PkBackupMeta | null>(() => getLastBackupMeta());
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExportLocalBackup = async () => {
+    setBackupBusy(true);
+    setBackupRestoreError(null);
+    setBackupRestoreNotice(null);
+    try {
+      const bundle = await downloadLocalBackupFile({ ownerUid: uid });
+      setLastBackupMeta(getLastBackupMeta());
+      setBackupRestoreNotice(
+        `Backup exported cleanly: ${bundle.counts.messages} messages (${bundle.counts.voiceNotes} voice notes) & ${bundle.counts.calls} call logs.`
+      );
+    } catch {
+      setBackupRestoreError('Unable to export backup right now. Please try again.');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setRestoreBusy(true);
+    setBackupRestoreError(null);
+    setBackupRestoreNotice(null);
+    try {
+      const text = await file.text();
+      const summary = await restoreFromBackupBundle(text);
+      if (!summary.ok) {
+        setBackupRestoreError('Please choose a valid PK Chat backup (.json) file.');
+      } else {
+        const skippedTotal = summary.skippedExistingMessages + summary.skippedExistingCalls;
+        setBackupRestoreNotice(
+          `Restored ${summary.restoredMessages} messages (${summary.restoredVoiceNotes} voice notes) & ${summary.restoredCalls} call logs · Skipped ${skippedTotal} existing records (0 duplicates).`
+        );
+      }
+    } catch {
+      setBackupRestoreError('Could not read the selected backup file.');
+    } finally {
+      setRestoreBusy(false);
+    }
+  };
 
   // 10. Storage & Data Auto-download toggles
   const [mobileAutoPhoto, setMobileAutoPhoto] = useState<boolean>(() =>
@@ -1203,6 +1261,59 @@ export function SettingsFeatureModal({
                 {chatPrefsSaved && (
                   <p className="text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8]">
                     Chat preferences saved!
+                  </p>
+                )}
+              </div>
+              <div className="p-4 rounded-2xl pk-marble-surface space-y-3">
+                <div className="flex items-center gap-2 font-bold text-[#0284C7] dark:text-[#38BDF8]">
+                  <Database className="w-4 h-4" />
+                  <span>Chat, Voice Notes &amp; Call Log Backup</span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Export your local messages, voice notes, and call history cleanly. Restoring matches unique record IDs so existing records on your device are never duplicated.
+                </p>
+                {lastBackupMeta && (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Last backup: {formatSafeDate(lastBackupMeta.lastBackupAt, lastBackupMeta.lastBackupAt)} ·{' '}
+                    {lastBackupMeta.messagesCount} msgs ({lastBackupMeta.voiceNotesCount} voice) ·{' '}
+                    {lastBackupMeta.callsCount} calls
+                  </p>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={backupBusy || restoreBusy}
+                    onClick={() => void handleExportLocalBackup()}
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#0284C7] hover:bg-[#0369A1] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{backupBusy ? 'Exporting...' : 'Backup Now'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={backupBusy || restoreBusy}
+                    onClick={() => restoreInputRef.current?.click()}
+                    className="w-full py-2.5 px-3 rounded-xl bg-white/85 dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-slate-800 disabled:opacity-60 text-[#0284C7] dark:text-[#38BDF8] border border-[#7dd3fc]/80 dark:border-slate-700 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{restoreBusy ? 'Restoring...' : 'Restore Backup'}</span>
+                  </button>
+                </div>
+                <input
+                  ref={restoreInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => void handleRestoreBackupFile(e)}
+                />
+                {backupRestoreNotice && (
+                  <p className="text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8]">
+                    {backupRestoreNotice}
+                  </p>
+                )}
+                {backupRestoreError && (
+                  <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                    {backupRestoreError}
                   </p>
                 )}
               </div>
