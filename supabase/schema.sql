@@ -1,17 +1,19 @@
--- Unified PK Chat / PKZ Complete Supabase Schema (Project: pkchat calls / qhyicdzlwtfhpaeglxfs)
--- Tables:
---   public.profiles, public.user_profiles, public.messages, public.statuses, public.status_likes,
+-- Unified PK Chat (com.pkset.app) Complete Supabase Schema
+-- Tables & Views:
+--   public.profiles, public.eye_verification, public.public_profiles (view),
+--   public.user_profiles, public.messages, public.statuses, public.status_likes,
 --   public.calls, public.rooms, public.live_classes, public.live_class_participants,
 --   public.live_class_messages, public.disaster_alerts, public.sos_alerts,
 --   public.live_locations, public.scheduled_messages
--- Storage Buckets: chat-media, statuses, voice-messages
+-- Private Storage Buckets (public = false):
+--   eye-verification, profile-photos, chat-media, voice-messages, statuses
 -- 100% Idempotent & Type-Safe:
 --   - Safe to run repeatedly on fresh or pre-existing Supabase databases without losing any data.
 --   - Uses CREATE TABLE IF NOT EXISTS + ALTER TABLE IF EXISTS ... ADD COLUMN IF NOT EXISTS.
 --   - Uses ::text casts in all RLS policies & joins so uuid = text errors never occur.
 
 -- ============================================================================
--- 1. public.profiles (Email OTP, Display Name, Phone, Photo, Last Seen)
+-- 1. public.profiles (Owner-Only Core Profile — Zero Biometric Columns)
 -- ============================================================================
 create table if not exists public.profiles (
   id text primary key,
@@ -25,8 +27,6 @@ create table if not exists public.profiles (
   avatar_url text,
   iris_verified boolean not null default false,
   eye_verified boolean not null default false,
-  eye_photo_url text,
-  eye_descriptor jsonb,
   photo_verified_at timestamptz,
   verification_metadata jsonb not null default '{}'::jsonb,
   about text,
@@ -52,8 +52,6 @@ alter table if exists public.profiles add column if not exists detected_country 
 alter table if exists public.profiles add column if not exists avatar_url text;
 alter table if exists public.profiles add column if not exists iris_verified boolean not null default false;
 alter table if exists public.profiles add column if not exists eye_verified boolean not null default false;
-alter table if exists public.profiles add column if not exists eye_photo_url text;
-alter table if exists public.profiles add column if not exists eye_descriptor jsonb;
 alter table if exists public.profiles add column if not exists photo_verified_at timestamptz;
 alter table if exists public.profiles add column if not exists verification_metadata jsonb not null default '{}'::jsonb;
 alter table if exists public.profiles add column if not exists about text;
@@ -75,11 +73,104 @@ create index if not exists idx_profiles_last_seen on public.profiles (last_seen 
 create index if not exists idx_profiles_updated_at on public.profiles (updated_at desc);
 
 -- ============================================================================
--- 2. public.user_profiles (reconciled phone discovery directory)
+-- 1b. public.eye_verification (Dedicated Owner-Only Biometric Table)
+--     Stores eye_descriptor and private storage path (<uid>/eye.jpg) ONLY.
+-- ============================================================================
+create table if not exists public.eye_verification (
+  user_id text primary key,
+  eye_descriptor jsonb,
+  eye_photo_url text,
+  photo_verified_at timestamptz not null default now(),
+  verification_metadata jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table if exists public.eye_verification add column if not exists eye_descriptor jsonb;
+alter table if exists public.eye_verification add column if not exists eye_photo_url text;
+alter table if exists public.eye_verification add column if not exists photo_verified_at timestamptz not null default now();
+alter table if exists public.eye_verification add column if not exists verification_metadata jsonb not null default '{}'::jsonb;
+alter table if exists public.eye_verification add column if not exists created_at timestamptz not null default now();
+alter table if exists public.eye_verification add column if not exists updated_at timestamptz not null default now();
+
+-- Idempotent migration: move any legacy profiles.eye_descriptor / eye_photo_url into public.eye_verification,
+-- then drop both sensitive biometric columns from public.profiles.
+do $$
+declare
+  has_eye_desc boolean;
+  has_eye_photo boolean;
+begin
+  select exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'eye_descriptor'
+  ) into has_eye_desc;
+
+  select exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'profiles' and column_name = 'eye_photo_url'
+  ) into has_eye_photo;
+
+  if has_eye_desc and has_eye_photo then
+    execute $mig$
+      insert into public.eye_verification (user_id, eye_descriptor, eye_photo_url, photo_verified_at, updated_at)
+      select
+        p.id::text,
+        p.eye_descriptor,
+        case
+          when p.eye_photo_url is not null and p.eye_photo_url not like 'http%' and p.eye_photo_url not like 'data:%'
+            then p.eye_photo_url
+          else p.id::text || '/eye.jpg'
+        end,
+        coalesce(p.photo_verified_at, p.updated_at, now()),
+        now()
+      from public.profiles p
+      where p.eye_descriptor is not null or p.eye_photo_url is not null
+      on conflict (user_id) do update
+        set eye_descriptor = coalesce(excluded.eye_descriptor, public.eye_verification.eye_descriptor),
+            eye_photo_url = coalesce(excluded.eye_photo_url, public.eye_verification.eye_photo_url),
+            photo_verified_at = coalesce(excluded.photo_verified_at, public.eye_verification.photo_verified_at),
+            updated_at = now();
+    $mig$;
+  end if;
+
+  if has_eye_desc then
+    alter table public.profiles drop column if exists eye_descriptor;
+  end if;
+  if has_eye_photo then
+    alter table public.profiles drop column if exists eye_photo_url;
+  end if;
+end
+$$;
+
+create index if not exists idx_eye_verification_updated_at
+  on public.eye_verification (updated_at desc);
+
+-- ============================================================================
+-- 1c. public.public_profiles (Safe Non-Owner Projection View)
+--     Exposes ONLY id, display_name, avatar_url, about, last_seen (NO email, phone, eye_*).
+-- ============================================================================
+drop view if exists public.public_profiles;
+create view public.public_profiles
+  with (security_invoker = false)
+as
+select
+  p.id,
+  p.display_name,
+  p.avatar_url,
+  p.about,
+  p.last_seen
+from public.profiles p
+where coalesce(p.discoverable, true) = true
+   or p.id::text = auth.uid()::text;
+
+revoke all on public.public_profiles from public, anon;
+grant select on public.public_profiles to authenticated;
+
+-- ============================================================================
+-- 2. public.user_profiles (Owner-Only Phone Profile — Zero Email Column)
 -- ============================================================================
 create table if not exists public.user_profiles (
   uid text primary key,
-  email text,
   phone_number text,
   full_name text not null default 'PK Chat User',
   country text default 'Sri Lanka',
@@ -92,7 +183,7 @@ create table if not exists public.user_profiles (
   updated_at timestamptz not null default now()
 );
 
-alter table if exists public.user_profiles add column if not exists email text;
+alter table if exists public.user_profiles drop column if exists email;
 alter table if exists public.user_profiles add column if not exists phone_number text;
 alter table if exists public.user_profiles add column if not exists full_name text not null default 'PK Chat User';
 alter table if exists public.user_profiles add column if not exists country text default 'Sri Lanka';
@@ -106,6 +197,56 @@ alter table if exists public.user_profiles add column if not exists updated_at t
 
 create index if not exists idx_user_profiles_phone_discoverable on public.user_profiles (phone_number, discoverable);
 create index if not exists idx_user_profiles_updated_at on public.user_profiles (updated_at desc);
+
+-- ============================================================================
+-- 2b. SECURITY DEFINER RPC: public.find_user_by_phone
+--     Returns ONLY matching user id and display_name (never email, phone, or biometrics).
+-- ============================================================================
+drop function if exists public.find_user_by_phone(text);
+create or replace function public.find_user_by_phone(search_phone text)
+returns table (
+  id text,
+  display_name text
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  normalized_phone text;
+begin
+  if auth.uid() is null then
+    return;
+  end if;
+
+  normalized_phone := regexp_replace(coalesce(search_phone, ''), '[^0-9+]', '', 'g');
+  if length(normalized_phone) < 7 then
+    return;
+  end if;
+
+  return query
+  select
+    p.id::text as id,
+    coalesce(nullif(btrim(p.display_name), ''), nullif(btrim(p.full_name), ''), 'PK Chat User')::text as display_name
+  from public.profiles p
+  where coalesce(p.discoverable, true) = true
+    and (
+      regexp_replace(coalesce(p.phone_number, ''), '[^0-9+]', '', 'g') = normalized_phone
+      or regexp_replace(coalesce(p.phone, ''), '[^0-9+]', '', 'g') = normalized_phone
+    )
+  union
+  select
+    up.uid::text as id,
+    coalesce(nullif(btrim(up.full_name), ''), 'PK Chat User')::text as display_name
+  from public.user_profiles up
+  where coalesce(up.discoverable, true) = true
+    and regexp_replace(coalesce(up.phone_number, ''), '[^0-9+]', '', 'g') = normalized_phone
+  limit 1;
+end;
+$$;
+
+revoke all on function public.find_user_by_phone(text) from public, anon;
+grant execute on function public.find_user_by_phone(text) to authenticated;
 
 -- ============================================================================
 -- 3. public.messages (Direct & Group Chats, Emojis, Voice, Media, Live Location, Receipts)
@@ -481,6 +622,67 @@ create index if not exists idx_disaster_alerts_updated_at
   on public.disaster_alerts (updated_at desc);
 
 -- ============================================================================
+-- 6b2. public.verified_alerts (PK Global Alert Official — Live Realtime Feed)
+-- ============================================================================
+create table if not exists public.verified_alerts (
+  id text primary key default gen_random_uuid()::text,
+  title text not null,
+  message text not null default '',
+  description text not null default '',
+  category text not null default 'government_emergency',
+  hazard_type text not null default 'government_emergency',
+  country text not null default 'GLOBAL',
+  country_code text,
+  region text not null default 'GLOBAL',
+  source text not null default 'Official Government Authority',
+  source_url text,
+  severity text not null default 'warning',
+  helpline text,
+  helplines jsonb,
+  latitude double precision,
+  longitude double precision,
+  is_official_verified boolean not null default false,
+  is_active boolean not null default true,
+  title_en text,
+  title_ta text,
+  title_si text,
+  description_en text,
+  description_ta text,
+  description_si text,
+  issued_at timestamptz not null default now(),
+  expires_at timestamptz,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table if exists public.verified_alerts add column if not exists title text not null default '';
+alter table if exists public.verified_alerts add column if not exists message text not null default '';
+alter table if exists public.verified_alerts add column if not exists description text not null default '';
+alter table if exists public.verified_alerts add column if not exists category text not null default 'government_emergency';
+alter table if exists public.verified_alerts add column if not exists hazard_type text not null default 'government_emergency';
+alter table if exists public.verified_alerts add column if not exists country text not null default 'GLOBAL';
+alter table if exists public.verified_alerts add column if not exists country_code text;
+alter table if exists public.verified_alerts add column if not exists region text not null default 'GLOBAL';
+alter table if exists public.verified_alerts add column if not exists source text not null default 'Official Government Authority';
+alter table if exists public.verified_alerts add column if not exists source_url text;
+alter table if exists public.verified_alerts add column if not exists severity text not null default 'warning';
+alter table if exists public.verified_alerts add column if not exists helpline text;
+alter table if exists public.verified_alerts add column if not exists helplines jsonb;
+alter table if exists public.verified_alerts add column if not exists latitude double precision;
+alter table if exists public.verified_alerts add column if not exists longitude double precision;
+alter table if exists public.verified_alerts add column if not exists is_official_verified boolean not null default false;
+alter table if exists public.verified_alerts add column if not exists is_active boolean not null default true;
+alter table if exists public.verified_alerts add column if not exists issued_at timestamptz not null default now();
+alter table if exists public.verified_alerts add column if not exists expires_at timestamptz;
+alter table if exists public.verified_alerts add column if not exists created_at timestamptz not null default now();
+alter table if exists public.verified_alerts add column if not exists updated_at timestamptz not null default now();
+
+create index if not exists idx_verified_alerts_official_created_at
+  on public.verified_alerts (is_official_verified, created_at asc);
+create index if not exists idx_verified_alerts_country
+  on public.verified_alerts (country);
+
+-- ============================================================================
 -- 6c. public.sos_alerts (Personal SOS Live Location & Emergency Call Log)
 -- ============================================================================
 create table if not exists public.sos_alerts (
@@ -496,7 +698,7 @@ create table if not exists public.sos_alerts (
   status text not null default 'active',
   share_live_location boolean not null default true,
   emergency_number_dialed text,
-  expires_at timestamptz default (now() + interval '5 hours'),
+  expires_at timestamptz default (now() + interval '8 hours'),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -512,7 +714,7 @@ alter table if exists public.sos_alerts add column if not exists note text not n
 alter table if exists public.sos_alerts add column if not exists status text not null default 'active';
 alter table if exists public.sos_alerts add column if not exists share_live_location boolean not null default true;
 alter table if exists public.sos_alerts add column if not exists emergency_number_dialed text;
-alter table if exists public.sos_alerts add column if not exists expires_at timestamptz default (now() + interval '5 hours');
+alter table if exists public.sos_alerts add column if not exists expires_at timestamptz default (now() + interval '8 hours');
 alter table if exists public.sos_alerts add column if not exists created_at timestamptz not null default now();
 alter table if exists public.sos_alerts add column if not exists updated_at timestamptz not null default now();
 
@@ -527,6 +729,7 @@ create table if not exists public.live_locations (
   user_id text not null,
   user_name text not null default 'PK Chat User',
   chat_id text,
+  shared_with text[] not null default '{}',
   latitude double precision not null,
   longitude double precision not null,
   accuracy_meters integer,
@@ -541,6 +744,7 @@ create table if not exists public.live_locations (
 alter table if exists public.live_locations add column if not exists user_id text not null default '';
 alter table if exists public.live_locations add column if not exists user_name text not null default 'PK Chat User';
 alter table if exists public.live_locations add column if not exists chat_id text;
+alter table if exists public.live_locations add column if not exists shared_with text[] not null default '{}';
 alter table if exists public.live_locations add column if not exists latitude double precision not null default 0;
 alter table if exists public.live_locations add column if not exists longitude double precision not null default 0;
 alter table if exists public.live_locations add column if not exists accuracy_meters integer;
@@ -555,6 +759,8 @@ create index if not exists idx_live_locations_chat_active_expires
   on public.live_locations (chat_id, is_active, expires_at);
 create index if not exists idx_live_locations_user_updated
   on public.live_locations (user_id, updated_at desc);
+create index if not exists idx_live_locations_shared_with
+  on public.live_locations using gin (shared_with);
 
 -- ============================================================================
 -- 6e. public.scheduled_messages (Scheduled Greetings & Timed Messages)
@@ -612,6 +818,11 @@ create trigger trg_profiles_updated_at
   before update on public.profiles
   for each row execute function public.update_updated_at_column();
 
+drop trigger if exists trg_eye_verification_updated_at on public.eye_verification;
+create trigger trg_eye_verification_updated_at
+  before update on public.eye_verification
+  for each row execute function public.update_updated_at_column();
+
 drop trigger if exists trg_user_profiles_updated_at on public.user_profiles;
 create trigger trg_user_profiles_updated_at
   before update on public.user_profiles
@@ -662,6 +873,11 @@ create trigger trg_disaster_alerts_updated_at
   before update on public.disaster_alerts
   for each row execute function public.update_updated_at_column();
 
+drop trigger if exists trg_verified_alerts_updated_at on public.verified_alerts;
+create trigger trg_verified_alerts_updated_at
+  before update on public.verified_alerts
+  for each row execute function public.update_updated_at_column();
+
 drop trigger if exists trg_sos_alerts_updated_at on public.sos_alerts;
 create trigger trg_sos_alerts_updated_at
   before update on public.sos_alerts
@@ -682,6 +898,7 @@ create trigger trg_scheduled_messages_updated_at
 --    (Every comparison uses ::text casts so uuid = text errors never occur)
 -- ============================================================================
 alter table public.profiles enable row level security;
+alter table public.eye_verification enable row level security;
 alter table public.user_profiles enable row level security;
 alter table public.messages enable row level security;
 alter table public.statuses enable row level security;
@@ -692,16 +909,18 @@ alter table public.live_classes enable row level security;
 alter table public.live_class_participants enable row level security;
 alter table public.live_class_messages enable row level security;
 alter table public.disaster_alerts enable row level security;
+alter table public.verified_alerts enable row level security;
 alter table public.sos_alerts enable row level security;
 alter table public.live_locations enable row level security;
 alter table public.scheduled_messages enable row level security;
 
--- profiles
+-- profiles (owner-only SELECT/INSERT/UPDATE/DELETE; non-owners read safe public.public_profiles view)
 drop policy if exists "profiles_select_authenticated" on public.profiles;
-create policy "profiles_select_authenticated"
+drop policy if exists "profiles_select_own" on public.profiles;
+create policy "profiles_select_own"
   on public.profiles for select
   to authenticated
-  using (auth.uid()::text = id::text or discoverable = true);
+  using (auth.uid()::text = id::text);
 
 drop policy if exists "profiles_insert_own" on public.profiles;
 create policy "profiles_insert_own"
@@ -722,12 +941,39 @@ create policy "profiles_delete_own"
   to authenticated
   using (auth.uid()::text = id::text);
 
--- user_profiles
+-- eye_verification (strict owner-only RLS for SELECT, INSERT, UPDATE, DELETE)
+drop policy if exists "eye_verification_select_own" on public.eye_verification;
+create policy "eye_verification_select_own"
+  on public.eye_verification for select
+  to authenticated
+  using (auth.uid()::text = user_id::text);
+
+drop policy if exists "eye_verification_insert_own" on public.eye_verification;
+create policy "eye_verification_insert_own"
+  on public.eye_verification for insert
+  to authenticated
+  with check (auth.uid()::text = user_id::text);
+
+drop policy if exists "eye_verification_update_own" on public.eye_verification;
+create policy "eye_verification_update_own"
+  on public.eye_verification for update
+  to authenticated
+  using (auth.uid()::text = user_id::text)
+  with check (auth.uid()::text = user_id::text);
+
+drop policy if exists "eye_verification_delete_own" on public.eye_verification;
+create policy "eye_verification_delete_own"
+  on public.eye_verification for delete
+  to authenticated
+  using (auth.uid()::text = user_id::text);
+
+-- user_profiles (strict owner-only RLS; phone discovery uses SECURITY DEFINER RPC find_user_by_phone)
 drop policy if exists "user_profiles_select_discoverable" on public.user_profiles;
-create policy "user_profiles_select_discoverable"
+drop policy if exists "user_profiles_select_own" on public.user_profiles;
+create policy "user_profiles_select_own"
   on public.user_profiles for select
   to authenticated
-  using (auth.uid()::text = uid::text or discoverable = true);
+  using (auth.uid()::text = uid::text);
 
 drop policy if exists "user_profiles_insert_own" on public.user_profiles;
 create policy "user_profiles_insert_own"
@@ -780,7 +1026,8 @@ create policy "messages_delete_sender"
   to authenticated
   using (auth.uid()::text = sender_id::text);
 
--- statuses
+-- statuses (strict privacy_mode enforcement: contacts, selected/only_share_with, except/contacts_except;
+--           empty authorized_viewer_ids NEVER defaults to everyone)
 drop policy if exists "statuses_select_authorized" on public.statuses;
 create policy "statuses_select_authorized"
   on public.statuses for select
@@ -789,11 +1036,31 @@ create policy "statuses_select_authorized"
     auth.uid()::text = user_id::text
     or (
       expires_at > now()
-      and not (auth.uid()::text = any(excluded_viewer_ids))
+      and not (auth.uid()::text = any(coalesce(excluded_viewer_ids, '{}'::text[])))
       and (
-        cardinality(authorized_viewer_ids) = 0
-        or auth.uid()::text = any(authorized_viewer_ids)
-        or auth.uid()::text = any(allowed_viewer_ids)
+        (
+          privacy_mode = 'contacts'
+          and cardinality(coalesce(authorized_viewer_ids, '{}'::text[])) > 0
+          and auth.uid()::text = any(coalesce(authorized_viewer_ids, '{}'::text[]))
+        )
+        or (
+          privacy_mode in ('selected', 'only_share_with')
+          and (
+            (
+              cardinality(coalesce(allowed_viewer_ids, '{}'::text[])) > 0
+              and auth.uid()::text = any(coalesce(allowed_viewer_ids, '{}'::text[]))
+            )
+            or (
+              cardinality(coalesce(authorized_viewer_ids, '{}'::text[])) > 0
+              and auth.uid()::text = any(coalesce(authorized_viewer_ids, '{}'::text[]))
+            )
+          )
+        )
+        or (
+          privacy_mode in ('except', 'contacts_except')
+          and cardinality(coalesce(authorized_viewer_ids, '{}'::text[])) > 0
+          and auth.uid()::text = any(coalesce(authorized_viewer_ids, '{}'::text[]))
+        )
       )
     )
   );
@@ -812,7 +1079,32 @@ create policy "statuses_update_authorized"
     auth.uid()::text = user_id::text
     or (
       expires_at > now()
-      and not (auth.uid()::text = any(excluded_viewer_ids))
+      and not (auth.uid()::text = any(coalesce(excluded_viewer_ids, '{}'::text[])))
+      and (
+        (
+          privacy_mode = 'contacts'
+          and cardinality(coalesce(authorized_viewer_ids, '{}'::text[])) > 0
+          and auth.uid()::text = any(coalesce(authorized_viewer_ids, '{}'::text[]))
+        )
+        or (
+          privacy_mode in ('selected', 'only_share_with')
+          and (
+            (
+              cardinality(coalesce(allowed_viewer_ids, '{}'::text[])) > 0
+              and auth.uid()::text = any(coalesce(allowed_viewer_ids, '{}'::text[]))
+            )
+            or (
+              cardinality(coalesce(authorized_viewer_ids, '{}'::text[])) > 0
+              and auth.uid()::text = any(coalesce(authorized_viewer_ids, '{}'::text[]))
+            )
+          )
+        )
+        or (
+          privacy_mode in ('except', 'contacts_except')
+          and cardinality(coalesce(authorized_viewer_ids, '{}'::text[])) > 0
+          and auth.uid()::text = any(coalesce(authorized_viewer_ids, '{}'::text[]))
+        )
+      )
     )
   );
 
@@ -822,7 +1114,7 @@ create policy "statuses_delete_own"
   to authenticated
   using (auth.uid()::text = user_id::text);
 
--- status_likes (PKZ Heart Likes — owner & authorized viewers can read; user writes own like row)
+-- status_likes (PKZ Heart Likes — owner & strictly authorized status viewers can read; user writes own like row)
 drop policy if exists "status_likes_select_authorized" on public.status_likes;
 create policy "status_likes_select_authorized"
   on public.status_likes for select
@@ -836,7 +1128,32 @@ create policy "status_likes_select_authorized"
           s.user_id::text = auth.uid()::text
           or (
             s.expires_at > now()
-            and not (auth.uid()::text = any(s.excluded_viewer_ids))
+            and not (auth.uid()::text = any(coalesce(s.excluded_viewer_ids, '{}'::text[])))
+            and (
+              (
+                s.privacy_mode = 'contacts'
+                and cardinality(coalesce(s.authorized_viewer_ids, '{}'::text[])) > 0
+                and auth.uid()::text = any(coalesce(s.authorized_viewer_ids, '{}'::text[]))
+              )
+              or (
+                s.privacy_mode in ('selected', 'only_share_with')
+                and (
+                  (
+                    cardinality(coalesce(s.allowed_viewer_ids, '{}'::text[])) > 0
+                    and auth.uid()::text = any(coalesce(s.allowed_viewer_ids, '{}'::text[]))
+                  )
+                  or (
+                    cardinality(coalesce(s.authorized_viewer_ids, '{}'::text[])) > 0
+                    and auth.uid()::text = any(coalesce(s.authorized_viewer_ids, '{}'::text[]))
+                  )
+                )
+              )
+              or (
+                s.privacy_mode in ('except', 'contacts_except')
+                and cardinality(coalesce(s.authorized_viewer_ids, '{}'::text[])) > 0
+                and auth.uid()::text = any(coalesce(s.authorized_viewer_ids, '{}'::text[]))
+              )
+            )
           )
         )
     )
@@ -1050,6 +1367,17 @@ create policy "disaster_alerts_select_verified_active"
     and (expires_at is null or expires_at > now())
   );
 
+-- verified_alerts (read-only official verified alerts for PK Global Alert Official)
+drop policy if exists "verified_alerts_select_official" on public.verified_alerts;
+create policy "verified_alerts_select_official"
+  on public.verified_alerts for select
+  to anon, authenticated
+  using (
+    is_official_verified = true
+    and (is_active is null or is_active = true)
+    and (expires_at is null or expires_at > now())
+  );
+
 -- sos_alerts
 drop policy if exists "sos_alerts_select_own" on public.sos_alerts;
 create policy "sos_alerts_select_own"
@@ -1076,14 +1404,19 @@ create policy "sos_alerts_delete_own"
   to authenticated
   using (auth.uid()::text = user_id::text);
 
--- live_locations
+-- live_locations (strict owner or explicitly shared_with recipient while active & unexpired)
 drop policy if exists "live_locations_select_active" on public.live_locations;
-create policy "live_locations_select_active"
+drop policy if exists "live_locations_select_owner_or_shared" on public.live_locations;
+create policy "live_locations_select_owner_or_shared"
   on public.live_locations for select
   to authenticated
   using (
     auth.uid()::text = user_id::text
-    or (is_active = true and expires_at > now())
+    or (
+      is_active = true
+      and expires_at > now()
+      and auth.uid()::text = any(coalesce(shared_with, '{}'::text[]))
+    )
   );
 
 drop policy if exists "live_locations_insert_own" on public.live_locations;
@@ -1132,22 +1465,69 @@ create policy "scheduled_messages_delete_own"
   using (auth.uid()::text = sender_id::text);
 
 -- ============================================================================
--- 9. Storage Buckets (profile-photos, chat-media, statuses, voice-messages) & Storage RLS
---    (Uses owner::text = auth.uid()::text to prevent uuid = text mismatches)
+-- 9. Private Storage Buckets (public = false) & Strict Folder-Owner Storage RLS
+--    All 5 buckets are private; reads use createSignedUrl and writes enforce
+--    (storage.foldername(name))[1] = auth.uid()::text.
 -- ============================================================================
 insert into storage.buckets (id, name, public)
 values
-  ('profile-photos', 'profile-photos', true),
-  ('chat-media', 'chat-media', true),
-  ('statuses', 'statuses', true),
-  ('voice-messages', 'voice-messages', true)
-on conflict (id) do nothing;
+  ('eye-verification', 'eye-verification', false),
+  ('profile-photos', 'profile-photos', false),
+  ('chat-media', 'chat-media', false),
+  ('voice-messages', 'voice-messages', false),
+  ('statuses', 'statuses', false)
+on conflict (id) do update
+  set public = false;
 
+-- Dedicated strict owner-only policies for private `eye-verification` bucket (<uid>/eye.jpg)
+drop policy if exists "pkchat_eye_verification_select_own" on storage.objects;
+create policy "pkchat_eye_verification_select_own"
+  on storage.objects for select
+  to authenticated
+  using (
+    bucket_id = 'eye-verification'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "pkchat_eye_verification_insert_own" on storage.objects;
+create policy "pkchat_eye_verification_insert_own"
+  on storage.objects for insert
+  to authenticated
+  with check (
+    bucket_id = 'eye-verification'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "pkchat_eye_verification_update_own" on storage.objects;
+create policy "pkchat_eye_verification_update_own"
+  on storage.objects for update
+  to authenticated
+  using (
+    bucket_id = 'eye-verification'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id = 'eye-verification'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+drop policy if exists "pkchat_eye_verification_delete_own" on storage.objects;
+create policy "pkchat_eye_verification_delete_own"
+  on storage.objects for delete
+  to authenticated
+  using (
+    bucket_id = 'eye-verification'
+    and (storage.foldername(name))[1] = auth.uid()::text
+  );
+
+-- Private app media buckets (profile-photos, chat-media, statuses, voice-messages)
 drop policy if exists "pkchat_storage_select_authorized" on storage.objects;
 create policy "pkchat_storage_select_authorized"
   on storage.objects for select
   to authenticated
-  using (bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages'));
+  using (
+    bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
+  );
 
 drop policy if exists "pkchat_storage_insert_own" on storage.objects;
 create policy "pkchat_storage_insert_own"
@@ -1155,12 +1535,7 @@ create policy "pkchat_storage_insert_own"
   to authenticated
   with check (
     bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
-    and (
-      owner::text = auth.uid()::text
-      or name like ('%/' || auth.uid()::text || '/%')
-      or name like ('status_' || auth.uid()::text || '/%')
-      or name like ('profiles/' || auth.uid()::text || '/%')
-    )
+    and (storage.foldername(name))[1] = auth.uid()::text
   );
 
 drop policy if exists "pkchat_storage_update_own" on storage.objects;
@@ -1169,12 +1544,11 @@ create policy "pkchat_storage_update_own"
   to authenticated
   using (
     bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
-    and (
-      owner::text = auth.uid()::text
-      or name like ('%/' || auth.uid()::text || '/%')
-      or name like ('status_' || auth.uid()::text || '/%')
-      or name like ('profiles/' || auth.uid()::text || '/%')
-    )
+    and (storage.foldername(name))[1] = auth.uid()::text
+  )
+  with check (
+    bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
+    and (storage.foldername(name))[1] = auth.uid()::text
   );
 
 drop policy if exists "pkchat_storage_delete_own" on storage.objects;
@@ -1183,12 +1557,7 @@ create policy "pkchat_storage_delete_own"
   to authenticated
   using (
     bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
-    and (
-      owner::text = auth.uid()::text
-      or name like ('%/' || auth.uid()::text || '/%')
-      or name like ('status_' || auth.uid()::text || '/%')
-      or name like ('profiles/' || auth.uid()::text || '/%')
-    )
+    and (storage.foldername(name))[1] = auth.uid()::text
   );
 
 -- ============================================================================
@@ -1210,6 +1579,7 @@ begin
       'live_class_participants',
       'live_class_messages',
       'disaster_alerts',
+      'verified_alerts',
       'sos_alerts',
       'live_locations',
       'scheduled_messages'

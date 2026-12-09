@@ -85,7 +85,6 @@ import {
 import {
   PK_APP_EXPERIENCE,
   PKSoundEngine,
-  loginWithFirebasePhoneOrEmail,
   pkSound,
 } from '../src/lib/pkExperienceController';
 import {
@@ -3111,63 +3110,14 @@ async function main() {
       pkSound.stopRingtone();
     }
 
-    // 4. Safe Firebase login controller tests
-    const notReadyRes = await loginWithFirebasePhoneOrEmail({
-      authInstance: null,
-      signInFn: async () => ({ uid: 'u1' }),
-      credential: {},
-    });
-    assert.equal(notReadyRes.ok, false);
-    if (!notReadyRes.ok) {
-      assert.equal(notReadyRes.code, 'FIREBASE_NOT_READY');
-    }
-
-    const badFnRes = await loginWithFirebasePhoneOrEmail({
-      authInstance: { app: 'mock' },
-      signInFn: null,
-      credential: {},
-    });
-    assert.equal(badFnRes.ok, false);
-    if (!badFnRes.ok) {
-      assert.equal(badFnRes.code, 'FIREBASE_NOT_READY');
-    }
-
-    const successRes = await loginWithFirebasePhoneOrEmail({
-      authInstance: { app: 'mock' },
-      signInFn: async (_auth, cred: { email: string }) => ({ uid: 'uid_ok', email: cred.email }),
-      credential: { email: 'user@example.com' },
-    });
-    assert.equal(successRes.ok, true);
-    if (successRes.ok) {
-      assert.equal(successRes.language, 'en');
-      assert.deepEqual(successRes.user, { uid: 'uid_ok', email: 'user@example.com' });
-    }
-
-    const errRes = await loginWithFirebasePhoneOrEmail({
-      authInstance: { app: 'mock' },
-      signInFn: async () => {
-        const error = new Error('Popup closed by user') as Error & { code?: string };
-        error.code = 'auth/popup-closed-by-user';
-        throw error;
-      },
-      credential: {},
-    });
-    assert.equal(errRes.ok, false);
-    if (!errRes.ok) {
-      assert.equal(errRes.code, 'auth/popup-closed-by-user');
-      assert.equal(errRes.message, 'Popup closed by user');
-    }
-
-    // Verify re-exports in audioTones.ts, firebase.ts, and integration in PkChatContext.tsx / OnboardingFlow.tsx
+    // 4. Verify PK sound engine & default English experience wiring (100% Supabase, zero Firebase)
     const audioTonesSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/audioTones.ts'), 'utf8');
-    const firebaseSrc = fs.readFileSync(path.join(process.cwd(), 'src/lib/firebase.ts'), 'utf8');
     const pkCtxSrc = fs.readFileSync(path.join(process.cwd(), 'src/context/PkChatContext.tsx'), 'utf8');
     const onboardingSrc = fs.readFileSync(path.join(process.cwd(), 'src/components/OnboardingFlow.tsx'), 'utf8');
     assert.ok(audioTonesSrc.includes('pk_signature_ring_v2'));
     assert.ok(audioTonesSrc.includes('pk_signature_notify_v2'));
     assert.ok(audioTonesSrc.includes('pkSound.stopRingtone()'));
-    assert.ok(firebaseSrc.includes('loginWithFirebasePhoneOrEmail'));
-    assert.ok(pkCtxSrc.includes('loginWithFirebasePhoneOrEmail'));
+    assert.equal(fs.existsSync(path.join(process.cwd(), 'src/lib/firebase.ts')), false);
     assert.ok(pkCtxSrc.includes('PK_APP_EXPERIENCE.defaultLanguage'));
     assert.ok(onboardingSrc.includes('PK_APP_EXPERIENCE.defaultLanguage'));
   });
@@ -4376,61 +4326,28 @@ async function main() {
     assert.ok(wfSrc.includes('./gradlew assembleRelease bundleRelease --no-daemon'));
   });
 
-  await runCase('Firebase Realtime Database (asia-southeast1): Messages, Calls/ICE & Storage-Free Compressed Status Images', async () => {
-    const firebaseSrc = fs.readFileSync(path.resolve('src/lib/firebase.ts'), 'utf8');
+  await runCase('100% Supabase Realtime Architecture: Messages, Calls/ICE & Zero Firebase Runtime Dependencies', async () => {
+    const supabaseClientSrc = fs.readFileSync(path.resolve('src/lib/supabaseClient.ts'), 'utf8');
+    const supabaseRtSrc = fs.readFileSync(path.resolve('src/lib/supabaseRealtime.ts'), 'utf8');
     const rtdbSrc = fs.readFileSync(path.resolve('src/lib/realtimeDb.ts'), 'utf8');
-    const statusMediaSrc = fs.readFileSync(path.resolve('src/lib/statusMedia.ts'), 'utf8');
     const profileStorageSrc = fs.readFileSync(path.resolve('src/lib/profileStorage.ts'), 'utf8');
     const ctxSrc = fs.readFileSync(path.resolve('src/context/PkChatContext.tsx'), 'utf8');
     const callsSrc = fs.readFileSync(path.resolve('src/components/CallsView.tsx'), 'utf8');
-    const firebaseJson = JSON.parse(fs.readFileSync(path.resolve('firebase.json'), 'utf8')) as {
-      database?: { rules?: string };
-    };
-    const dbRulesRaw = fs.readFileSync(path.resolve('database.rules.json'), 'utf8');
-    const dbRules = JSON.parse(dbRulesRaw) as {
-      rules: Record<string, unknown>;
-    };
 
-    const expectedUrl = 'https://pkchat-41ef3-default-rtdb.asia-southeast1.firebasedatabase.app';
-    assert.ok(firebaseSrc.includes(expectedUrl));
-    assert.ok(firebaseSrc.includes('export const rtdb: Database = getDatabase(app, FIREBASE_RTDB_URL)'));
+    assert.equal(fs.existsSync(path.resolve('src/lib/firebase.ts')), false);
+    assert.ok(supabaseClientSrc.includes('createClient'));
+    assert.ok(supabaseRtSrc.includes('publishMessageToSupabase'));
+    assert.ok(!profileStorageSrc.includes('firebase/storage'));
 
-    const { FIREBASE_RTDB_URL, rtdb } = await import('../src/lib/firebase');
     const { sanitizeRtdbKey } = await import('../src/lib/realtimeDb');
-    assert.equal(FIREBASE_RTDB_URL, expectedUrl);
-    assert.ok(Boolean(rtdb));
     assert.equal(sanitizeRtdbKey('user.a#b$c[0]/test'), 'user_a_b_c_0_test');
 
-    // Verify Storage-free compressed status images, profile photos, and small chat attachments
-    assert.ok(statusMediaSrc.includes('saveCompressedStatusImageToRtdb'));
-    assert.ok(statusMediaSrc.includes('saveSmallChatMediaToRtdb'));
-    assert.ok(statusMediaSrc.includes('deleteStatusMediaFromRtdb'));
-    assert.ok(!profileStorageSrc.includes('firebase/storage'));
-    assert.ok(profileStorageSrc.includes('saveCompressedProfilePhotoToRtdb'));
-
-    // Verify messages, calls, ICE candidates, and statuses are synced via RTDB
-    assert.ok(rtdbSrc.includes('rtdb_messages/'));
-    assert.ok(rtdbSrc.includes('rtdb_calls/'));
-    assert.ok(rtdbSrc.includes('rtdb_user_calls/'));
-    assert.ok(rtdbSrc.includes('rtdb_call_candidates/'));
-    assert.ok(rtdbSrc.includes('rtdb_status_media/'));
-    assert.ok(ctxSrc.includes('publishMessageToRtdb'));
-    assert.ok(ctxSrc.includes('subscribeChatMessagesFromRtdb'));
+    assert.ok(rtdbSrc.includes('publishCallToRtdb'));
+    assert.ok(ctxSrc.includes('publishMessageToSupabase'));
     assert.ok(ctxSrc.includes('publishCallToRtdb'));
     assert.ok(ctxSrc.includes('updateCallInRtdb'));
-    assert.ok(ctxSrc.includes('subscribeUserCallsFromRtdb'));
-    assert.ok(ctxSrc.includes('publishStatusToRtdb'));
     assert.ok(callsSrc.includes('publishIceCandidateToRtdb'));
     assert.ok(callsSrc.includes('subscribeIceCandidatesFromRtdb'));
-
-    // Verify hardened database.rules.json and firebase.json wiring
-    assert.equal(firebaseJson.database?.rules, 'database.rules.json');
-    assert.equal(dbRules.rules['.read'], false);
-    assert.equal(dbRules.rules['.write'], false);
-    assert.ok(dbRulesRaw.includes('rtdb_messages'));
-    assert.ok(dbRulesRaw.includes('rtdb_calls'));
-    assert.ok(dbRulesRaw.includes('rtdb_status_media'));
-    assert.ok(dbRulesRaw.includes('auth != null'));
   });
 
   await runCase('100% WhatsApp Chat/Voice Recorder, Status & Calls/Dialer Redesign Powered by Firebase RTDB (<250KB, Zero Storage, Sky-Blue Glass)', () => {

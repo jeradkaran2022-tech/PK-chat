@@ -1,4 +1,5 @@
 // PK Chat Composer Globe Language Bar, Greeting Emoji Localization & Viber-Style Stickers
+import { isGoodMorningGreeting, isGoodNightGreeting } from './soundmojis';
 
 export interface ComposerEmojiLanguageOption {
   code: string;
@@ -619,10 +620,10 @@ export function localizeGreetingEmojiMessage(rawText: string, langCode: string):
     return '🫂💙 Take Care! Stay safe and well.';
   }
 
-  if (lower.includes('good morning') || rawText.includes('🌅') || rawText.includes('🌄')) {
+  if (isGoodMorningGreeting(rawText)) {
     return `🌅 ${getLocalizedGreeting('good_morning', normalized)}`;
   }
-  if (lower.includes('good night') || rawText.includes('🌙') || rawText.includes('🌌')) {
+  if (isGoodNightGreeting(rawText)) {
     return `🌙✨ ${getLocalizedGreeting('good_night', normalized)}`;
   }
   if (lower.includes('new year') || rawText.includes('🎆')) {

@@ -194,7 +194,7 @@ export function useCompassAndSos(params: UseCompassAndSosParams) {
     return null;
   });
 
-  // 1-second reactive timer for SOS 5h tracking countdown & live timers
+  // 1-second reactive timer for SOS 8h tracking countdown & live timers
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   useEffect(() => {
     if (!sosTrackingExpiresAtMs && !compassActive) return;
@@ -458,10 +458,10 @@ export function useCompassAndSos(params: UseCompassAndSosParams) {
           status: 'active',
           shareLiveLocation,
           emergencyNumberDialed: options.initiateEmergencyCall ? resolvedDialNumber : null,
-          expiresAtMs: Date.now() + 5 * 60 * 60 * 1000,
+          expiresAtMs: Date.now() + 8 * 60 * 60 * 1000,
         });
 
-        // 2. Also run existing local/app SOS workflow (5h tracking + trusted contact chain, without duplicating Supabase insert)
+        // 2. Also run existing local/app SOS workflow (8h tracking + trusted contact chain, without duplicating Supabase insert)
         if (onPersistLocalSos) {
           await Promise.resolve(
             onPersistLocalSos({

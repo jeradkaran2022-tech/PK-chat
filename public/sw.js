@@ -1,12 +1,12 @@
 /* PK Chat Service Worker — Static/Offline Caching, Auto-Update & Push Notification Handling */
-const PKCHAT_CACHE_NAME = 'pkchat-static-v3';
-const PKCHAT_SW_VERSION = '2026.11.15-sw3';
+const PKCHAT_CACHE_NAME = 'pkchat-static-v4';
+const PKCHAT_SW_VERSION = '2026.12.09-sw4';
 const PRECACHE_URLS = [
-  '/',
-  '/manifest.json',
-  '/icon-192.png',
-  '/icon-512.png',
-  '/favicon-32x32.png',
+  './',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png',
+  './favicon-32x32.png',
 ];
 
 self.addEventListener('install', (event) => {

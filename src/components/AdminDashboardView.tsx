@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { INTEGRATION_CHECKLIST } from '../data/constants';
 import { usePkChat } from '../context/PkChatContext';
+import { getSupabaseClient } from '../lib/supabaseClient';
 import {
   blockMasterCoreAlert,
   dispatchMasterCoreAlert,
@@ -49,7 +50,7 @@ export function AdminDashboardView() {
     isAdminUser,
     adminMfaVerified,
     setAdminMfaVerified,
-    firebaseUser,
+    supabaseUser,
     signInWithGoogle,
     directoryProfiles,
     contacts,
@@ -57,7 +58,7 @@ export function AdminDashboardView() {
     securityLogs,
     paymentRecords,
     publishOfficialDisasterAlert,
-    firestoreConnected,
+    supabaseConnected,
     globalSecurityState,
     recheckCountdown,
     securityIncidents,
@@ -140,13 +141,22 @@ export function AdminDashboardView() {
     }
   };
 
+  const getSupabaseAccessToken = async (): Promise<string | undefined> => {
+    try {
+      const { data } = await getSupabaseClient().auth.getSession();
+      return data?.session?.access_token || undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   const loadSponsoredAdsModeration = async () => {
     try {
       const cfg = await fetchAdPlatformConfig();
       setAdPricingConfig(cfg);
       setSmallPriceInput(String(cfg.smallAdPriceUsd));
       setLargePriceInput(String(cfg.largeAdPriceUsd));
-      const token = await firebaseUser?.getIdToken();
+      const token = await getSupabaseAccessToken();
       if (token) {
         const res = await fetchAdsReviewQueueAdmin(token);
         setAdReviewQueue(res.items || []);
@@ -158,7 +168,7 @@ export function AdminDashboardView() {
 
   const loadMasterCoreQueue = async () => {
     try {
-      const token = await firebaseUser?.getIdToken();
+      const token = await getSupabaseAccessToken();
       if (!token) return;
       const q = await fetchMasterCoreAlertQueue(token);
       setMasterCoreQueue(q.items || []);
@@ -189,7 +199,7 @@ export function AdminDashboardView() {
           <Lock className="w-10 h-10 text-rose-600 mx-auto" />
           <h1 className="text-xl font-bold">Authorized Administrator Access Only</h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
-            Signed in as {firebaseUser?.email || firebaseUser?.phoneNumber || 'Standard User'}. The Admin Dashboard requires verified owner credentials and MFA verification. Normal app operations continue 24/7 in the cloud without requiring the owner to stay logged in.
+            Signed in as {supabaseUser?.email || supabaseUser?.phone || 'Standard User'}. The Admin Dashboard requires verified owner credentials and MFA verification. Normal app operations continue 24/7 in the cloud without requiring the owner to stay logged in.
           </p>
           <button
             type="button"
@@ -212,7 +222,7 @@ export function AdminDashboardView() {
             <h1 className="text-lg font-bold">Admin MFA Verification</h1>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            Owner verified ({firebaseUser?.email}). Confirm the 6-digit MFA challenge code below to unlock administrative controls:
+            Owner verified ({supabaseUser?.email}). Confirm the 6-digit MFA challenge code below to unlock administrative controls:
           </p>
           <p className="p-3 rounded-xl bg-slate-100 dark:bg-slate-800 text-center font-mono text-lg font-bold tracking-widest tabular-nums">
             {mfaChallenge}
@@ -299,11 +309,11 @@ export function AdminDashboardView() {
 
         <div className="p-5 rounded-2xl bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800">
           <p className="text-xs text-slate-500 flex items-center gap-1.5">
-            <Database className="w-3.5 h-3.5" /> Firestore &amp; Billing
+            <Database className="w-3.5 h-3.5" /> Supabase &amp; Billing
           </p>
           <p className="mt-2 text-2xl font-bold tabular-nums">{paymentRecords.length}</p>
           <p className="mt-1 text-xs text-blue-700 dark:text-blue-400">
-            Firestore: {firestoreConnected ? 'Connected' : 'Offline'} · Test Mode
+            Supabase: {supabaseConnected ? 'Connected' : 'Offline'} · Test Mode
           </p>
         </div>
 
@@ -618,7 +628,7 @@ export function AdminDashboardView() {
               onClick={async () => {
                 setMasterCoreBusy(true);
                 try {
-                  const token = await firebaseUser?.getIdToken();
+                  const token = await getSupabaseAccessToken();
                   if (token) {
                     const updated = await setMasterCoreStrictPolicy(token, !masterCoreStrictHold);
                     setMasterCoreStrictHold(updated.strictManualHold);
@@ -642,7 +652,7 @@ export function AdminDashboardView() {
               onClick={async () => {
                 setMasterCoreBusy(true);
                 try {
-                  const token = await firebaseUser?.getIdToken();
+                  const token = await getSupabaseAccessToken();
                   await interceptGlobalDisastersToMasterCore({
                     idToken: token,
                     holdForManualClearance: true,
@@ -695,7 +705,7 @@ export function AdminDashboardView() {
                       type="button"
                       disabled={masterCoreBusy}
                       onClick={async () => {
-                        const token = await firebaseUser?.getIdToken();
+                        const token = await getSupabaseAccessToken();
                         if (!token) return;
                         setMasterCoreBusy(true);
                         try {
@@ -719,7 +729,7 @@ export function AdminDashboardView() {
                       type="button"
                       disabled={masterCoreBusy}
                       onClick={async () => {
-                        const token = await firebaseUser?.getIdToken();
+                        const token = await getSupabaseAccessToken();
                         if (!token) return;
                         setMasterCoreBusy(true);
                         try {
@@ -935,7 +945,7 @@ export function AdminDashboardView() {
               setAdModBusy(true);
               setAdModStatus(null);
               try {
-                const token = await firebaseUser?.getIdToken();
+                const token = await getSupabaseAccessToken();
                 const updated = await updateAdPlatformConfig({
                   smallAdPriceUsd: Number(smallPriceInput),
                   largeAdPriceUsd: Number(largePriceInput),
@@ -990,7 +1000,7 @@ export function AdminDashboardView() {
                     onClick={async () => {
                       setAdModBusy(true);
                       try {
-                        const token = await firebaseUser?.getIdToken();
+                        const token = await getSupabaseAccessToken();
                         await verifyAdViolationAdmin({
                           adId: adItem.adId,
                           confirmedViolation: false,
@@ -1012,7 +1022,7 @@ export function AdminDashboardView() {
                     onClick={async () => {
                       setAdModBusy(true);
                       try {
-                        const token = await firebaseUser?.getIdToken();
+                        const token = await getSupabaseAccessToken();
                         await verifyAdViolationAdmin({
                           adId: adItem.adId,
                           confirmedViolation: true,

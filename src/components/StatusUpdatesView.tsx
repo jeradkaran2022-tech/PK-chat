@@ -72,29 +72,56 @@ function StatusRingAvatar({
   unseenSegments: number;
   isMine?: boolean;
 }) {
-  const count = Math.max(0, totalSegments);
-  // 54px circular image + 3px inner gap + 2.5px ring on each side => 65px total SVG box
+  const count = Math.min(Math.max(0, totalSegments), 12);
+  // 54px circular image + frosted sky-glass ring => 66px total SVG box
   const radius = 31.25;
   const circumference = 2 * Math.PI * radius;
   const gap = count > 1 ? 5.5 : 0;
   const segLen = count > 0 ? Math.max(6, (circumference - gap * count) / count) : circumference;
 
   return (
-    <div className="relative w-[65px] h-[65px] flex items-center justify-center shrink-0">
+    <div
+      data-status-ring={count > 0 ? (isMine || unseenSegments > 0 ? 'unseen' : 'viewed') : 'none'}
+      className={`relative w-[66px] h-[66px] rounded-full flex items-center justify-center shrink-0 ${
+        count > 0
+          ? 'bg-sky-100/40 dark:bg-sky-900/25 backdrop-blur-md shadow-[0_0_12px_rgba(56,189,248,0.28)]'
+          : ''
+      }`}
+    >
       {count > 0 && (
-        <svg className="absolute inset-0 w-[65px] h-[65px] -rotate-90" viewBox="0 0 65 65" aria-hidden="true">
+        <svg
+          className="pointer-events-none absolute inset-0 w-[66px] h-[66px] -rotate-90 drop-shadow-[0_0_5px_rgba(56,189,248,0.55)]"
+          viewBox="0 0 66 66"
+          aria-hidden="true"
+        >
+          <defs>
+            <linearGradient id="pk-status-frost-blue-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stopColor="#BAE6FD" />
+              <stop offset="50%" stopColor="#38BDF8" />
+              <stop offset="100%" stopColor="#0284C7" />
+            </linearGradient>
+          </defs>
+          {/* Frosted-glass translucent ice-blue halo */}
+          <circle
+            cx="33"
+            cy="33"
+            r={radius}
+            fill="none"
+            stroke="rgba(224, 242, 254, 0.55)"
+            strokeWidth="4.2"
+          />
           {Array.from({ length: count }).map((_, idx) => {
             const isUnseen = isMine ? true : idx >= count - unseenSegments;
             const offset = -(idx * (segLen + gap));
             return (
               <circle
                 key={idx}
-                cx="32.5"
-                cy="32.5"
+                cx="33"
+                cy="33"
                 r={radius}
                 fill="none"
-                stroke={isUnseen ? '#0EA5E9' : '#94A3B8'}
-                strokeWidth="2.5"
+                stroke={isUnseen ? 'url(#pk-status-frost-blue-grad)' : 'rgba(125, 211, 252, 0.45)'}
+                strokeWidth="2.8"
                 strokeLinecap="round"
                 strokeDasharray={`${segLen} ${circumference}`}
                 strokeDashoffset={offset}
@@ -103,7 +130,7 @@ function StatusRingAvatar({
           })}
         </svg>
       )}
-      <UserAvatar src={src} name={name} size="md" className="!w-[54px] !h-[54px]" />
+      <UserAvatar src={src} name={name} size="md" className="!w-[54px] !h-[54px] ring-2 ring-white/80 dark:ring-slate-900" />
     </div>
   );
 }
@@ -122,7 +149,7 @@ export function StatusUpdatesView() {
   const {
     userProfile,
     userAccount,
-    firebaseUser,
+    supabaseUser,
     setActiveScreen,
     profileMedia,
     contacts,
@@ -780,23 +807,25 @@ export function StatusUpdatesView() {
   const activeStoryHeartLikeCount = useMemo(() => {
     if (!activeStory?.reactions?.length) return 0;
     return activeStory.reactions.filter((r) => isStatusHeartEmoji(r.emoji)).length;
-  }, [activeStory?.reactions]);
+  }, [activeStory]);
 
   useEffect(() => {
-    if (!activeStory || !viewerAuthorUid) {
-      setStatusHeartShower([]);
-      return;
-    }
-    if (activeStory.userId === uid) {
-      if (activeStoryHeartLikeCount > 0) {
-        triggerStatusBlueHeartShower(Math.min(24, 14 + activeStoryHeartLikeCount * 2));
-      } else {
+    const timer = window.setTimeout(() => {
+      if (!activeStory || !viewerAuthorUid) {
         setStatusHeartShower([]);
+        return;
       }
-    }
+      if (activeStory.userId === uid) {
+        if (activeStoryHeartLikeCount > 0) {
+          triggerStatusBlueHeartShower(Math.min(24, 14 + activeStoryHeartLikeCount * 2));
+        } else {
+          setStatusHeartShower([]);
+        }
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [
-    activeStory?.statusId,
-    activeStory?.userId,
+    activeStory,
     activeStoryHeartLikeCount,
     triggerStatusBlueHeartShower,
     uid,
@@ -1014,7 +1043,7 @@ export function StatusUpdatesView() {
           <p className="text-[12px] font-medium text-[#0369A1]/80 dark:text-[#8696A0]">
             Status · 24-hour photo, video &amp; text updates
           </p>
-          {hasFreeVipStatusAndAdAccess(userAccount?.phoneNumber || firebaseUser?.phoneNumber) && (
+          {hasFreeVipStatusAndAdAccess(userAccount?.phoneNumber || supabaseUser?.phone) && (
             <p className="text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] flex items-center gap-1 mt-0.5">
               <Shield className="w-3 h-3 shrink-0" />
               <span className="truncate">VIP Free Status &amp; Ads Active</span>
@@ -1364,8 +1393,8 @@ export function StatusUpdatesView() {
         userCountry={userProfile?.country || 'Sri Lanka'}
         userCountryCode={userProfile?.countryCode || 'LK'}
         userLanguage={userProfile?.preferredLanguageName || 'English'}
-        userPhone={userAccount?.phoneNumber || firebaseUser?.phoneNumber || undefined}
-        userEmail={userAccount?.email || firebaseUser?.email || undefined}
+        userPhone={userAccount?.phoneNumber || supabaseUser?.phone || undefined}
+        userEmail={userAccount?.email || supabaseUser?.email || undefined}
       />
 
       {/* WhatsApp Floating Action Buttons (Bottom-Right 16px: 44x44 Frosted Sky Pencil + 16px Gap + 56x56 Sky-Blue Glass Camera) */}

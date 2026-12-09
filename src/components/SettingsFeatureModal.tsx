@@ -1576,7 +1576,7 @@ export function SettingsFeatureModal({
                       <span
                         className={`px-2 py-0.5 rounded-md font-bold uppercase tracking-wide text-[10px] ${
                           selfTestReport.overallStatus === 'pass'
-                            ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+                            ? 'bg-sky-100/90 text-[#0369a1] border border-sky-300/70 dark:bg-sky-950/70 dark:text-sky-300 dark:border-sky-800/70'
                             : selfTestReport.overallStatus === 'partial'
                               ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300'
                               : 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300'
@@ -1608,7 +1608,7 @@ export function SettingsFeatureModal({
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wide ${
                                 item.status === 'pass'
-                                  ? 'bg-emerald-500 text-white'
+                                  ? 'bg-[#0284c7] text-white'
                                   : item.status === 'partial'
                                     ? 'bg-amber-500 text-white'
                                     : 'bg-rose-600 text-white'

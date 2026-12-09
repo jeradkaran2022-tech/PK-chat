@@ -29,9 +29,10 @@ import {
   validatePhoneMatchesOperatingCountry,
 } from '../lib/phoneAuth';
 import {
+  buildEyeVerificationStoragePath,
   fetchRegisteredPhotoProfilesFromSupabase,
   saveProfileToSupabase,
-  uploadVerifiedEyePhotoToSupabaseStorage,
+  uploadEyeVerificationPhotoToSupabase,
 } from '../lib/supabaseRealtime';
 import {
   extractFacePhotoDescriptor,
@@ -71,7 +72,6 @@ export function OnboardingFlow() {
     verifyEmailOtp,
     otpStatusMessage,
     otpError,
-    firebaseUser,
     userAccount,
     userProfile,
     linkPhoneForDiscovery,
@@ -102,7 +102,7 @@ export function OnboardingFlow() {
   const [newUserStep, setNewUserStep] = useState<NewUserStep>(1);
 
   // Email OTP state (asked ONCE in Step 1 — never repeated)
-  const [otpEmail, setOtpEmail] = useState(() => supabaseUser?.email || firebaseUser?.email || '');
+  const [otpEmail, setOtpEmail] = useState(() => supabaseUser?.email || '');
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpCooldown, setOtpCooldown] = useState(0);
@@ -123,7 +123,8 @@ export function OnboardingFlow() {
 
   // Live Eye Verification & Beard-Invariant Descriptor (New User Step 2 + Old User Eye Sign-In)
   const [verifiedPhotoCapture, setVerifiedPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
-  const [verifiedEyePhotoUrl, setVerifiedEyePhotoUrl] = useState<string>('');
+  const [verifiedEyePhotoPath, setVerifiedEyePhotoPath] = useState<string>('');
+  const [verifiedEyePreviewUrl, setVerifiedEyePreviewUrl] = useState<string>('');
   const [verifiedFaceDescriptor, setVerifiedFaceDescriptor] = useState<FacePhotoDescriptor | null>(null);
   const [oldUserPhotoCapture, setOldUserPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
   const [oldUserPhotoMismatch, setOldUserPhotoMismatch] = useState<string | null>(null);
@@ -142,11 +143,15 @@ export function OnboardingFlow() {
 
   // Profile & Language fields
   const [fullName, setFullName] = useState(() => {
-    if (firebaseUser?.displayName?.trim()) return firebaseUser.displayName.trim();
+    const metaName =
+      typeof supabaseUser?.user_metadata?.full_name === 'string'
+        ? supabaseUser.user_metadata.full_name.trim()
+        : '';
+    if (metaName) return metaName;
     if (userProfile?.fullName?.trim() && !/^pk\s*chat\s*user$/i.test(userProfile.fullName.trim())) {
       return userProfile.fullName.trim();
     }
-    const seedEmail = supabaseUser?.email || firebaseUser?.email || '';
+    const seedEmail = supabaseUser?.email || '';
     if (seedEmail) {
       return seedEmail.split('@')[0].replace(/[._-]+/g, ' ').trim();
     }
@@ -196,19 +201,23 @@ export function OnboardingFlow() {
 
   // Seed display name & email cleanly when session hydrates
   useEffect(() => {
-    const uid = supabaseUser?.id || firebaseUser?.uid || null;
+    const uid = supabaseUser?.id || null;
     if (!uid) {
       seededUidRef.current = null;
       return;
     }
     if (seededUidRef.current === uid) return;
     seededUidRef.current = uid;
-    const activeEmail = supabaseUser?.email || firebaseUser?.email || '';
+    const activeEmail = supabaseUser?.email || '';
     if (activeEmail) {
       setOtpEmail((prev) => prev || activeEmail);
     }
+    const metaName =
+      typeof supabaseUser?.user_metadata?.full_name === 'string'
+        ? supabaseUser.user_metadata.full_name.trim()
+        : '';
     const seedName =
-      firebaseUser?.displayName?.trim() ||
+      metaName ||
       (userProfile?.fullName?.trim() && !/^pk\s*chat\s*user$/i.test(userProfile.fullName.trim())
         ? userProfile.fullName.trim()
         : '') ||
@@ -216,7 +225,7 @@ export function OnboardingFlow() {
     if (seedName) {
       setFullName((prev) => prev || seedName);
     }
-  }, [firebaseUser, supabaseUser, userProfile?.fullName]);
+  }, [supabaseUser, userProfile?.fullName]);
 
   const rememberRecentEmail = (validEmail: string) => {
     const clean = validEmail.trim().toLowerCase();
@@ -288,7 +297,8 @@ export function OnboardingFlow() {
     setOtpSent(false);
     setOtpCode('');
     setVerifiedPhotoCapture(null);
-    setVerifiedEyePhotoUrl('');
+    setVerifiedEyePhotoPath('');
+    setVerifiedEyePreviewUrl('');
     setVerifiedFaceDescriptor(null);
     try {
       window.sessionStorage.setItem('pk_onboarding_3step_active', '1');
@@ -418,8 +428,8 @@ export function OnboardingFlow() {
         descriptor = await extractFacePhotoDescriptor(capture.dataUrl, capture.capturedAtIso);
         setVerifiedFaceDescriptor(descriptor);
 
-        const activeUid = supabaseUser?.id || firebaseUser?.uid || '';
-        const cleanEmail = (otpEmail || supabaseUser?.email || firebaseUser?.email || '')
+        const activeUid = supabaseUser?.id || '';
+        const cleanEmail = (otpEmail || supabaseUser?.email || '')
           .trim()
           .toLowerCase();
         const resolvedName =
@@ -429,15 +439,16 @@ export function OnboardingFlow() {
         const nowIso = new Date().toISOString();
 
         if (activeUid) {
-          // Upload verified live eye photo directly to Supabase Storage (`profile-photos`)
-          const uploaded = await uploadVerifiedEyePhotoToSupabaseStorage({
+          // Upload verified live eye photo strictly to private Supabase Storage bucket (`eye-verification/<uid>/eye.jpg`)
+          const uploaded = await uploadEyeVerificationPhotoToSupabase({
             uid: activeUid,
             dataUrl: capture.dataUrl,
-            kind: 'eye',
           }).catch(() => null);
-          if (uploaded?.publicUrl) {
-            storedPhotoUrl = uploaded.publicUrl;
-            setVerifiedEyePhotoUrl(uploaded.publicUrl);
+          const eyeStoragePath = uploaded?.storagePath || buildEyeVerificationStoragePath(activeUid);
+          setVerifiedEyePhotoPath(eyeStoragePath);
+          if (uploaded?.signedUrl) {
+            storedPhotoUrl = uploaded.signedUrl;
+            setVerifiedEyePreviewUrl(uploaded.signedUrl);
           }
 
           setAvatarUrl(storedPhotoUrl);
@@ -457,10 +468,9 @@ export function OnboardingFlow() {
             uid: activeUid,
             displayName: resolvedName,
             email: cleanEmail || undefined,
-            avatarUrl: storedPhotoUrl,
             irisVerified: true,
             eyeVerified: true,
-            eyePhotoUrl: storedPhotoUrl,
+            eyePhotoUrl: eyeStoragePath,
             eyeDescriptor: descriptor ? (descriptor as unknown as Record<string, unknown>) : undefined,
             photoVerifiedAtIso: capture.capturedAtIso || nowIso,
             verificationMetadata: {
@@ -471,8 +481,6 @@ export function OnboardingFlow() {
               beardInvariant: true,
               cameraFacing: capture.cameraFacing,
               capturedAt: capture.capturedAtIso || nowIso,
-              ...(storedPhotoUrl ? { eyePhotoUrl: storedPhotoUrl } : {}),
-              ...(descriptor ? { eyeDescriptor: descriptor, faceDescriptor: descriptor } : {}),
             },
             lastSeenIso: nowIso,
           });
@@ -529,19 +537,21 @@ export function OnboardingFlow() {
       setPendingPhone(e164);
 
       const { code: langCode, name: langName } = resolveLanguagePayload(welcomeLangChoice);
-      const cleanEmail = (otpEmail || supabaseUser?.email || firebaseUser?.email || '')
+      const cleanEmail = (otpEmail || supabaseUser?.email || '')
         .trim()
         .toLowerCase();
       const finalName =
         trimmedName ||
         (cleanEmail ? cleanEmail.split('@')[0].replace(/[._-]+/g, ' ').trim() : '') ||
         'PK Chat Member';
-      const activeUid = supabaseUser?.id || firebaseUser?.uid || '';
+      const activeUid = supabaseUser?.id || '';
       const detectedCountryName = multiCountry?.countryName || selectedCountry.name;
       const nowIso = new Date().toISOString();
       const isCameraBypassed = Boolean(verifiedPhotoCapture?.bypassedForTesting);
       const resolvedAvatarUrl =
-        verifiedEyePhotoUrl || verifiedPhotoCapture?.dataUrl || avatarUrl || userProfile?.avatarUrl || '';
+        verifiedEyePreviewUrl || verifiedPhotoCapture?.dataUrl || avatarUrl || userProfile?.avatarUrl || '';
+      const resolvedEyePath =
+        verifiedEyePhotoPath || (activeUid ? buildEyeVerificationStoragePath(activeUid) : '');
 
       setActiveUserMode('general', activeUid || undefined);
 
@@ -567,7 +577,7 @@ export function OnboardingFlow() {
         });
       }
 
-      if (firebaseUser) {
+      if (supabaseUser) {
         await linkPhoneForDiscovery(e164, true, selectedCountry.dialCode).catch(() => {});
       }
 
@@ -583,7 +593,7 @@ export function OnboardingFlow() {
         detectedCountry: detectedCountryName,
         irisVerified: !isCameraBypassed && Boolean(resolvedAvatarUrl),
         eyeVerified: !isCameraBypassed && Boolean(resolvedAvatarUrl),
-        eyePhotoUrl: verifiedEyePhotoUrl || resolvedAvatarUrl || undefined,
+        eyePhotoUrl: !isCameraBypassed ? resolvedEyePath || undefined : undefined,
         eyeDescriptor: finalDescriptor ? (finalDescriptor as unknown as Record<string, unknown>) : null,
         photoVerifiedAtIso:
           !isCameraBypassed && resolvedAvatarUrl
@@ -603,8 +613,6 @@ export function OnboardingFlow() {
           detectionPrimarySource: multiCountry?.primarySource || fallbackOperatingCountry.source,
           vpnOrMismatchDetected: false,
           verifiedAt: nowIso,
-          ...(verifiedEyePhotoUrl ? { eyePhotoUrl: verifiedEyePhotoUrl } : {}),
-          ...(finalDescriptor ? { eyeDescriptor: finalDescriptor, faceDescriptor: finalDescriptor } : {}),
         },
         allowPhoneDiscovery: true,
         userMode: 'general',
@@ -1554,7 +1562,7 @@ export function OnboardingFlow() {
               setAuthBusy(true);
               try {
                 setPendingPhone(check.e164);
-                if (firebaseUser) {
+                if (supabaseUser) {
                   await linkPhoneForDiscovery(check.e164, true, selectedCountry.dialCode);
                 }
                 setActiveScreen('profile_create');

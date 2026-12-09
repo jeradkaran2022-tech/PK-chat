@@ -566,14 +566,14 @@ export function subscribeUserPresenceFromRtdb(
     });
   });
 
-  // Also fetch real last_seen from Supabase profiles when user is currently offline
+  // Also fetch real last_seen from safe public_profiles view when user is currently offline
   if (!latestOnline) {
     void (async () => {
       try {
         const client = getSupabaseClient();
         const { data } = await client
-          .from('profiles')
-          .select('last_seen, online_status')
+          .from('public_profiles')
+          .select('id, last_seen')
           .eq('id', cleanUid)
           .maybeSingle();
         if (cancelled || !data) return;

@@ -441,7 +441,13 @@ function sanitizeVoiceAndSubtitleText(raw: string): {
   sanitized: string;
   blockedReason?: string;
 } {
-  const cleanedControl = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim();
+  const cleanedControl = Array.from(raw)
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return (code >= 0x20 && code !== 0x7f) || code === 0x09 || code === 0x0a || code === 0x0d;
+    })
+    .join('')
+    .trim();
   if (/<\s*(?:script|iframe|object|embed|svg)|javascript\s*:|on[a-z]+\s*=/i.test(cleanedControl)) {
     return {
       safe: false,
@@ -1305,8 +1311,8 @@ async function startServer() {
 
     const filesToScan = [
       'server.ts',
-      'firestore.rules',
-      'src/lib/firebase.ts',
+      'src/lib/supabaseClient.ts',
+      'src/lib/supabaseRealtime.ts',
       'src/context/PkChatContext.tsx',
       'src/components/AdminDashboardView.tsx',
       'src/components/OnboardingFlow.tsx',
@@ -3006,10 +3012,14 @@ async function startServer() {
   const OFFICIAL_TRUSTED_AGENCIES = new Set([
     'USGS Earthquake Hazards Program',
     'NOAA National Weather Service',
+    'NOAA Space Weather Prediction Center (SWPC)',
     'NASA EONET Earth Observatory',
+    'NASA DONKI Space Weather',
     'World Health Organization (WHO)',
     'WHO Disease Outbreak News',
     'CDC Public Health Alerts',
+    'ECDC Public Health Alerts',
+    'World Meteorological Organization (WMO)',
     'Ministry of Health',
     'GDACS Official Disaster Feed',
     'Disaster Management Centre (Sri Lanka)',
@@ -3273,11 +3283,21 @@ async function startServer() {
       return { matched: true, distanceKm };
     }
 
-    // 2. Country / ISO code / District match
-    const countryTokens = resolveCountryTokens(params.userCountry, params.userCountryCode);
-    const districtClean = params.userDistrict.trim().toLowerCase();
+    // 1b. Earth-wide Space Weather / Solar Storm & Global Worldwide Official Health Advisories
     const recCountryLower = (rec.country || '').trim().toLowerCase();
     const recRegionLower = (rec.regionCode || '').trim().toLowerCase();
+    const isEarthWideGlobalBulletin =
+      (rec.hazardType === 'nasa_alert' &&
+        (recRegionLower === 'global' || recCountryLower.includes('global') || recCountryLower.includes('worldwide'))) ||
+      ((rec.hazardType === 'virus_outbreak' || rec.hazardType === 'medical_emergency' || rec.hazardType === 'health_alert') &&
+        (recCountryLower.includes('global') || recCountryLower.includes('worldwide')));
+    if (isEarthWideGlobalBulletin) {
+      return { matched: true, distanceKm };
+    }
+
+    // 2. Country / ISO code / District match (supports ALL countries worldwide)
+    const countryTokens = resolveCountryTokens(params.userCountry, params.userCountryCode);
+    const districtClean = params.userDistrict.trim().toLowerCase();
     const recLocationLower = (rec.location || '').trim().toLowerCase();
     const recTitleLower = (rec.title || '').trim().toLowerCase();
     const recSourceLower = (rec.officialSource || '').trim().toLowerCase();
@@ -3727,12 +3747,14 @@ async function startServer() {
       const userDistrict =
         typeof req.query.district === 'string' ? req.query.district.trim().slice(0, 80) : '';
       const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const founderGlobalFeed = req.query.global === '1' || req.query.global === 'true';
 
       const hasLocationContext =
-        Boolean(userCountry) ||
-        Boolean(userCountryCode) ||
-        Boolean(userDistrict) ||
-        (Number.isFinite(userLat) && Number.isFinite(userLng) && isValidHardenedServerGps(userLat, userLng));
+        !founderGlobalFeed &&
+        (Boolean(userCountry) ||
+          Boolean(userCountryCode) ||
+          Boolean(userDistrict) ||
+          (Number.isFinite(userLat) && Number.isFinite(userLng) && isValidHardenedServerGps(userLat, userLng)));
 
       let feedErrors: string[] = [];
       try {
@@ -3759,7 +3781,12 @@ async function startServer() {
         });
         if (!authCheck.authentic) return false;
 
-        // When user country or GPS location is provided, return ONLY active official bulletins matching their location
+        // Founder/Owner global mode receives ALL active official bulletins across ALL countries worldwide
+        if (founderGlobalFeed) {
+          return true;
+        }
+
+        // When user country or GPS location is provided, return ONLY active official bulletins matching their location (plus Earth-wide space/global advisories)
         if (hasLocationContext) {
           return alertMatchesUserLocation(rec, {
             userLat,
@@ -4237,8 +4264,8 @@ async function startServer() {
     }
 
     const prevHash = lastOtpHashByPhone.get(cleanPhone);
-    let code = '';
-    let hash = '';
+    let code: string;
+    let hash: string;
     do {
       code = String(crypto.randomInt(100000, 1000000));
       hash = crypto
@@ -7389,17 +7416,24 @@ Rules:
           `live_locations?user_id=eq.${encodeURIComponent(uid)}`,
           `sos_alerts?user_id=eq.${encodeURIComponent(uid)}`,
           `scheduled_messages?sender_id=eq.${encodeURIComponent(uid)}`,
+          `eye_verification?user_id=eq.${encodeURIComponent(uid)}`,
+          `user_profiles?uid=eq.${encodeURIComponent(uid)}`,
           `profiles?id=eq.${encodeURIComponent(uid)}`,
         ];
-        await Promise.allSettled(
-          cleanupTargets.map((target) =>
+        await Promise.allSettled([
+          ...cleanupTargets.map((target) =>
             fetch(`${SERVER_SUPABASE_URL}/rest/v1/${target}`, {
               method: 'DELETE',
               headers: serviceHeaders,
               signal: AbortSignal.timeout(4500),
             })
-          )
-        );
+          ),
+          fetch(`${SERVER_SUPABASE_URL}/storage/v1/object/eye-verification/${encodeURIComponent(uid)}/eye.jpg`, {
+            method: 'DELETE',
+            headers: serviceHeaders,
+            signal: AbortSignal.timeout(4500),
+          }),
+        ]);
         profileDataDeleted = true;
 
         try {

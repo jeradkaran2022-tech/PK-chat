@@ -9,12 +9,15 @@ import type {
 } from '../types/pkchat';
 import {
   CHAT_MEDIA_BUCKET,
+  EYE_VERIFICATION_BUCKET,
   getSupabaseClient,
   PROFILE_PHOTOS_BUCKET,
+  STATUSES_BUCKET,
   VOICE_MESSAGES_BUCKET,
 } from './supabaseClient';
 import { sanitizeLocalPhoneNumber } from './pkLocalProfile';
 import { isVipFounderFreeNumber } from './subscriptionBilling';
+import { isPreseededNonUserSosNumber } from './countryEmergencyCleanup';
 import {
   isValidFaceDescriptor,
   type RegisteredPhotoAccount,
@@ -281,37 +284,22 @@ export async function lookupPhoneProfileInSupabase(
   if (!cleanPhone) return null;
   try {
     const client = getSupabaseClient();
-    const { data, error } = await client
-      .from('user_profiles')
-      .select('uid,phone_number,full_name,country,preferred_language,preferred_language_name,discoverable')
-      .eq('phone_number', cleanPhone)
-      .eq('discoverable', true)
-      .maybeSingle();
-    if (!error && data && data.uid) {
-      return {
-        phoneHash: sanitizeSupabaseChannelKey(cleanPhone),
-        userId: String(data.uid),
-        fullName: String(data.full_name || 'PK Chat User').slice(0, 100),
-        country: String(data.country || 'Sri Lanka').slice(0, 80),
-        preferredLanguage: String(data.preferred_language || 'en').slice(0, 16),
-        preferredLanguageName: String(data.preferred_language_name || 'English').slice(0, 64),
-        discoverable: true,
-      };
-    }
-
-    const { data: pData, error: pErr } = await client
-      .from('profiles')
-      .select('id,phone_number,display_name,full_name,country,preferred_language,preferred_language_name,discoverable')
-      .eq('phone_number', cleanPhone)
-      .maybeSingle();
-    if (pErr || !pData || !pData.id || pData.discoverable === false) return null;
+    const { data, error } = await client.rpc('find_user_by_phone', {
+      search_phone: cleanPhone,
+    });
+    if (error || !data) return null;
+    const match = Array.isArray(data)
+      ? (data[0] as { id?: string; display_name?: string } | undefined)
+      : (data as { id?: string; display_name?: string });
+    const matchedId = String(match?.id || '').trim();
+    if (!matchedId) return null;
     return {
       phoneHash: sanitizeSupabaseChannelKey(cleanPhone),
-      userId: String(pData.id),
-      fullName: String(pData.display_name || pData.full_name || 'PK Chat User').slice(0, 100),
-      country: String(pData.country || 'Sri Lanka').slice(0, 80),
-      preferredLanguage: String(pData.preferred_language || 'en').slice(0, 16),
-      preferredLanguageName: String(pData.preferred_language_name || 'English').slice(0, 64),
+      userId: matchedId,
+      fullName: String(match?.display_name || 'PK Chat User').trim().slice(0, 100),
+      country: '',
+      preferredLanguage: 'en',
+      preferredLanguageName: 'English',
       discoverable: true,
     };
   } catch {
@@ -347,11 +335,187 @@ export interface SupabaseProfileRecord {
 const PROFILE_PHOTO_BUCKETS = [PROFILE_PHOTOS_BUCKET, CHAT_MEDIA_BUCKET] as const;
 const MAX_EYE_PHOTO_UPLOAD_BYTES = 2 * 1024 * 1024;
 const ALLOWED_EYE_PHOTO_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const DEFAULT_SIGNED_URL_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
+const EYE_SIGNED_URL_TTL_SECONDS = 60 * 60; // 1 hour
+
+export async function createSignedStorageUrl(
+  bucket: string,
+  objectPath: string,
+  expiresInSeconds = DEFAULT_SIGNED_URL_TTL_SECONDS
+): Promise<string | null> {
+  const cleanBucket = String(bucket || '').trim();
+  const cleanPath = String(objectPath || '').trim().replace(/^\/+/, '');
+  if (!cleanBucket || !cleanPath) return null;
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client.storage
+      .from(cleanBucket)
+      .createSignedUrl(cleanPath, Math.max(60, Math.min(60 * 60 * 24 * 7, expiresInSeconds)));
+    if (!error && data?.signedUrl && isValidHttpsMediaUrl(data.signedUrl)) {
+      return data.signedUrl;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+export function buildEyeVerificationStoragePath(uid: string): string {
+  const safeUid = sanitizeSupabaseChannelKey(uid);
+  return safeUid ? `${safeUid}/eye.jpg` : '';
+}
+
+function normalizeEyePhotoPathForDb(uid: string, raw?: string | null): string | undefined {
+  const safeUid = sanitizeSupabaseChannelKey(uid);
+  if (!safeUid) return undefined;
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return undefined;
+  // Never store a public/signed HTTP URL or inline data URL in eye_verification.eye_photo_url;
+  // always store ONLY the private storage object path `<uid>/eye.jpg`.
+  if (trimmed.startsWith(`${safeUid}/`) && !trimmed.includes('..') && !/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (trimmed.startsWith(`${EYE_VERIFICATION_BUCKET}/${safeUid}/`)) {
+    return trimmed.slice(EYE_VERIFICATION_BUCKET.length + 1);
+  }
+  return buildEyeVerificationStoragePath(safeUid);
+}
+
+export async function getSignedEyeVerificationPhotoUrl(
+  storagePath: string,
+  expiresInSeconds = EYE_SIGNED_URL_TTL_SECONDS
+): Promise<string | null> {
+  const trimmed = String(storagePath || '').trim().replace(/^\/+/, '');
+  if (!trimmed || /^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:')) return null;
+  const cleanPath = trimmed.startsWith(`${EYE_VERIFICATION_BUCKET}/`)
+    ? trimmed.slice(EYE_VERIFICATION_BUCKET.length + 1)
+    : trimmed;
+  return createSignedStorageUrl(EYE_VERIFICATION_BUCKET, cleanPath, expiresInSeconds);
+}
 
 /**
- * Uploads a live-captured Eye Verification / Profile photo directly to Supabase Storage
- * (`profile-photos` bucket with `chat-media` fallback) under `profiles/<uid>/...` so RLS
- * policies allow authenticated owners to persist lightweight HTTPS references cleanly.
+ * Uploads a live-captured Eye Verification photo EXCLUSIVELY to the private `eye-verification`
+ * bucket at `<uid>/eye.jpg`. Never writes eye photos to `profile-photos` and never returns a
+ * public URL (reads strictly via `createSignedUrl`).
+ */
+export async function uploadEyeVerificationPhotoToSupabase(params: {
+  uid: string;
+  dataUrl: string;
+}): Promise<{ storagePath: string; signedUrl: string } | null> {
+  const safeUid = sanitizeSupabaseChannelKey(params.uid);
+  const raw = (params.dataUrl || '').trim();
+  if (!safeUid || !raw) return null;
+
+  const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
+  if (!match) return null;
+
+  const normalizedMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  if (!ALLOWED_EYE_PHOTO_MIMES.has(normalizedMime)) return null;
+
+  try {
+    const binary = atob(match[2]);
+    if (!binary.length || binary.length > MAX_EYE_PHOTO_UPLOAD_BYTES) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: 'image/jpeg' });
+    const storagePath = buildEyeVerificationStoragePath(safeUid);
+    const client = getSupabaseClient();
+
+    const { error } = await client.storage
+      .from(EYE_VERIFICATION_BUCKET)
+      .upload(storagePath, blob, {
+        contentType: 'image/jpeg',
+        cacheControl: '3600',
+        upsert: true,
+      });
+    if (error) return null;
+
+    const signedUrl = await getSignedEyeVerificationPhotoUrl(storagePath, EYE_SIGNED_URL_TTL_SECONDS);
+    if (!signedUrl) return null;
+
+    return {
+      storagePath,
+      signedUrl,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveEyeVerificationToSupabase(params: {
+  uid: string;
+  eyeDescriptor?: unknown;
+  eyePhotoPath?: string | null;
+  photoVerifiedAtIso?: string;
+  verificationMetadata?: Record<string, unknown>;
+}): Promise<{ synced: boolean; storagePath?: string }> {
+  const safeUid = sanitizeSupabaseChannelKey(params.uid);
+  if (!safeUid) return { synced: false };
+
+  const cleanPath = normalizeEyePhotoPathForDb(safeUid, params.eyePhotoPath);
+  if (!params.eyeDescriptor && !cleanPath) return { synced: false };
+
+  const nowIso = new Date().toISOString();
+  const row: Record<string, unknown> = {
+    user_id: safeUid,
+    ...(params.eyeDescriptor ? { eye_descriptor: params.eyeDescriptor } : {}),
+    ...(cleanPath ? { eye_photo_url: cleanPath } : {}),
+    photo_verified_at: params.photoVerifiedAtIso || nowIso,
+    ...(params.verificationMetadata ? { verification_metadata: params.verificationMetadata } : {}),
+    updated_at: nowIso,
+  };
+
+  try {
+    const client = getSupabaseClient();
+    const { error } = await client
+      .from('eye_verification')
+      .upsert(row, { onConflict: 'user_id' });
+    return { synced: !error, storagePath: cleanPath };
+  } catch {
+    return { synced: false, storagePath: cleanPath };
+  }
+}
+
+export async function fetchEyeVerificationFromSupabase(uid: string): Promise<{
+  userId: string;
+  eyeDescriptor: unknown;
+  eyePhotoPath?: string;
+  signedPhotoUrl?: string;
+  photoVerifiedAtIso?: string;
+} | null> {
+  const safeUid = sanitizeSupabaseChannelKey(uid);
+  if (!safeUid) return null;
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('eye_verification')
+      .select('user_id, eye_descriptor, eye_photo_url, photo_verified_at')
+      .eq('user_id', safeUid)
+      .maybeSingle();
+    if (error || !data) return null;
+    const rawPath = typeof data.eye_photo_url === 'string' ? data.eye_photo_url.trim() : '';
+    const eyePhotoPath = rawPath ? normalizeEyePhotoPathForDb(safeUid, rawPath) : undefined;
+    const signedPhotoUrl = eyePhotoPath
+      ? (await getSignedEyeVerificationPhotoUrl(eyePhotoPath, EYE_SIGNED_URL_TTL_SECONDS)) || undefined
+      : undefined;
+    return {
+      userId: String(data.user_id || safeUid),
+      eyeDescriptor: data.eye_descriptor ?? null,
+      eyePhotoPath,
+      signedPhotoUrl,
+      photoVerifiedAtIso: typeof data.photo_verified_at === 'string' ? data.photo_verified_at : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Uploads Eye Verification photos strictly to private bucket `eye-verification` at `<uid>/eye.jpg`
+ * (NEVER `profile-photos`), and uploads standard avatar/cover photos to private `profile-photos`
+ * under `<uid>/<kind>_...` returning signed URLs via `createSignedUrl`.
  */
 export async function uploadVerifiedEyePhotoToSupabaseStorage(params: {
   uid: string;
@@ -361,6 +525,18 @@ export async function uploadVerifiedEyePhotoToSupabaseStorage(params: {
   const safeUid = sanitizeSupabaseChannelKey(params.uid);
   const raw = (params.dataUrl || '').trim();
   if (!safeUid || !raw) return null;
+
+  if (!params.kind || params.kind === 'eye') {
+    const eyeUpload = await uploadEyeVerificationPhotoToSupabase({
+      uid: safeUid,
+      dataUrl: raw,
+    });
+    if (!eyeUpload) return null;
+    return {
+      publicUrl: eyeUpload.signedUrl,
+      storagePath: eyeUpload.storagePath,
+    };
+  }
 
   if (isValidHttpsMediaUrl(raw)) {
     return { publicUrl: raw, storagePath: '' };
@@ -381,22 +557,23 @@ export async function uploadVerifiedEyePhotoToSupabaseStorage(params: {
     }
     const blob = new Blob([bytes], { type: normalizedMime });
     const ext = normalizedMime === 'image/png' ? 'png' : normalizedMime === 'image/webp' ? 'webp' : 'jpg';
-    const prefix = params.kind === 'cover' ? 'cover' : params.kind === 'avatar' ? 'avatar' : 'eye';
-    const objectKey = `profiles/${safeUid}/${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const prefix = params.kind === 'cover' ? 'cover' : 'avatar';
+    // Path starts with `<uid>/` so `(storage.foldername(name))[1] = auth.uid()::text` passes strictly
+    const objectKey = `${safeUid}/${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
     const client = getSupabaseClient();
 
     for (const bucket of PROFILE_PHOTO_BUCKETS) {
       try {
         const { error } = await client.storage.from(bucket).upload(objectKey, blob, {
           contentType: normalizedMime,
-          cacheControl: '31536000',
+          cacheControl: '3600',
           upsert: true,
         });
         if (error) continue;
-        const { data } = client.storage.from(bucket).getPublicUrl(objectKey);
-        if (data?.publicUrl && isValidHttpsMediaUrl(data.publicUrl)) {
+        const signedUrl = await createSignedStorageUrl(bucket, objectKey, DEFAULT_SIGNED_URL_TTL_SECONDS);
+        if (signedUrl) {
           return {
-            publicUrl: data.publicUrl,
+            publicUrl: signedUrl,
             storagePath: `${bucket}/${objectKey}`,
           };
         }
@@ -419,9 +596,23 @@ function sanitizeSafeAvatarForDb(raw?: string): string | undefined {
   return undefined;
 }
 
+function stripBiometricsFromMetadata(
+  meta?: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  if (!meta || typeof meta !== 'object') return undefined;
+  const clean: Record<string, unknown> = { ...meta };
+  delete clean.eyeDescriptor;
+  delete clean.faceDescriptor;
+  delete clean.eyePhotoUrl;
+  delete clean.eye_descriptor;
+  delete clean.eye_photo_url;
+  return clean;
+}
+
 /**
  * Saves or updates a user's editable profile (Display Name, Phone Number, About, Photo)
- * to Supabase `profiles` table (plus `user_profiles` fallback when a phone number is present).
+ * to Supabase `profiles` table (with zero biometric columns), and stores `eye_descriptor` +
+ * private path (`<uid>/eye.jpg`) strictly in the owner-only `eye_verification` table.
  */
 export async function saveProfileToSupabase(
   profile: SupabaseProfileRecord
@@ -449,6 +640,7 @@ export async function saveProfileToSupabase(
     const cleanDetectedCountry = String(profile.detectedCountry || profile.country || '')
       .trim()
       .slice(0, 80);
+    const safeMetadata = stripBiometricsFromMetadata(profile.verificationMetadata);
     const row: Record<string, unknown> = {
       id: safeUid,
       display_name: cleanName,
@@ -464,16 +656,8 @@ export async function saveProfileToSupabase(
         : typeof profile.irisVerified === 'boolean'
           ? { eye_verified: profile.irisVerified }
           : {}),
-      ...(profile.eyePhotoUrl && sanitizeSafeAvatarForDb(profile.eyePhotoUrl)
-        ? { eye_photo_url: sanitizeSafeAvatarForDb(profile.eyePhotoUrl) }
-        : safeAvatar !== undefined && (profile.eyeVerified || profile.irisVerified)
-          ? { eye_photo_url: safeAvatar }
-          : {}),
-      ...(profile.eyeDescriptor ? { eye_descriptor: profile.eyeDescriptor } : {}),
       ...(profile.photoVerifiedAtIso ? { photo_verified_at: profile.photoVerifiedAtIso } : {}),
-      ...(profile.verificationMetadata
-        ? { verification_metadata: profile.verificationMetadata }
-        : {}),
+      ...(safeMetadata ? { verification_metadata: safeMetadata } : {}),
       ...(profile.about !== undefined ? { about: String(profile.about).slice(0, 140) } : {}),
       ...(profile.bio !== undefined ? { bio: String(profile.bio).slice(0, 300) } : {}),
       ...(profile.statusMessage !== undefined
@@ -497,28 +681,7 @@ export async function saveProfileToSupabase(
       const isUniqueConflict =
         error.code === '23505' || /duplicate key|already exists|unique constraint/i.test(error.message || '');
 
-      // If email/phone already exists on an existing profile row, safely update & reuse it with zero error
-      if (isUniqueConflict && cleanEmail) {
-        const { data: existingByEmail } = await client
-          .from('profiles')
-          .select('id')
-          .eq('email', cleanEmail)
-          .maybeSingle();
-        if (existingByEmail?.id) {
-          const updatePatch = { ...row };
-          delete updatePatch.id;
-          const { error: updErr } = await client
-            .from('profiles')
-            .update(updatePatch)
-            .eq('id', existingByEmail.id);
-          if (!updErr) {
-            synced = true;
-          }
-        }
-      }
-
       if (!synced) {
-        // Fallback for profiles schemas without newer verification columns or with unique constraints
         const fallbackRow: Record<string, unknown> = {
           id: safeUid,
           display_name: cleanName,
@@ -559,6 +722,18 @@ export async function saveProfileToSupabase(
     // Non-fatal fallback below
   }
 
+  // Persist biometric eye_descriptor & private path (<uid>/eye.jpg) strictly in `eye_verification`
+  if (profile.eyeDescriptor || profile.eyePhotoUrl) {
+    const eyeSync = await saveEyeVerificationToSupabase({
+      uid: safeUid,
+      eyeDescriptor: profile.eyeDescriptor,
+      eyePhotoPath: normalizeEyePhotoPathForDb(safeUid, profile.eyePhotoUrl),
+      photoVerifiedAtIso: profile.photoVerifiedAtIso || nowIso,
+      verificationMetadata: stripBiometricsFromMetadata(profile.verificationMetadata),
+    });
+    if (eyeSync.synced) synced = true;
+  }
+
   if (cleanPhone) {
     const phoneSync = await savePhoneProfileToSupabase({
       uid: safeUid,
@@ -578,8 +753,11 @@ export async function saveProfileToSupabase(
 }
 
 /**
- * Fetches a user's live profile (Display Name, Phone Number, Avatar, About) from Supabase `profiles`,
- * falling back cleanly to `user_profiles`.
+ * Fetches a user's live profile safely:
+ * - For the authenticated owner (`uid === auth.uid()`), reads full owner profile from `profiles`
+ *   plus private eye verification metadata from `eye_verification`.
+ * - For non-owners, reads ONLY the safe `public_profiles` view (`id, display_name, avatar_url, about, last_seen`).
+ * - For phone lookups, uses the `SECURITY DEFINER` RPC `find_user_by_phone`.
  */
 export async function fetchProfileFromSupabase(params: {
   uid?: string;
@@ -596,35 +774,32 @@ export async function fetchProfileFromSupabase(params: {
 
   try {
     const client = getSupabaseClient();
+    const { data: sessionData } = await client.auth.getSession();
+    const authUid = sessionData?.session?.user?.id || '';
+    const authEmail = (sessionData?.session?.user?.email || '').trim().toLowerCase();
+    const isSelfUid = Boolean(safeUid && authUid && safeUid === authUid);
+    const isSelfEmail = Boolean(cleanEmail && authEmail && cleanEmail === authEmail);
+
     let row: Record<string, unknown> | null = null;
 
-    if (safeUid) {
+    if (isSelfUid || isSelfEmail) {
+      const targetUid = safeUid || authUid;
       const { data, error } = await client
         .from('profiles')
-        .select('*')
+        .select(
+          'id, email, display_name, full_name, phone, phone_number, phone_country_code, detected_country, avatar_url, iris_verified, eye_verified, photo_verified_at, verification_metadata, about, bio, status_message, country, dial_code, preferred_language, preferred_language_name, last_seen, updated_at'
+        )
+        .eq('id', targetUid)
+        .maybeSingle();
+      if (!error && data) {
+        row = data as Record<string, unknown>;
+      }
+    } else if (safeUid) {
+      // Non-owner profile read: strictly use safe `public_profiles` view (NO email, phone, or eye_*)
+      const { data, error } = await client
+        .from('public_profiles')
+        .select('id, display_name, avatar_url, about, last_seen')
         .eq('id', safeUid)
-        .maybeSingle();
-      if (!error && data) {
-        row = data as Record<string, unknown>;
-      }
-    }
-
-    if (!row && cleanEmail) {
-      const { data, error } = await client
-        .from('profiles')
-        .select('*')
-        .eq('email', cleanEmail)
-        .maybeSingle();
-      if (!error && data) {
-        row = data as Record<string, unknown>;
-      }
-    }
-
-    if (!row && cleanPhone) {
-      const { data, error } = await client
-        .from('profiles')
-        .select('*')
-        .eq('phone_number', cleanPhone)
         .maybeSingle();
       if (!error && data) {
         row = data as Record<string, unknown>;
@@ -671,6 +846,7 @@ export async function fetchProfileFromSupabase(params: {
         ...(resolvedDetectedCountry ? { detectedCountry: resolvedDetectedCountry } : {}),
         ...(resolvedAvatar ? { avatarUrl: resolvedAvatar } : {}),
         ...(typeof row.iris_verified === 'boolean' ? { irisVerified: row.iris_verified } : {}),
+        ...(typeof row.eye_verified === 'boolean' ? { eyeVerified: row.eye_verified } : {}),
         ...(typeof row.photo_verified_at === 'string'
           ? { photoVerifiedAtIso: row.photo_verified_at }
           : {}),
@@ -695,8 +871,8 @@ export async function fetchProfileFromSupabase(params: {
       };
     }
 
-    // Fallback to user_profiles table
-    if (safeUid) {
+    // Owner fallback to user_profiles
+    if (isSelfUid) {
       const legacy = await fetchPhoneProfileFromSupabase(safeUid);
       if (legacy) {
         return {
@@ -711,6 +887,7 @@ export async function fetchProfileFromSupabase(params: {
         };
       }
     }
+    // Phone lookup strictly via SECURITY DEFINER RPC `find_user_by_phone`
     if (cleanPhone) {
       const byPhone = await lookupPhoneProfileInSupabase(cleanPhone);
       if (byPhone) {
@@ -731,85 +908,51 @@ export async function fetchProfileFromSupabase(params: {
 }
 
 /**
- * Fetches registered PK Chat user profiles with verified photo references from Supabase `profiles`
- * so returning Old Users on ANY phone can sign in instantly with strict photo verification.
+ * Fetches ONLY the authenticated owner's own verified eye descriptor and signed photo URL
+ * from the strict owner-only `eye_verification` table (+ own `profiles` row).
+ * Never queries other users' biometrics or `profiles` rows.
  */
 export async function fetchRegisteredPhotoProfilesFromSupabase(): Promise<RegisteredPhotoAccount[]> {
   try {
     const client = getSupabaseClient();
-    const { data, error } = await client
-      .from('profiles')
-      .select('*')
-      .order('updated_at', { ascending: false })
-      .limit(200);
-    if (error || !Array.isArray(data)) return [];
+    const { data: sessionData } = await client.auth.getSession();
+    const authUid = sessionData?.session?.user?.id || '';
+    if (!authUid) return [];
 
-    const results: RegisteredPhotoAccount[] = [];
-    for (const raw of data) {
-      const row = raw as Record<string, unknown>;
-      const uid = String(row.id || row.uid || '').trim();
-      if (!uid) continue;
+    const [eyeRec, ownProfile] = await Promise.all([
+      fetchEyeVerificationFromSupabase(authUid),
+      fetchProfileFromSupabase({ uid: authUid }),
+    ]);
 
-      const meta =
-        row.verification_metadata && typeof row.verification_metadata === 'object'
-          ? (row.verification_metadata as Record<string, unknown>)
-          : null;
-      const descriptor = isValidFaceDescriptor(row.eye_descriptor)
-        ? row.eye_descriptor
-        : meta && isValidFaceDescriptor(meta.eyeDescriptor)
-          ? meta.eyeDescriptor
-          : meta && isValidFaceDescriptor(meta.faceDescriptor)
-            ? meta.faceDescriptor
-            : null;
-      const avatarUrl =
-        (typeof row.eye_photo_url === 'string' && sanitizeSafeAvatarForDb(row.eye_photo_url)) ||
-        (typeof row.avatar_url === 'string' ? sanitizeSafeAvatarForDb(row.avatar_url) : undefined);
+    const descriptor = isValidFaceDescriptor(eyeRec?.eyeDescriptor)
+      ? eyeRec.eyeDescriptor
+      : null;
+    const resolvedPhotoUrl = eyeRec?.signedPhotoUrl || ownProfile?.avatarUrl;
 
-      // Only include accounts that actually have a registered eye descriptor or photo
-      if (!descriptor && !avatarUrl) continue;
+    if (!descriptor && !resolvedPhotoUrl) return [];
 
-      const rawPhone =
-        (typeof row.phone === 'string' && row.phone.trim() ? row.phone : '') ||
-        (typeof row.phone_number === 'string' && row.phone_number.trim() ? row.phone_number : '');
-      const cleanPhone = rawPhone ? sanitizeLocalPhoneNumber(rawPhone) : undefined;
-      const cleanEmail =
-        typeof row.email === 'string' && row.email.includes('@')
-          ? row.email.trim().toLowerCase().slice(0, 160)
-          : undefined;
-
-      results.push({
-        uid,
-        displayName: String(row.display_name || row.full_name || 'PK Chat Member')
-          .trim()
-          .slice(0, 100),
-        email: cleanEmail,
-        phoneNumber: cleanPhone,
-        phoneCountryCode:
-          typeof row.phone_country_code === 'string'
-            ? row.phone_country_code.slice(0, 12)
-            : typeof row.dial_code === 'string'
-              ? row.dial_code.slice(0, 12)
-              : undefined,
-        country: typeof row.country === 'string' ? row.country.slice(0, 80) : undefined,
-        dialCode: typeof row.dial_code === 'string' ? row.dial_code.slice(0, 12) : undefined,
-        preferredLanguage:
-          typeof row.preferred_language === 'string' ? row.preferred_language.slice(0, 16) : 'en',
-        preferredLanguageName:
-          typeof row.preferred_language_name === 'string'
-            ? row.preferred_language_name.slice(0, 64)
-            : 'English',
-        avatarUrl,
+    return [
+      {
+        uid: authUid,
+        displayName: ownProfile?.displayName || 'PK Chat Member',
+        email: ownProfile?.email,
+        phoneNumber: ownProfile?.phoneNumber,
+        phoneCountryCode: ownProfile?.phoneCountryCode || ownProfile?.dialCode,
+        country: ownProfile?.country,
+        dialCode: ownProfile?.dialCode,
+        preferredLanguage: ownProfile?.preferredLanguage || 'en',
+        preferredLanguageName: ownProfile?.preferredLanguageName || 'English',
+        avatarUrl: resolvedPhotoUrl,
         faceDescriptor: descriptor,
-        updatedAtIso: typeof row.updated_at === 'string' ? row.updated_at : undefined,
-      });
-    }
-    return results;
+        updatedAtIso: ownProfile?.updatedAtIso || eyeRec?.photoVerifiedAtIso,
+      },
+    ];
   } catch {
     return [];
   }
 }
 
-const STATUS_MEDIA_BUCKETS = ['statuses', CHAT_MEDIA_BUCKET, VOICE_MESSAGES_BUCKET] as const;
+const STATUS_MEDIA_BUCKETS = [STATUSES_BUCKET, CHAT_MEDIA_BUCKET, VOICE_MESSAGES_BUCKET] as const;
 const MAX_STATUS_IMAGE_UPLOAD_BYTES = 15 * 1024 * 1024;
 const MAX_STATUS_VIDEO_UPLOAD_BYTES = 100 * 1024 * 1024;
 
@@ -856,7 +999,8 @@ export async function uploadStatusMediaToSupabaseStorage(params: {
                 ? 'mp4'
                 : 'jpg';
 
-  const objectKey = `status_${safeUid}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  // First folder segment is `<uid>` so `(storage.foldername(name))[1] = auth.uid()::text` matches strictly
+  const objectKey = `${safeUid}/status_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
   const client = getSupabaseClient();
 
   for (const bucket of STATUS_MEDIA_BUCKETS) {
@@ -867,10 +1011,10 @@ export async function uploadStatusMediaToSupabaseStorage(params: {
         upsert: false,
       });
       if (error) continue;
-      const { data } = client.storage.from(bucket).getPublicUrl(objectKey);
-      if (data?.publicUrl && isValidHttpsMediaUrl(data.publicUrl)) {
+      const signedUrl = await createSignedStorageUrl(bucket, objectKey, 60 * 60 * 24);
+      if (signedUrl) {
         return {
-          publicUrl: data.publicUrl,
+          publicUrl: signedUrl,
           storagePath: `${bucket}/${objectKey}`,
         };
       }
@@ -949,9 +1093,11 @@ function mapSupabaseRowToStatusUpdate(row: SupabaseStatusRow): StatusUpdate | nu
           caption: row.caption ? String(row.caption).slice(0, 500) : undefined,
         }),
     privacyMode:
-      row.privacy_mode === 'contacts_except' || row.privacy_mode === 'only_share_with'
-        ? row.privacy_mode
-        : 'contacts',
+      row.privacy_mode === 'contacts_except' || row.privacy_mode === 'except'
+        ? 'contacts_except'
+        : row.privacy_mode === 'only_share_with' || row.privacy_mode === 'selected'
+          ? 'only_share_with'
+          : 'contacts',
     authorizedViewerIds: Array.isArray(row.authorized_viewer_ids)
       ? row.authorized_viewer_ids.filter((v): v is string => typeof v === 'string').slice(0, 200)
       : [userId],
@@ -1267,7 +1413,8 @@ export async function uploadVoiceMessageToSupabase(params: {
   const contentType = normalizeAudioMimeType(params.mimeType || params.blob.type);
   const ext = audioExtensionForMime(contentType);
   const fileToken = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const storagePath = `${safeChat}/${safeUid}/${fileToken}.${ext}`;
+  // First folder segment is `<uid>` so `(storage.foldername(name))[1] = auth.uid()::text` passes strictly
+  const storagePath = `${safeUid}/${safeChat}/${fileToken}.${ext}`;
 
   try {
     const client = getSupabaseClient();
@@ -1281,13 +1428,17 @@ export async function uploadVoiceMessageToSupabase(params: {
 
     if (error) return null;
 
-    const { data } = client.storage.from(VOICE_MESSAGES_BUCKET).getPublicUrl(storagePath);
-    if (!data?.publicUrl || !isValidHttpsMediaUrl(data.publicUrl)) {
+    const signedUrl = await createSignedStorageUrl(
+      VOICE_MESSAGES_BUCKET,
+      storagePath,
+      DEFAULT_SIGNED_URL_TTL_SECONDS
+    );
+    if (!signedUrl) {
       return null;
     }
 
     return {
-      publicUrl: data.publicUrl,
+      publicUrl: signedUrl,
       storagePath,
     };
   } catch {
@@ -3537,13 +3688,15 @@ export async function saveSosAlertToSupabase(params: {
   // Strictly block VIP founder numbers from ever being logged or dialed via SOS
   const rawDial = typeof params.emergencyNumberDialed === 'string' ? params.emergencyNumberDialed.trim() : '';
   const safeDialNumber =
-    rawDial && !isVipFounderFreeNumber(rawDial) ? rawDial.replace(/[^0-9+*#()-]/g, '').slice(0, 32) : null;
+    rawDial && !isVipFounderFreeNumber(rawDial) && !isPreseededNonUserSosNumber(rawDial)
+      ? rawDial.replace(/[^0-9+*#()-]/g, '').slice(0, 32)
+      : null;
 
   const nowIso = new Date().toISOString();
   const expiresAtIso =
     typeof params.expiresAtMs === 'number' && Number.isFinite(params.expiresAtMs)
       ? new Date(params.expiresAtMs).toISOString()
-      : new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString();
+      : new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
 
   const payload = {
     id: safeAlertId,
@@ -3627,6 +3780,7 @@ export interface SupabaseLiveLocationRecord {
   userId: string;
   userName: string;
   chatId?: string;
+  sharedWith: string[];
   latitude: number;
   longitude: number;
   accuracyMeters?: number;
@@ -3642,6 +3796,7 @@ interface RawLiveLocationRow {
   user_id?: string;
   user_name?: string;
   chat_id?: string | null;
+  shared_with?: string[] | null;
   latitude?: number;
   longitude?: number;
   accuracy_meters?: number | null;
@@ -3669,6 +3824,9 @@ function mapRawLiveLocationRow(row: RawLiveLocationRow): SupabaseLiveLocationRec
     userId,
     userName: String(row.user_name || 'PK Chat User').slice(0, 100),
     chatId: row.chat_id ? String(row.chat_id) : undefined,
+    sharedWith: Array.isArray(row.shared_with)
+      ? row.shared_with.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).slice(0, 100)
+      : [],
     latitude: lat,
     longitude: lng,
     accuracyMeters:
@@ -3691,6 +3849,7 @@ export async function upsertLiveLocationToSupabase(params: {
   userId: string;
   userName: string;
   chatId?: string;
+  sharedWith?: string[];
   latitude: number;
   longitude: number;
   accuracyMeters?: number;
@@ -3713,6 +3872,14 @@ export async function upsertLiveLocationToSupabase(params: {
     return { saved: false, id, expiresAtMs };
   }
 
+  const sharedWith = Array.from(
+    new Set(
+      (params.sharedWith || [])
+        .map((recipient) => String(recipient || '').trim().slice(0, 128))
+        .filter((recipient) => recipient.length > 0 && recipient !== safeUserId)
+    )
+  ).slice(0, 100);
+
   try {
     const client = getSupabaseClient();
     const { error } = await client.from('live_locations').upsert(
@@ -3721,6 +3888,7 @@ export async function upsertLiveLocationToSupabase(params: {
         user_id: safeUserId,
         user_name: String(params.userName || 'PK Chat User').trim().slice(0, 100),
         chat_id: params.chatId ? String(params.chatId).trim().slice(0, 128) : null,
+        shared_with: sharedWith,
         latitude: Number(params.latitude.toFixed(6)),
         longitude: Number(params.longitude.toFixed(6)),
         accuracy_meters:

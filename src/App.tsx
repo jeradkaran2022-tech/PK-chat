@@ -47,7 +47,6 @@ function PkChatRouter() {
   const {
     activeScreen,
     authReady,
-    firebaseUser,
     supabaseUser,
     isLocalPreviewSession,
     userProfile,
@@ -56,7 +55,7 @@ function PkChatRouter() {
     appLanguageName,
     startTrialWithLanguage,
   } = usePkChat();
-  const hasActiveSession = Boolean(firebaseUser || supabaseUser || isLocalPreviewSession);
+  const hasActiveSession = Boolean(supabaseUser || isLocalPreviewSession);
 
   // WhatsApp-style native launch screen while persisted Supabase Auth session resolves
   // Prevents flashing onboarding screens for signed-in returning users on Android TWA/PWA
@@ -126,7 +125,10 @@ function PkChatRouter() {
               void startTrialWithLanguage({
                 languageCode: appLanguage || 'en',
                 languageName: appLanguageName || 'English',
-                fullName: firebaseUser?.displayName || undefined,
+                fullName:
+                  (typeof supabaseUser?.user_metadata?.full_name === 'string'
+                    ? supabaseUser.user_metadata.full_name
+                    : undefined) || undefined,
               })
             }
             className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-bold transition-colors"

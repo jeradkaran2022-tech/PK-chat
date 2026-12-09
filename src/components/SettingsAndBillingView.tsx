@@ -3846,7 +3846,7 @@ export function SettingsAndBillingView() {
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200 text-[10px] font-bold">
-                  {emergencyContacts.length} Saved in Firestore
+                  {emergencyContacts.length}/3 Personal SOS Contacts
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -3950,7 +3950,7 @@ export function SettingsAndBillingView() {
                           );
                         } else {
                           statuses.push(
-                            `📱 Contact ${idx + 1} (${slot.name.trim()}): Saved in Firestore with Offline SIM SMS Cascade Fallback (not discoverable in phone directory).`
+                            `📱 Contact ${idx + 1} (${slot.name.trim()}): Saved for Personal SOS with Offline SIM SMS Cascade Fallback (not discoverable in phone directory).`
                           );
                         }
                       }

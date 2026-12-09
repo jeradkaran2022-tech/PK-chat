@@ -87,12 +87,10 @@ import {
 } from '../lib/supabaseRealtime';
 import {
   CHAT_ANIMATION_META,
-  CelebrationCategory,
   ChatAnimationType,
   FESTIVAL_3D_CARDS,
   detectChatKeywordAnimation,
   getUniversalBroadcastPresets,
-  getUniversalCelebrationCards,
 } from '../data/festivals';
 import { getFastAccurateGps } from '../lib/connectivityAndDnd';
 import { FestivalCanvasOverlay } from './FestivalCanvasOverlay';
@@ -106,18 +104,24 @@ import {
 } from '../lib/supabaseRealtime';
 import { formatCountdownMs, isExpiresAtExpired } from '../hooks/useCompassAndSos';
 import { MessengerDisasterAlerts } from './MessengerDisasterAlerts';
+import { AlertLanguageDropdown } from './AlertLanguageDropdown';
 import {
-  DISASTER_ALERT_LANGUAGES,
+  PkChatOfficialAvatar,
+  PkGlobalAlertOfficialAvatar,
+} from './OfficialChannelAvatars';
+import {
   DisasterAlertLanguageCode,
   EMERGENCY_ALERT_READ_CHANGED_EVENT,
   MessengerDisasterAlertItem,
-  PK_EMERGENCY_ALERT_OFFICIAL_NAME,
+  PK_GLOBAL_ALERT_OFFICIAL_NAME,
+  filterVerifiedBulletinsForUserLocation,
   formatMessengerAlertTimeLabel,
   getEmergencyAlertCategoryLabel,
   getReadEmergencyAlertIds,
+  isAppFounderGlobalAlertOwner,
   markEmergencyAlertIdsRead,
   mergeGlobalEmergencyAlerts,
-  subscribeSupabaseDisasterAlerts,
+  subscribeSupabaseVerifiedAlerts,
 } from '../lib/messengerDisasterAlerts';
 import { QrCodeModal, QrModalInitialTab } from './QrCodeModal';
 import { PkMediaModal, PkMediaModalItem } from './PkMediaModal';
@@ -231,7 +235,6 @@ import {
   buildOfficialInboxGreetings,
   computeUnreadOfficialInboxCount,
   getReadOfficialIds,
-  localizeRedAlert,
   markOfficialIdsRead,
 } from '../lib/officialInboxEngine';
 import {
@@ -400,6 +403,27 @@ function formatMsgTime(ts: unknown): string {
   return 'Now';
 }
 
+function getMsgDateKey(ts: unknown): string {
+  const date = parseAnyTimestampDate(ts);
+  if (!date) return 'today';
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function formatMsgDateLabel(ts: unknown): string {
+  const date = parseAnyTimestampDate(ts);
+  if (!date) return 'Today';
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const msgStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((todayStart - msgStart) / (24 * 60 * 60 * 1000));
+  if (diffDays === 0) return 'Today';
+  if (diffDays === 1) return 'Yesterday';
+  const sameYear = date.getFullYear() === now.getFullYear();
+  return date.toLocaleDateString('en-US', sameYear
+    ? { month: 'short', day: 'numeric' }
+    : { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 function formatLastSeenLabel(ts: unknown): string {
   const date = parseAnyTimestampDate(ts);
   if (date) {
@@ -480,8 +504,6 @@ function parsePkPollMessage(text: string): ParsedPkPoll | null {
   }
 }
 
-const WHATSAPP_DOODLE_PATTERN_URI = `url("data:image/svg+xml,%3Csvg width='180' height='180' viewBox='0 0 180 180' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' stroke='%230284c7' stroke-width='1.3' stroke-opacity='0.11'%3E%3Ccircle cx='28' cy='28' r='10'/%3E%3Cpath d='M24 26h.01M32 26h.01M24 31c2.5 2.5 5.5 2.5 8 0'/%3E%3Crect x='82' y='16' width='22' height='16' rx='4'/%3E%3Cpath d='M86 32l-3 5 7-5'/%3E%3Cpath d='M145 24l4-4 4 4-4 10z'/%3E%3Ccircle cx='149' cy='68' r='8'/%3E%3Cpath d='M149 60v-4M149 80v-4M141 68h-4M161 68h-4'/%3E%3Cpath d='M22 86c0-6 10-6 10 0 0 4-5 8-5 8s-5-4-5-8z'/%3E%3Crect x='76' y='78' width='20' height='14' rx='3'/%3E%3Ccircle cx='86' cy='85' r='3.5'/%3E%3Cpath d='M36 138c6-10 18-10 24 0'/%3E%3Ccircle cx='48' cy='148' r='3'/%3E%3Cpath d='M110 132l8-6v16l-8-6h-6v-4z'/%3E%3Cpath d='M150 136a9 9 0 1 0-12 8l-2 5 6-2a9 9 0 0 0 8-11z'/%3E%3C/g%3E%3C/svg%3E")`;
-
 const VOICE_WAVEFORM_BARS = [
   10, 18, 14, 24, 16, 28, 20, 12, 22, 26, 15, 19, 28, 17, 13, 25, 21, 16, 27, 14, 20, 24, 15, 18, 11, 16,
 ];
@@ -501,6 +523,8 @@ function WhatsAppVoiceNoteBubble({
   targetLanguage = 'ta',
   targetLanguageName = 'Tamil / English',
   fallbackCaption,
+  timestampLabel,
+  metaTrailing,
 }: {
   src: string;
   isMine: boolean;
@@ -509,6 +533,8 @@ function WhatsAppVoiceNoteBubble({
   targetLanguage?: string;
   targetLanguageName?: string;
   fallbackCaption?: string;
+  timestampLabel?: string;
+  metaTrailing?: React.ReactNode;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -600,8 +626,29 @@ function WhatsAppVoiceNoteBubble({
 
   const progressRatio = duration > 0 ? Math.min(1, currentTime / duration) : 0;
 
+  const avatarNode = (
+    <div className="relative shrink-0">
+      <UserAvatar
+        src={senderAvatar}
+        name={senderName}
+        size="sm"
+        className="!w-[40px] !h-[40px] ring-1 ring-sky-200/80 dark:ring-sky-700/60"
+      />
+      <span
+        aria-hidden="true"
+        className={`absolute -bottom-0.5 ${isMine ? '-left-1' : '-right-1'} w-[17px] h-[17px] rounded-full flex items-center justify-center ring-2 ${
+          isMine
+            ? 'ring-[#D1ECFF] dark:ring-[#0C4A6E]'
+            : 'ring-white dark:ring-[#182632]'
+        } ${playedOnce ? 'bg-[#0369A1] text-white' : 'bg-[#0284C7] text-white'}`}
+      >
+        <Mic className="w-2.5 h-2.5" />
+      </span>
+    </div>
+  );
+
   return (
-    <div className="min-w-[235px] sm:min-w-[265px] py-0.5 select-none space-y-1.5">
+    <div className="w-[260px] sm:w-[292px] max-w-full py-0.5 select-none space-y-1.5">
       <div className="flex items-center gap-2.5">
         <audio
           ref={audioRef}
@@ -621,22 +668,28 @@ function WhatsAppVoiceNoteBubble({
           className="hidden"
         />
 
+        {!isMine && avatarNode}
+
         {/* Play / Pause Button */}
         <button
           type="button"
           onClick={togglePlay}
           aria-label={playing ? 'Pause voice note' : 'Play voice note'}
-          className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[#0284C7] dark:text-[#38BDF8] hover:bg-sky-500/10 transition-colors"
+          className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0284C7] ${
+            isMine
+              ? 'bg-[#0284C7] hover:bg-[#0369A1] text-white shadow-xs'
+              : 'bg-sky-100 hover:bg-sky-200/80 dark:bg-sky-900/65 dark:hover:bg-sky-800/80 text-[#0369A1] dark:text-[#7DD3FC]'
+          }`}
         >
           {playing ? (
-            <Pause className="w-5 h-5 fill-current" />
+            <Pause className="w-[18px] h-[18px] fill-current" />
           ) : (
-            <Play className="w-5 h-5 fill-current ml-0.5" />
+            <Play className="w-[18px] h-[18px] fill-current ml-0.5" />
           )}
         </button>
 
-        {/* Waveform + Interactive Seek Slider + Duration */}
-        <div className="flex-1 min-w-0 space-y-1">
+        {/* Waveform + Interactive Seek Slider + Aligned Duration / Timestamp / Ticks Row */}
+        <div className="flex-1 min-w-0 space-y-1.5">
           <div className="relative h-7 flex items-center gap-[2.5px]">
             {VOICE_WAVEFORM_BARS.map((barH, idx) => {
               const barPct = idx / VOICE_WAVEFORM_BARS.length;
@@ -648,10 +701,10 @@ function WhatsAppVoiceNoteBubble({
                     active
                       ? 'bg-[#0284C7] dark:bg-[#38BDF8]'
                       : isMine
-                        ? 'bg-[#0284C7]/40 dark:bg-sky-300/45'
-                        : 'bg-slate-400/50 dark:bg-slate-500/60'
+                        ? 'bg-[#0369A1]/35 dark:bg-sky-200/40'
+                        : 'bg-slate-400/55 dark:bg-slate-500/65'
                   }`}
-                  style={{ height: `${Math.max(4, Math.round(barH * 0.85))}px` }}
+                  style={{ height: `${Math.max(4, Math.round(barH * 0.82))}px` }}
                 />
               );
             })}
@@ -672,32 +725,30 @@ function WhatsAppVoiceNoteBubble({
               className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             />
           </div>
-          <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
-            <span>{playing || currentTime > 0 ? formatVoiceSeconds(currentTime) : formatVoiceSeconds(duration)}</span>
-            <button
-              type="button"
-              onClick={cycleRate}
-              className="px-1.5 py-0.5 rounded-full bg-sky-500/15 dark:bg-white/10 text-[10px] font-bold text-[#0369A1] dark:text-[#38BDF8] hover:bg-sky-500/25"
-              title="Playback speed"
-            >
-              {rate}x
-            </button>
+          <div className="flex items-center justify-between gap-2 text-[11px] leading-none text-[#475569] dark:text-sky-200/85 tabular-nums">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="font-medium">
+                {playing || currentTime > 0 ? formatVoiceSeconds(currentTime) : formatVoiceSeconds(duration)}
+              </span>
+              <button
+                type="button"
+                onClick={cycleRate}
+                className="px-1.5 py-0.5 rounded-md bg-sky-600/12 dark:bg-white/12 text-[10px] font-bold text-[#0369A1] dark:text-[#7DD3FC] hover:bg-sky-600/20 transition-colors"
+                title="Playback speed"
+              >
+                {rate}x
+              </button>
+            </div>
+            {(timestampLabel || metaTrailing) && (
+              <div className="flex items-center gap-1 shrink-0 text-[11px] text-[#475569] dark:text-sky-200/80">
+                {timestampLabel && <span>{timestampLabel}</span>}
+                {metaTrailing}
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Sender Avatar with Sky-Blue Glass Mic Badge */}
-        <div className="relative shrink-0">
-          <UserAvatar src={senderAvatar} name={senderName} size="sm" />
-          <span
-            className={`absolute -bottom-0.5 -left-1 w-4 h-4 rounded-full flex items-center justify-center ring-2 ${
-              isMine
-                ? 'ring-[#BAE6FD] dark:ring-sky-900'
-                : 'ring-white dark:ring-[#202C33]'
-            } ${playedOnce ? 'bg-[#0284C7] text-white' : 'bg-[#0EA5E9] text-white'}`}
-          >
-            <Mic className="w-2.5 h-2.5" />
-          </span>
-        </div>
+        {isMine && avatarNode}
       </div>
 
       {/* Built-in Voice Note Transcription Button (Tamil / English Speech-to-Text) */}
@@ -707,14 +758,14 @@ function WhatsAppVoiceNoteBubble({
             type="button"
             disabled={transcribing}
             onClick={() => void handleTranscribeVoiceNote()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/65 dark:bg-sky-950/60 hover:bg-white/90 dark:hover:bg-sky-900/70 border border-sky-300/70 dark:border-sky-700/60 text-[11px] font-semibold text-[#0284C7] dark:text-[#38BDF8] transition-colors disabled:opacity-60"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/75 dark:bg-sky-950/60 hover:bg-white dark:hover:bg-sky-900/75 border border-sky-300/70 dark:border-sky-700/60 text-[11px] font-semibold text-[#0369A1] dark:text-[#7DD3FC] transition-colors disabled:opacity-60"
             aria-label="Transcribe voice note"
           >
             <FileText className="w-3 h-3 shrink-0" />
             <span>{transcribing ? 'Transcribing Tamil/English...' : 'Transcribe'}</span>
           </button>
         ) : (
-          <div className="p-2 rounded-xl bg-white/75 dark:bg-slate-900/75 border border-sky-200/80 dark:border-sky-800/60 text-[12px] leading-snug text-slate-800 dark:text-sky-100 whitespace-pre-wrap">
+          <div className="p-2 rounded-xl bg-white/85 dark:bg-slate-900/80 border border-sky-200/80 dark:border-sky-800/60 text-[12px] leading-snug text-slate-800 dark:text-sky-100 whitespace-pre-wrap">
             <div className="flex items-center justify-between gap-2 mb-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wide text-[#0284C7] dark:text-[#38BDF8]">
                 Transcript (Tamil/English)
@@ -834,7 +885,7 @@ function ChatListAvatarWithStatusRing({
       className={`pointer-events-none absolute ${
         size === 'sm' ? 'bottom-0 right-0 w-2.5 h-2.5' : 'bottom-0.5 right-0.5 w-3 h-3'
       } rounded-full border-2 border-white dark:border-[#111B21] shadow-xs ${
-        isOnline ? 'bg-emerald-500' : 'bg-rose-500'
+        isOnline ? 'bg-[#38BDF8]' : 'bg-slate-400'
       }`}
     />
   ) : null;
@@ -852,6 +903,8 @@ function ChatListAvatarWithStatusRing({
     );
   }
 
+  const gradId = `pk-chat-frost-ring-${size}`;
+
   return (
     <button
       type="button"
@@ -867,19 +920,34 @@ function ChatListAvatarWithStatusRing({
       }}
       aria-label={`View ${name}'s active status`}
       title={`View ${name}'s active status`}
-      className={`relative rounded-full flex items-center justify-center shrink-0 transition-transform hover:scale-[1.04] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0EA5E9] ${
+      className={`relative rounded-full flex items-center justify-center shrink-0 bg-sky-100/40 dark:bg-sky-900/25 backdrop-blur-md transition-transform hover:scale-[1.04] active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#38BDF8] ${
         size === 'sm' ? 'w-[40px] h-[40px]' : 'w-[52px] h-[52px]'
       }`}
     >
       <svg
         className={`pointer-events-none absolute inset-0 -rotate-90 ${
-          statusInfo?.hasUnseen ? 'drop-shadow-[0_0_4px_rgba(14,165,233,0.45)]' : ''
+          statusInfo?.hasUnseen ? 'drop-shadow-[0_0_5px_rgba(56,189,248,0.55)]' : ''
         }`}
         width={boxSize}
         height={boxSize}
         viewBox={`0 0 ${boxSize} ${boxSize}`}
         aria-hidden="true"
       >
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stopColor="#BAE6FD" />
+            <stop offset="50%" stopColor="#38BDF8" />
+            <stop offset="100%" stopColor="#0284C7" />
+          </linearGradient>
+        </defs>
+        <circle
+          cx={center}
+          cy={center}
+          r={radius}
+          fill="none"
+          stroke="rgba(224, 242, 254, 0.55)"
+          strokeWidth={strokeWidth + 1.2}
+        />
         {Array.from({ length: count }).map((_, idx) => {
           const isUnseen = idx >= count - unseenCount;
           const offset = -(idx * (segLen + gap));
@@ -890,8 +958,7 @@ function ChatListAvatarWithStatusRing({
               cy={center}
               r={radius}
               fill="none"
-              stroke={isUnseen ? '#0EA5E9' : '#7DD3FC'}
-              strokeOpacity={isUnseen ? 1 : 0.78}
+              stroke={isUnseen ? `url(#${gradId})` : 'rgba(125, 211, 252, 0.48)'}
               strokeWidth={strokeWidth}
               strokeLinecap="round"
               strokeDasharray={`${segLen} ${circumference}`}
@@ -910,6 +977,8 @@ export function ChatWorkspace() {
   const {
     activeScreen,
     setActiveScreen,
+    supabaseUser,
+    isAdminUser,
     userAccount,
     userProfile,
     profileMedia,
@@ -1001,11 +1070,6 @@ export function ChatWorkspace() {
   const [schedError, setSchedError] = useState<string | null>(null);
   const [schedAiBusy, setSchedAiBusy] = useState(false);
   const [schedSelectedFestival, setSchedSelectedFestival] = useState('fest_global_newyear');
-  const [festivalQuickFilter, setFestivalQuickFilter] = useState<'all' | CelebrationCategory>('all');
-
-  const quickSendFestivalCards = useMemo(() => {
-    return getUniversalCelebrationCards(festivalQuickFilter);
-  }, [festivalQuickFilter]);
 
   const broadcastPresets = useMemo(
     () => getUniversalBroadcastPresets(),
@@ -1015,14 +1079,6 @@ export function ChatWorkspace() {
   const statusGroups = useMemo(
     () => groupStatusesByAuthor(statuses || [], userProfile?.uid || ''),
     [statuses, userProfile?.uid]
-  );
-  const totalMyStatusViews = useMemo(
-    () =>
-      statusGroups.myStatuses.reduce(
-        (sum, st) => sum + (st.viewedByUids?.filter((id) => id !== userProfile?.uid).length || 0),
-        0
-      ),
-    [statusGroups.myStatuses, userProfile?.uid]
   );
 
   const activeStatusByUid = useMemo(() => {
@@ -1312,7 +1368,6 @@ export function ChatWorkspace() {
   const swipeStartXRef = useRef<{ msgId: string; x: number } | null>(null);
   const [deleteDialogMsg, setDeleteDialogMsg] = useState<ChatMessage | null>(null);
   const [showTanglishCards, setShowTanglishCards] = useState(false);
-  const [showQuickCelebrations, setShowQuickCelebrations] = useState(false);
   const [showTajTributeModal, setShowTajTributeModal] = useState(false);
   const [fontStyle, setFontStyle] = useState<FontStyleOption>('normal');
   const [chatAnimation, setChatAnimation] = useState<ChatAnimationType>(null);
@@ -1539,9 +1594,8 @@ export function ChatWorkspace() {
     []
   );
   const [emergencyAlertInboxOpen, setEmergencyAlertInboxOpen] = useState(false);
-  // Default strictly to English; user switches language via single Globe switcher next to English
+  // Default strictly to English; user switches language via scrollable 130+ language dropdown
   const [emergencyAlertLang, setEmergencyAlertLang] = useState<DisasterAlertLanguageCode>('en');
-  const [emergencyGlobeMenuOpen, setEmergencyGlobeMenuOpen] = useState(false);
   const [supabaseDisasterAlerts, setSupabaseDisasterAlerts] = useState<MessengerDisasterAlertItem[]>([]);
   const [emergencyReadVersion, setEmergencyReadVersion] = useState<number>(0);
   const pendingConsentPresetRef = useRef(false);
@@ -1643,66 +1697,73 @@ export function ChatWorkspace() {
     [userDob, userProfile?.fullName]
   );
 
-  const activeUserLang = userProfile?.preferredLanguage || appLanguage || 'en';
   const activeCountryName = consentedLocation?.country || userProfile?.country || 'Global';
 
-  const localizedRedAlerts = useMemo(
+  // Strict Channel Routing for "PK Chat Official" (com.pkset.app):
+  // Only app greetings, birthday wishes, Christmas & New Year festival wishes, app news, and Prashanth keransiya updates.
+  // Never mix emergency, disaster, health, or weather alerts (those belong strictly to "PK Global Alert Official").
+  const officialChannelNotifications = useMemo(
     () =>
-      disasterAlerts.map((alert) =>
-        localizeRedAlert(alert, activeUserLang, activeCountryName)
-      ),
-    [activeCountryName, activeUserLang, disasterAlerts]
+      notifications.filter((n) => {
+        const cat = String(n.category || '').toLowerCase();
+        const textBlob = `${n.title || ''} ${n.body || ''}`.toLowerCase();
+        const isDisasterOrEmergency =
+          /\b(disaster|emergency|red\s*alert|weather|tsunami|earthquake|cyclone|flood|landslide|wildfire|virus|outbreak|pandemic|medical|health\s*alert|nasa|space\s*weather|global\s*alert|sos)\b/i.test(
+            `${cat} ${textBlob}`
+          );
+        return !isDisasterOrEmergency;
+      }),
+    [notifications]
   );
 
   const unreadOfficialCount = useMemo(() => {
     void officialReadVersion;
     return computeUnreadOfficialInboxCount({
       uid: userProfile?.uid,
-      notifications,
-      disasterAlerts,
+      notifications: officialChannelNotifications,
+      disasterAlerts: [],
       greetings: officialGreetings,
     });
-  }, [disasterAlerts, notifications, officialGreetings, officialReadVersion, userProfile?.uid]);
+  }, [officialChannelNotifications, officialGreetings, officialReadVersion, userProfile?.uid]);
 
   const openOfficialInboxAndMarkRead = useCallback(() => {
+    setEmergencyAlertInboxOpen(false);
     setOfficialInboxOpen(true);
     const idsToMark = [
-      ...notifications.map((n) => n.id),
-      ...disasterAlerts.map((a) => `disaster_${a.alertId}`),
+      ...officialChannelNotifications.map((n) => n.id),
       ...officialGreetings.map((g) => g.id),
     ];
     if (idsToMark.length > 0) {
       markOfficialIdsRead(userProfile?.uid, idsToMark);
       setOfficialReadVersion((v) => v + 1);
     }
-    notifications.forEach((n) => {
+    officialChannelNotifications.forEach((n) => {
       if (!n.read) {
         void markNotificationRead(n.id);
       }
     });
-  }, [disasterAlerts, markNotificationRead, notifications, officialGreetings, userProfile?.uid]);
+  }, [markNotificationRead, officialChannelNotifications, officialGreetings, userProfile?.uid]);
 
   useEffect(() => {
     if (!officialInboxOpen) return;
     const idsToMark = [
-      ...notifications.map((n) => n.id),
-      ...disasterAlerts.map((a) => `disaster_${a.alertId}`),
+      ...officialChannelNotifications.map((n) => n.id),
       ...officialGreetings.map((g) => g.id),
     ];
     if (idsToMark.length > 0) {
       markOfficialIdsRead(userProfile?.uid, idsToMark);
       setOfficialReadVersion((v) => v + 1);
     }
-    notifications.forEach((n) => {
+    officialChannelNotifications.forEach((n) => {
       if (!n.read) {
         void markNotificationRead(n.id);
       }
     });
-  }, [disasterAlerts, markNotificationRead, notifications, officialGreetings, officialInboxOpen, userProfile?.uid]);
+  }, [markNotificationRead, officialChannelNotifications, officialGreetings, officialInboxOpen, userProfile?.uid]);
 
-  // Separate Realtime subscription & unread state for "PK Emergency Alert Official"
+  // Separate Realtime subscription & unread state for "PK Global Alert Official" (`public.verified_alerts`)
   useEffect(() => {
-    const unsub = subscribeSupabaseDisasterAlerts((items) => {
+    const unsub = subscribeSupabaseVerifiedAlerts((items) => {
       setSupabaseDisasterAlerts(items);
     });
     const bumpRead = () => setEmergencyReadVersion((v) => v + 1);
@@ -1713,10 +1774,45 @@ export function ChatWorkspace() {
     };
   }, []);
 
-  const globalEmergencyAlerts = useMemo(
-    () => mergeGlobalEmergencyAlerts(supabaseDisasterAlerts, disasterAlerts, 'newest_first'),
-    [disasterAlerts, supabaseDisasterAlerts]
+  const isFounderGlobalAlerts = useMemo(
+    () =>
+      isAppFounderGlobalAlertOwner({
+        phoneNumber: userAccount?.phoneNumber || supabaseUser?.phone || null,
+        isVipFounder: isAdminUser,
+      }),
+    [isAdminUser, supabaseUser?.phone, userAccount?.phoneNumber]
   );
+
+  const globalEmergencyAlerts = useMemo(() => {
+    const merged = mergeGlobalEmergencyAlerts(supabaseDisasterAlerts, disasterAlerts, 'chat_chronological');
+    return filterVerifiedBulletinsForUserLocation(
+      merged,
+      {
+        country: consentedLocation?.country || userProfile?.country || selectedCountry.name,
+        countryCode: consentedLocation?.countryCode || userProfile?.countryCode || selectedCountry.code,
+        city: consentedLocation?.city || consentedLocation?.district || '',
+        region: consentedLocation?.province || consentedLocation?.district || '',
+        latitude: consentedLocation?.latitude,
+        longitude: consentedLocation?.longitude,
+      },
+      { isFounderGlobal: isFounderGlobalAlerts, sortOrder: 'asc' }
+    );
+  }, [
+    consentedLocation?.city,
+    consentedLocation?.country,
+    consentedLocation?.countryCode,
+    consentedLocation?.district,
+    consentedLocation?.latitude,
+    consentedLocation?.longitude,
+    consentedLocation?.province,
+    disasterAlerts,
+    isFounderGlobalAlerts,
+    selectedCountry.code,
+    selectedCountry.name,
+    supabaseDisasterAlerts,
+    userProfile?.country,
+    userProfile?.countryCode,
+  ]);
 
   const unreadEmergencyAlertCount = useMemo(() => {
     void emergencyReadVersion;
@@ -1725,6 +1821,7 @@ export function ChatWorkspace() {
   }, [emergencyReadVersion, globalEmergencyAlerts, userProfile?.uid]);
 
   const openEmergencyAlertInboxAndMarkRead = useCallback(() => {
+    setOfficialInboxOpen(false);
     setEmergencyAlertInboxOpen(true);
     const ids = globalEmergencyAlerts.map((a) => a.id);
     if (ids.length > 0) {
@@ -1741,6 +1838,13 @@ export function ChatWorkspace() {
     );
     setEmergencyReadVersion((v) => v + 1);
   }, [emergencyAlertInboxOpen, globalEmergencyAlerts, userProfile?.uid]);
+
+  useEffect(() => {
+    if (activeScreen !== 'chat_list') {
+      setOfficialInboxOpen(false);
+      setEmergencyAlertInboxOpen(false);
+    }
+  }, [activeScreen]);
 
   // Viber-Style Floating Emojis & WhatsApp Business Custom Auto-Reply
   const [floatingEmojis, setFloatingEmojis] = useState<
@@ -2265,7 +2369,7 @@ export function ChatWorkspace() {
 
     if (!recentIncoming) return;
     const effect = detectReceiverAmbientEffect(recentIncoming.originalText || '');
-    if (!effect) return;
+    if (!effect || effect === 'sunrise' || effect === 'night') return;
     playedReceiverAmbientIdsRef.current.add(recentIncoming.messageId);
     try {
       window.sessionStorage.setItem(
@@ -2311,60 +2415,13 @@ export function ChatWorkspace() {
   }, []);
 
   const triggerAnimationEffect = useCallback(
-    (text: string, forced?: Exclude<ChatAnimationType, null>, manual = false) => {
-      const detected = forced ?? detectChatKeywordAnimation(text);
-      // Keep Take Care calm in English without an oversized flashing popup card
-      if (!detected || detected === 'takecare') return;
-      // Strict animation isolation: if this message already maps to a dedicated 3D ambient/plane/water effect
-      // and wasn't explicitly manually triggered, do not open a competing festival popup mid-way.
-      if (!manual && !forced && detectFullScreenEmojiEffect(text)) return;
-      setAnimatedGreetingText(text.trim() ? text.trim() : null);
-      setChatAnimation(detected);
-      if (animationTimerRef.current !== null) {
-        window.clearTimeout(animationTimerRef.current);
-        animationTimerRef.current = null;
-      }
-      if (!manual) {
-        animationTimerRef.current = window.setTimeout(() => {
-          setChatAnimation(null);
-          setAnimatedGreetingText(null);
-          animationTimerRef.current = null;
-        }, 2300);
-      }
+    (_text: string, _forced?: Exclude<ChatAnimationType, null>, _manual = false) => {
+      // All greetings (Christmas, New Year, festivals, Good Morning, Good Night) render strictly
+      // as compact, normal short chat text message bubbles — never as pop-up banners or overlays.
+      return;
     },
     []
   );
-
-  useEffect(() => {
-    if (
-      (activeScreen !== 'individual_chat' && activeScreen !== 'group_chat') ||
-      activeMessages.length === 0 ||
-      !currentChatId
-    ) {
-      return;
-    }
-    const latest = activeMessages[activeMessages.length - 1];
-    if (!latest || latest.deleted) return;
-
-    // Never intrude with unrelated keyword animations when a dedicated 3D effect handles the message
-    const hasDedicated3DEffect = Boolean(detectFullScreenEmojiEffect(latest.originalText || ''));
-
-    // Auto-trigger festival/love animation once upon opening a chat whose latest card is a greeting
-    if (autoOpenedChatRef.current !== currentChatId) {
-      autoOpenedChatRef.current = currentChatId;
-      lastAnimatedMsgIdRef.current = latest.messageId;
-      if (!hasDedicated3DEffect && detectChatKeywordAnimation(latest.originalText)) {
-        triggerAnimationEffect(latest.originalText);
-      }
-      return;
-    }
-
-    if (latest.messageId === lastAnimatedMsgIdRef.current) return;
-    lastAnimatedMsgIdRef.current = latest.messageId;
-    if (!hasDedicated3DEffect) {
-      triggerAnimationEffect(latest.originalText);
-    }
-  }, [activeMessages, activeScreen, currentChatId, triggerAnimationEffect]);
 
   useEffect(() => {
     lastAnimatedMsgIdRef.current = null;
@@ -2464,17 +2521,18 @@ export function ChatWorkspace() {
 
     if (rawText) {
       const detectedEffect = detectFullScreenEmojiEffect(rawText);
-      if (detectedEffect && userProfile?.uid) {
-        // Strict isolation: play ONLY the chosen message's effect (never intrude with FestivalCanvasOverlay)
+      if (
+        detectedEffect &&
+        detectedEffect !== 'sunrise' &&
+        detectedEffect !== 'night' &&
+        userProfile?.uid
+      ) {
         launchFullScreenEffectOverlay(detectedEffect, rawText.slice(0, 4), undefined, 'sender_takeoff');
         void triggerChatEffectInRtdb(currentChatId, {
           effectType: detectedEffect,
           emoji: rawText.slice(0, 4),
           senderUid: userProfile.uid,
         });
-      } else {
-        // Plain/festival text never cancels an active 2-second water pouring effect inside the chat box
-        triggerAnimationEffect(rawText);
       }
     }
 
@@ -2828,10 +2886,14 @@ export function ChatWorkspace() {
         : targetDirect?.participantIds || [userProfile?.uid || ''];
 
       if (mode === 'live_8h' && liveExpiresAtMs) {
+        const sharedWithUids = participantIds.filter(
+          (pid) => pid && pid !== (userProfile?.uid || '')
+        );
         void upsertLiveLocationToSupabase({
           userId: userProfile?.uid || 'pkchat_user',
           userName: userProfile?.fullName || 'PK Chat User',
           chatId: targetChatId,
+          sharedWith: sharedWithUids,
           latitude: coords.lat,
           longitude: coords.lng,
           label: cleanLabel,
@@ -4863,6 +4925,329 @@ export function ChatWorkspace() {
 
   // Screen 10: Chat List Screen (Clean Streamlined WhatsApp Mobile Proportions + Sky-Blue Glass)
   if (activeScreen === 'chat_list') {
+    if (officialInboxOpen || emergencyAlertInboxOpen) {
+      const isGlobalAlertChannel = emergencyAlertInboxOpen;
+      const latestEmergencyForSidebar =
+        globalEmergencyAlerts.length > 0
+          ? globalEmergencyAlerts[globalEmergencyAlerts.length - 1]
+          : null;
+
+      return (
+        <div className="flex h-[calc(100dvh-7.5rem-env(safe-area-inset-bottom,0px))] lg:h-[calc(100dvh-3.5rem)] overflow-hidden">
+          {/* Desktop Chats Sidebar (Normal Chat Box Layout — Zero Modals) */}
+          <aside className="hidden lg:flex flex-col w-72 xl:w-80 shrink-0 border-r border-slate-200 dark:border-[#222E35] bg-white/92 dark:bg-[#111B21]">
+            <div className="px-4 py-3 border-b border-slate-200 dark:border-[#222E35] bg-sky-50/80 dark:bg-[#202C33] flex items-center justify-between gap-2">
+              <p className="text-sm font-bold text-[#000000] dark:text-[#E9EDEF]">Chats</p>
+              <button
+                type="button"
+                onClick={() => {
+                  setOfficialInboxOpen(false);
+                  setEmergencyAlertInboxOpen(false);
+                }}
+                className="text-xs font-semibold text-[#0284C7] dark:text-[#38BDF8] hover:underline"
+              >
+                All Chats
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-[#222E35]">
+              <button
+                type="button"
+                onClick={openOfficialInboxAndMarkRead}
+                className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left transition-colors ${
+                  officialInboxOpen
+                    ? 'bg-sky-100/85 dark:bg-[#2A3942]'
+                    : 'hover:bg-sky-50/50 dark:hover:bg-[#202C33]'
+                }`}
+              >
+                <PkChatOfficialAvatar size="header" showVerifiedBadge />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-[#000000] dark:text-[#E9EDEF] truncate">
+                    PK Chat Official ✓
+                  </p>
+                  <p className="text-[11px] text-[#000000]/75 dark:text-[#8696A0] truncate">
+                    {officialChannelNotifications[0]?.title ||
+                      officialGreetings[0]?.title ||
+                      'App Greetings & Prashanth keransiya Updates'}
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={openEmergencyAlertInboxAndMarkRead}
+                className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left transition-colors ${
+                  emergencyAlertInboxOpen
+                    ? 'bg-sky-100/85 dark:bg-[#2A3942]'
+                    : 'hover:bg-sky-50/50 dark:hover:bg-[#202C33]'
+                }`}
+              >
+                <PkGlobalAlertOfficialAvatar size="header" showVerifiedBadge />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-semibold text-[#000000] dark:text-[#E9EDEF] truncate">
+                    {PK_GLOBAL_ALERT_OFFICIAL_NAME} ✓
+                  </p>
+                  <p className="text-[11px] text-[#000000]/75 dark:text-[#8696A0] truncate">
+                    {latestEmergencyForSidebar
+                      ? latestEmergencyForSidebar.title
+                      : 'Official Emergency, Disaster & Weather Warnings'}
+                  </p>
+                </div>
+              </button>
+
+              {directChats.map((chat) => {
+                const p = resolveDirectChatPartner(chat);
+                return (
+                  <button
+                    key={chat.chatId}
+                    type="button"
+                    onClick={() => {
+                      setOfficialInboxOpen(false);
+                      setEmergencyAlertInboxOpen(false);
+                      setActiveChat(chat.chatId, 'direct');
+                      setActiveScreen('individual_chat');
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-sky-50/50 dark:hover:bg-[#202C33] transition-colors"
+                  >
+                    <UserAvatar src={p.avatar} name={p.name} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-[#000000] dark:text-[#E9EDEF] truncate">
+                        {p.name}
+                      </p>
+                      <p className="text-[11px] text-[#000000]/70 dark:text-[#8696A0] truncate">
+                        {chat.lastMessage || 'Ready to chat'}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+
+              {groupChats.map((grp) => (
+                <button
+                  key={grp.groupId}
+                  type="button"
+                  onClick={() => {
+                    setOfficialInboxOpen(false);
+                    setEmergencyAlertInboxOpen(false);
+                    setActiveChat(grp.groupId, 'group');
+                    setActiveScreen('group_chat');
+                  }}
+                  className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left hover:bg-sky-50/50 dark:hover:bg-[#202C33] transition-colors"
+                >
+                  <UserAvatar isGroup name={grp.name} size="sm" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-xs font-semibold text-[#000000] dark:text-[#E9EDEF] truncate">
+                      {grp.name}
+                    </p>
+                    <p className="text-[11px] text-[#000000]/70 dark:text-[#8696A0] truncate">
+                      {grp.memberIds.length} members · {grp.lastMessage || 'Group active'}
+                    </p>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </aside>
+
+          {/* Normal Full-Pane Official Channel Chat Box (No Floating Card, No Modal Backdrop, No "X" Close Button) */}
+          <div className="flex-1 min-w-0 flex flex-col bg-[#e3f3ff]/96 dark:bg-[#111b21]">
+            {/* Standard Chat Header with Back Arrow Navigation */}
+            <header className="px-2.5 sm:px-4 py-2.5 pk-sky-glass-header text-white shadow-sm shrink-0">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOfficialInboxOpen(false);
+                      setEmergencyAlertInboxOpen(false);
+                    }}
+                    className="w-[38px] h-[38px] min-w-[38px] min-h-[38px] flex items-center justify-center rounded-full bg-white/12 hover:bg-white/24 text-white transition-colors shrink-0"
+                    aria-label="Back to Chats"
+                  >
+                    <ArrowLeft className="w-[20px] h-[20px]" />
+                  </button>
+                  {isGlobalAlertChannel ? (
+                    <PkGlobalAlertOfficialAvatar size="header" />
+                  ) : (
+                    <PkChatOfficialAvatar size="header" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <h2 className="text-[15px] font-bold leading-tight truncate">
+                      {isGlobalAlertChannel ? `${PK_GLOBAL_ALERT_OFFICIAL_NAME} ✓` : 'PK Chat Official ✓'}
+                    </h2>
+                    <p className="text-[11.5px] text-sky-100/95 truncate leading-tight mt-0.5">
+                      {isGlobalAlertChannel
+                        ? isFounderGlobalAlerts
+                          ? `Worldwide Founder Feed · ${globalEmergencyAlerts.length} Verified Alert${globalEmergencyAlerts.length === 1 ? '' : 's'}`
+                          : `GPS Area (${activeCountryName}) · Official Disaster, Health & Weather Warnings`
+                        : 'App Greetings, Birthday & Festival Wishes · Prashanth keransiya Updates'}
+                    </p>
+                  </div>
+                </div>
+
+                {isGlobalAlertChannel && (
+                  <div className="shrink-0">
+                    <AlertLanguageDropdown
+                      selectedCode={emergencyAlertLang}
+                      onSelect={setEmergencyAlertLang}
+                      variant="header"
+                      ariaLabel="Switch global alert language"
+                    />
+                  </div>
+                )}
+              </div>
+            </header>
+
+            {/* Clean Frosted-Glass Chat Message Canvas */}
+            <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden pk-chat-canvas">
+              {isGlobalAlertChannel ? (
+                <div className="relative z-10 p-3.5 sm:p-5 overflow-y-auto flex-1 space-y-2.5">
+                  {globalEmergencyAlerts.length > 0 ? (
+                    <MessengerDisasterAlerts
+                      variant="chat_message"
+                      maxVisible={30}
+                      showAllGlobal={isFounderGlobalAlerts}
+                      selectedLanguage={emergencyAlertLang}
+                      onLanguageChange={setEmergencyAlertLang}
+                    />
+                  ) : (
+                    <div className="w-fit max-w-[82%] rounded-[14px] rounded-tl-[4px] px-3 py-2 pk-received-bubble-glass text-[#000000] dark:text-[#e9edef] text-[12.5px] leading-snug">
+                      No active verified government disaster, health, or space-weather alerts for your area right now.
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="relative z-10 p-3.5 sm:p-5 overflow-y-auto flex-1 flex flex-col justify-end space-y-2.5">
+                  {/* Official app news & Prashanth keransiya updates rendered strictly as compact short chat text bubbles */}
+                  {officialChannelNotifications
+                    .slice()
+                    .reverse()
+                    .map((n) => {
+                      const dt = parseAnyTimestampDate(n.createdAt) || new Date();
+                      const dateTimeLabel = Number.isNaN(dt.getTime())
+                        ? ''
+                        : `${dt.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })} · ${dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+                      return (
+                        <div key={n.id} className="flex flex-col items-start">
+                          <div className="w-fit max-w-[82%] rounded-[14px] rounded-tl-[4px] px-3 py-2 pk-received-bubble-glass text-[#000000] dark:text-[#e9edef]">
+                            <p className="text-[13px] font-semibold leading-snug break-words">{n.title}</p>
+                            {n.body && (
+                              <p className="text-[12.5px] leading-snug mt-0.5 break-words">{n.body}</p>
+                            )}
+                            <div className="mt-1 flex justify-end">
+                              <span className="text-[10.5px] font-semibold text-[#000000] dark:text-[#d1d7db] tabular-nums">
+                                {dateTimeLabel}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                  {/* ALL Official Greetings (Christmas, New Year, Birthday, National & Festival Wishes) as Compact Normal Short Chat Text Bubbles */}
+                  {officialGreetings
+                    .slice()
+                    .reverse()
+                    .map((g, idx) => {
+                      const isWishLiked = Boolean(likedOfficialWishIds[g.id]);
+                      const repliesForWish = officialOwnerReplies.filter((r) => r.wishId === g.id);
+                      const msgDate = new Date(Date.now() - (officialGreetings.length - 1 - idx) * 60_000);
+                      const compactDateTime = `${msgDate.toLocaleDateString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        year: 'numeric',
+                      })} · ${msgDate.toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}`;
+                      const conciseBody =
+                        g.body.length > 180 ? `${g.body.slice(0, 177).trimEnd()}...` : g.body;
+                      return (
+                        <div key={g.id} className="flex flex-col items-start gap-1">
+                          <div className="w-fit max-w-[82%] rounded-[14px] rounded-tl-[4px] px-3 py-2 pk-received-bubble-glass text-[#000000] dark:text-[#e9edef]">
+                            <p className="text-[13px] font-semibold leading-snug break-words">
+                              {g.title}
+                              {g.founderName ? ` — ${g.founderName}` : ''}
+                            </p>
+                            <p className="text-[12.5px] leading-snug mt-0.5 break-words">
+                              {conciseBody}
+                            </p>
+                            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 text-[10.5px]">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleOfficialWishLike(g.id)}
+                                  className="font-semibold text-[#0369a1] dark:text-[#38bdf8] hover:underline"
+                                >
+                                  {isWishLiked ? 'Liked ✓' : 'Like'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSendOfficialQuickReply(g.id, g.title, 'Same to you')}
+                                  className="font-semibold text-[#0369a1] dark:text-[#38bdf8] hover:underline"
+                                >
+                                  Same to you
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSendOfficialQuickReply(g.id, g.title, 'Thanks')}
+                                  className="font-semibold text-[#0369a1] dark:text-[#38bdf8] hover:underline"
+                                >
+                                  Thanks
+                                </button>
+                              </div>
+                              <span className="text-[10.5px] font-semibold text-[#000000] dark:text-[#d1d7db] tabular-nums whitespace-nowrap">
+                                {compactDateTime}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Routed Replies Shown as Compact Normal Right-Aligned Chat Bubbles */}
+                          {repliesForWish.length > 0 && (
+                            <div className="w-full space-y-1">
+                              {repliesForWish.slice(-3).map((rep) => (
+                                <div key={rep.id} className="flex flex-col items-end">
+                                  <div className="w-fit max-w-[78%] px-3 py-1.5 rounded-[14px] rounded-tr-[4px] pk-sent-bubble-glass text-[#000000] dark:text-white text-[12.5px] leading-snug">
+                                    <span>{rep.replyText}</span>
+                                    <span className="ml-2 text-[10px] font-semibold text-[#000000] dark:text-sky-100/90 tabular-nums">
+                                      {rep.sentAt} ✓✓
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+
+            {/* Clean Channel Footer */}
+            <footer className="px-4 py-2 bg-[#dff1ff]/95 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] flex items-center justify-between gap-2 text-[11px] text-[#000000] dark:text-[#d1d7db] shrink-0">
+              <span className="truncate font-medium">
+                {isGlobalAlertChannel
+                  ? 'Verified Official Government, WHO, NASA & Meteorological Feeds Only'
+                  : 'PK Chat Official (com.pkset.app) · Greetings, Wishes, App News & Prashanth keransiya Updates'}
+              </span>
+              {isGlobalAlertChannel && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEmergencyAlertInboxOpen(false);
+                    setActiveScreen('sos_emergency');
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold shrink-0 inline-flex items-center gap-1"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  <span>SOS</span>
+                </button>
+              )}
+            </footer>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <div className="relative min-h-full p-3 sm:p-5 lg:p-8 space-y-3">
         <div className="relative z-10 space-y-3">
@@ -5041,19 +5426,6 @@ export function ChatWorkspace() {
             >
               + Group
             </button>
-            <button
-              type="button"
-              onClick={() => setShowQuickCelebrations((v) => !v)}
-              className={`ml-auto px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 border transition-colors ${
-                showQuickCelebrations
-                  ? 'bg-[#0284c7]/14 dark:bg-sky-900/50 border-[#0284c7]/35 text-[#0369a1] dark:text-[#38bdf8]'
-                  : 'bg-white/50 dark:bg-white/[0.05] backdrop-blur-md border-[#0284c7]/25 dark:border-[#00c6ff]/30 text-[#475569] dark:text-slate-300'
-              }`}
-              title="Greetings, Status Shortcuts & Official Broadcast"
-            >
-              <Smile className="w-3.5 h-3.5 text-[#0284c7] dark:text-[#38bdf8]" />
-              <span>{showQuickCelebrations ? 'Hide Tools' : 'Tools'}</span>
-            </button>
           </div>
 
           {/* Floating Viber Emoji Overlay Layer */}
@@ -5071,215 +5443,6 @@ export function ChatWorkspace() {
                   {fe.emoji}
                 </span>
               ))}
-            </div>
-          )}
-
-          {/* Collapsible Tools Drawer (Status Stories Strip, Official Broadcast, SOS Contacts & 3D Greetings) */}
-          {showQuickCelebrations && (
-            <div className="rounded-2xl pk-glass p-3.5 space-y-3">
-              {/* Quick Status Stories Strip */}
-              <section
-                aria-label="Status Stories"
-                className="stories-container rounded-xl bg-white/65 dark:bg-white/[0.04] border border-sky-200/70 dark:border-[#00c6ff]/20 px-2.5 py-2 flex items-center gap-3 overflow-x-auto"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (userProfile?.uid && statusGroups.myStatuses.length > 0) {
-                      openAuthorStatusViewer(userProfile.uid, 'chat_list');
-                    } else {
-                      setActiveScreen('status_updates');
-                    }
-                  }}
-                  className="flex flex-col items-center gap-1 min-w-[56px] shrink-0 group text-center"
-                >
-                  <div
-                    className={`relative p-[2px] rounded-full group-hover:scale-105 transition-transform ${
-                      statusGroups.myStatuses.length > 0
-                        ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
-                        : 'bg-sky-200/70 dark:bg-slate-700'
-                    }`}
-                  >
-                    <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
-                      <UserAvatar
-                        src={profileMedia?.avatarDataUrl || userProfile?.avatarUrl}
-                        name={userProfile?.fullName}
-                        size="sm"
-                      />
-                    </div>
-                    <span className="absolute -bottom-0.5 -right-0.5 px-1 py-0.5 rounded-full bg-[#0284c7] text-white border border-white dark:border-slate-900 text-[8px] font-bold leading-none">
-                      {statusGroups.myStatuses.length > 0 ? `${totalMyStatusViews}` : '+'}
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-medium text-slate-700 dark:text-slate-200 truncate max-w-[56px] leading-tight">
-                    My status
-                  </span>
-                </button>
-
-                {[...statusGroups.recentGroups, ...statusGroups.viewedGroups].map((grp) => (
-                  <button
-                    key={grp.userId}
-                    type="button"
-                    onClick={() => openAuthorStatusViewer(grp.userId, 'chat_list')}
-                    className="flex flex-col items-center gap-1 min-w-[56px] shrink-0 group text-center"
-                  >
-                    <div
-                      className={`p-[2px] rounded-full transition-transform group-hover:scale-105 ${
-                        grp.hasUnseen
-                          ? 'bg-gradient-to-tr from-[#38BDF8] to-[#0EA5E9] shadow-[0_0_8px_rgba(14,165,233,0.35)]'
-                          : 'bg-[#7DD3FC]/80 dark:bg-sky-800/70'
-                      }`}
-                    >
-                      <div className="rounded-full border-2 border-white dark:border-[#0b132b]">
-                        <UserAvatar src={grp.authorAvatar} name={grp.authorName} size="sm" />
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-medium text-slate-700 dark:text-slate-300 truncate max-w-[56px] leading-tight">
-                      {grp.authorName.split(' ')[0]}
-                    </span>
-                  </button>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() => setActiveScreen('status_updates')}
-                  className="ml-auto px-3 py-1.5 rounded-full bg-sky-50 dark:bg-[#00c6ff]/15 border border-[#bae6fd] dark:border-[#00c6ff]/35 text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-semibold whitespace-nowrap shrink-0 hover:brightness-110"
-                >
-                  Open Updates ({statuses.length}) →
-                </button>
-              </section>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={openOfficialInboxAndMarkRead}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/80 dark:bg-slate-900 border border-sky-200/80 dark:border-slate-700 text-[11px] font-semibold text-[#0369a1] dark:text-[#38bdf8] whitespace-nowrap inline-flex items-center gap-1.5"
-                >
-                  <span>🛡️</span>
-                  <span>PK Chat Official Broadcast · <span translate="no">Prashanth Keransiya</span></span>
-                  {unreadOfficialCount > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#0284c7] text-white text-[10px] font-bold">
-                      {unreadOfficialCount}
-                    </span>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveScreen('sos_emergency')}
-                  className="min-h-[36px] px-3 py-1.5 rounded-xl bg-rose-50/90 dark:bg-rose-950/50 border border-rose-200/80 dark:border-rose-700/50 text-rose-700 dark:text-rose-200 text-[11px] font-semibold whitespace-nowrap inline-flex items-center gap-1.5"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>SOS Contacts ({emergencyContacts.length}/3)</span>
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-[#0284c7] dark:text-[#38bdf8] flex items-center gap-1.5">
-                  <Smile className="w-4 h-4" />
-                  <span>Celebrations &amp; Special Days ({quickSendFestivalCards.length})</span>
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setShowTajTributeModal(true)}
-                    className="px-2.5 py-1 rounded-lg bg-gradient-to-r from-neutral-900 via-rose-900 to-[#e50914] border border-amber-400/60 text-amber-300 hover:brightness-110 text-[11px] font-bold inline-flex items-center gap-1"
-                  >
-                    <span>🏛️</span>
-                    <span>Taj Mahal Tribute</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveScreen('profile')}
-                    className="px-2.5 py-1 rounded-lg bg-sky-50 dark:bg-sky-950/60 border border-[#bae6fd] text-[#0284c7] dark:text-[#38bdf8] text-[11px] font-semibold"
-                  >
-                    {autoReplyEnabled ? 'Auto-Reply: ON' : 'Auto-Reply'}
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  [
-                    { id: 'all', label: `All (${FESTIVAL_3D_CARDS.length})` },
-                    { id: 'family', label: 'Family & Friends' },
-                    { id: 'milestone', label: 'Birthdays & Milestones' },
-                    { id: 'global', label: 'New Year' },
-                    { id: 'special', label: 'Special' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setFestivalQuickFilter(tab.id)}
-                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                      festivalQuickFilter === tab.id
-                        ? 'bg-[#0284c7] text-white dark:bg-[#38bdf8] dark:text-slate-950'
-                        : 'bg-white/75 dark:bg-slate-900 text-[#0369a1] dark:text-slate-300'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-7 gap-2 max-h-56 overflow-y-auto pr-1">
-                {quickSendFestivalCards.map((card) => (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={async () => {
-                      const targetChat = directChats[0] || null;
-                      const targetGroup = !targetChat ? groupChats[0] || null : null;
-                      const targetId = targetChat?.chatId || targetGroup?.groupId;
-                      if (!targetId) {
-                        setChatActionError('Create or select a conversation below before sending a card.');
-                        return;
-                      }
-                      setChatActionError(null);
-                      try {
-                        await sendMessage({
-                          chatId: targetId,
-                          chatType: targetGroup ? 'group' : 'direct',
-                          participantIds: targetGroup
-                            ? targetGroup.memberIds
-                            : targetChat?.participantIds || [userProfile?.uid || ''],
-                          text: card.text,
-                          messageType: 'text',
-                          e2eeEnabled: Boolean(targetChat?.e2eeEnabled),
-                        });
-                        setChatSecurityToast(`${card.title} sent securely!`);
-                        setActiveChat(targetId, targetGroup ? 'group' : 'direct');
-                        setActiveScreen(targetGroup ? 'group_chat' : 'individual_chat');
-                      } catch (err) {
-                        setChatActionError(err instanceof Error ? err.message : 'Unable to send card.');
-                      }
-                    }}
-                    className="rounded-xl bg-white/80 dark:bg-slate-900 hover:bg-sky-50 border border-sky-200/80 dark:border-slate-700 py-2 px-1.5 text-center transition-colors flex flex-col items-center gap-0.5"
-                  >
-                    <span className="text-lg">{card.emoji}</span>
-                    <span className="text-[10px] font-bold text-[#0369a1] dark:text-sky-300 truncate max-w-full">
-                      {card.shortLabel}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-sky-200/60 dark:border-slate-800">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Floating Emojis:
-                </span>
-                {(['❤️', '😂', '😍', '🎉', '🔥', '👍', '🕊️'] as const).map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => spawnViberEmoji(em)}
-                    aria-label={`Launch floating ${em} emoji`}
-                    className="w-9 h-9 rounded-full bg-white/80 dark:bg-slate-900 border border-sky-200 dark:border-slate-700 text-lg flex items-center justify-center active:scale-95"
-                  >
-                    {em}
-                  </button>
-                ))}
-              </div>
             </div>
           )}
 
@@ -5353,25 +5516,22 @@ export function ChatWorkspace() {
 
             const unifiedEntries: UnifiedChatEntry[] = [];
 
-            // 1) PK Chat Official — dynamically ordered by its latest event/notification timestamp (never permanently stuck above newer chats!)
+            // 1) PK Chat Official (com.pkset.app official channel) — official PK CHAT brand logo avatar; greetings, birthday, Christmas & New Year wishes, app news, and Prashanth keransiya updates ONLY
             if (
               chatFilter !== 'groups' &&
               (chatFilter !== 'unread' || unreadOfficialCount > 0) &&
               (!q ||
                 'pk chat official'.includes(q) ||
+                'prashanth keransiya'.includes(q) ||
                 (officialGreetings[0]?.title || '').toLowerCase().includes(q) ||
-                (notifications[0]?.title || '').toLowerCase().includes(q))
+                (officialChannelNotifications[0]?.title || '').toLowerCase().includes(q))
             ) {
-              const latestNotifMs = parseAnyTimestampDate(notifications[0]?.createdAt)?.getTime() || 0;
-              const latestRedAlertMs =
-                parseAnyTimestampDate(
-                  (localizedRedAlerts[0] as { issuedAt?: unknown; timestamp?: unknown } | undefined)?.issuedAt ??
-                    (localizedRedAlerts[0] as { timestamp?: unknown } | undefined)?.timestamp
-                )?.getTime() || 0;
+              const latestNotifMs =
+                parseAnyTimestampDate(officialChannelNotifications[0]?.createdAt)?.getTime() || 0;
               const latestGreetingActiveMs = officialGreetings.some((g) => g.activeToday)
                 ? new Date().setHours(0, 5, 0, 0)
                 : new Date().setHours(0, 0, 0, 0) - 86400000;
-              const officialSortTs = Math.max(latestNotifMs, latestRedAlertMs, latestGreetingActiveMs);
+              const officialSortTs = Math.max(latestNotifMs, latestGreetingActiveMs);
               const officialTimeLabel =
                 officialSortTs > 0 ? formatMsgTime(new Date(officialSortTs).toISOString()) : 'Today';
 
@@ -5386,40 +5546,28 @@ export function ChatWorkspace() {
                     className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      <div className="relative shrink-0">
-                        <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0EA5E9] to-[#0284C7] text-white flex items-center justify-center shadow-xs">
-                          <ShieldCheck className="w-6 h-6" />
-                        </div>
-                        <span
-                          aria-label="Verified Official"
-                          className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0284C7] text-white border-2 border-white dark:border-[#111B21] flex items-center justify-center"
-                        >
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        </span>
-                      </div>
+                      <PkChatOfficialAvatar size="list" showVerifiedBadge />
                       <div className="min-w-0 flex-1">
-                        <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
-                          PK Chat Official 🛡️✓
+                        <p className="text-[16px] font-semibold text-[#000000] dark:text-[#E9EDEF] truncate leading-snug">
+                          PK Chat Official ✓
                         </p>
-                        <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
+                        <p className="text-[13.5px] text-[#000000]/75 dark:text-[#8696A0] truncate leading-snug flex items-center gap-1">
                           <span className="truncate">
-                            {localizedRedAlerts.length > 0
-                              ? `${localizedRedAlerts[0].redAlertBadge}: ${localizedRedAlerts[0].localizedTitle}`
-                              : notifications[0]?.title
-                                ? `${notifications[0].title} — ${notifications[0].body}`
-                                : officialGreetings[0]?.title ||
-                                  'Official Occasions, Birthday & System Updates'}
+                            {officialChannelNotifications[0]?.title
+                              ? `${officialChannelNotifications[0].title}${officialChannelNotifications[0].body ? ` — ${officialChannelNotifications[0].body}` : ''}`
+                              : officialGreetings[0]?.title ||
+                                'App Greetings, Birthday & Festival Wishes · Prashanth keransiya'}
                           </span>
                         </p>
                       </div>
                     </div>
                     <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                      <span className="text-[12px] font-medium text-[#667781] dark:text-[#8696A0] tabular-nums whitespace-nowrap">
+                      <span className="text-[12px] font-medium text-[#000000]/70 dark:text-[#8696A0] tabular-nums whitespace-nowrap">
                         {officialTimeLabel}
                       </span>
                       {unreadOfficialCount > 0 && (
                         <span
-                          aria-label={`${unreadOfficialCount} unread official alerts`}
+                          aria-label={`${unreadOfficialCount} unread official messages`}
                           className="bg-gradient-to-br from-[#38BDF8] to-[#0EA5E9] text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-[0_2px_8px_rgba(14,165,233,0.38)]"
                         >
                           {unreadOfficialCount}
@@ -5431,15 +5579,19 @@ export function ChatWorkspace() {
               });
             }
 
-            // 2) PK Emergency Alert Official — dynamically ordered by latest alert issuedAt timestamp
+            // 2) PK Global Alert Official — natural safety globe+shield avatar; official emergency, disaster, health & weather warnings ONLY
+            const latestEmergency =
+              globalEmergencyAlerts.length > 0
+                ? globalEmergencyAlerts[globalEmergencyAlerts.length - 1]
+                : null;
             if (
               chatFilter !== 'groups' &&
               (chatFilter !== 'unread' || unreadEmergencyAlertCount > 0) &&
               (!q ||
-                PK_EMERGENCY_ALERT_OFFICIAL_NAME.toLowerCase().includes(q) ||
-                (globalEmergencyAlerts[0]?.title || '').toLowerCase().includes(q))
+                PK_GLOBAL_ALERT_OFFICIAL_NAME.toLowerCase().includes(q) ||
+                'global alert'.includes(q) ||
+                (latestEmergency?.title || '').toLowerCase().includes(q))
             ) {
-              const latestEmergency = globalEmergencyAlerts[0] || null;
               const latestBadge = latestEmergency
                 ? getEmergencyAlertCategoryLabel(latestEmergency, emergencyAlertLang)
                 : null;
@@ -5453,7 +5605,8 @@ export function ChatWorkspace() {
                     .join(' · ')
                 : '';
               const emergencySortTs =
-                parseAnyTimestampDate(latestEmergency?.issuedAt)?.getTime() || Date.now() - 86400000;
+                parseAnyTimestampDate(latestEmergency?.createdAt || latestEmergency?.issuedAt)?.getTime() ||
+                Date.now() - 86400000;
 
               unifiedEntries.push({
                 key: '__pk_emergency_alert_official__',
@@ -5466,37 +5619,27 @@ export function ChatWorkspace() {
                     className="w-full min-h-[72px] h-[72px] px-4 py-2 rounded-[14px] pk-glass-row hover:bg-white/75 dark:hover:bg-[#202C33] flex items-center justify-between gap-3 text-left transition-colors"
                   >
                     <div className="flex items-center gap-3.5 min-w-0 flex-1">
-                      <div className="relative shrink-0">
-                        <div className="w-[48px] h-[48px] rounded-full bg-gradient-to-br from-[#0284c7] via-[#0369a1] to-rose-600 text-white flex items-center justify-center shadow-xs">
-                          <ShieldAlert className="w-6 h-6" />
-                        </div>
-                        <span
-                          aria-label="Verified Alert Feed"
-                          className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0284C7] text-white border-2 border-white dark:border-[#111B21] flex items-center justify-center"
-                        >
-                          <Check className="w-2.5 h-2.5 stroke-[3]" />
-                        </span>
-                      </div>
+                      <PkGlobalAlertOfficialAvatar size="list" showVerifiedBadge />
                       <div className="min-w-0 flex-1">
-                        <p className="text-[16px] font-semibold text-[#111B21] dark:text-[#E9EDEF] truncate leading-snug">
-                          {PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓
+                        <p className="text-[16px] font-semibold text-[#000000] dark:text-[#E9EDEF] truncate leading-snug">
+                          {PK_GLOBAL_ALERT_OFFICIAL_NAME} ✓
                         </p>
-                        <p className="text-[14px] text-[#667781] dark:text-[#8696A0] truncate leading-snug">
+                        <p className="text-[13.5px] text-[#000000]/75 dark:text-[#8696A0] truncate leading-snug">
                           {latestEmergency && latestBadge
                             ? `${latestBadge.emoji} ${latestPlace ? `${latestPlace} — ` : ''}${latestEmergency.title}`
-                            : '🚨 Gov · 🌋 Quake · 🌊 Tsunami · 🛰️ NASA · 🦠 Virus & 🏥 Medical Alerts'}
+                            : 'Official Emergency, Disaster, Health & Weather Warnings'}
                         </p>
                       </div>
                     </div>
                     <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                      <span className="text-[12px] font-medium text-[#0284C7] dark:text-[#38BDF8] tabular-nums whitespace-nowrap">
+                      <span className="text-[12px] font-semibold text-[#000000] dark:text-[#38BDF8] tabular-nums whitespace-nowrap">
                         {latestEmergency
-                          ? formatMessengerAlertTimeLabel(latestEmergency.issuedAt)
-                          : 'Live'}
+                          ? formatMessengerAlertTimeLabel(latestEmergency.createdAt, latestEmergency.issuedAt)
+                          : ''}
                       </span>
                       {unreadEmergencyAlertCount > 0 && (
                         <span
-                          aria-label={`${unreadEmergencyAlertCount} unread emergency alerts`}
+                          aria-label={`${unreadEmergencyAlertCount} unread global alerts`}
                           className="bg-gradient-to-br from-rose-500 to-rose-600 text-white text-[11px] font-bold h-[20px] min-w-[20px] rounded-full flex items-center justify-center px-1 tabular-nums shadow-xs"
                         >
                           {unreadEmergencyAlertCount}
@@ -5630,7 +5773,7 @@ export function ChatWorkspace() {
                         </div>
                       </div>
                       <div className="flex flex-col items-end justify-center gap-1 shrink-0">
-                        {Boolean(chat.updatedAt) ? (
+                        {chat.updatedAt ? (
                           <span
                             className={`text-[12px] tabular-nums whitespace-nowrap ${
                               unreadCount > 0
@@ -5853,370 +5996,19 @@ export function ChatWorkspace() {
           initialDestinationName={wazeModalState.initialDestinationName}
           initialMode={wazeModalState.initialMode}
           chatId={currentChatId || undefined}
+          sharedWith={
+            (
+              groupChats.find((g) => g.groupId === currentChatId)?.memberIds ||
+              directChats.find((c) => c.chatId === currentChatId)?.participantIds ||
+              []
+            ).filter((pid) => pid && pid !== userProfile?.uid)
+          }
           userId={userProfile?.uid}
           userName={userProfile?.fullName}
           onShareLocationToChat={({ lat, lng, mode, label, expiresAtMs }) =>
             sendLocationToChat(mode, { lat, lng, label, expiresAtMs })
           }
         />
-
-        {/* PK Chat Official — Natural Upward-Scrolling Event/Occasion Chat (Zero Top Box Tabs, Zero Storage Bloat) */}
-        {officialInboxOpen && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="PK Chat Official Messages"
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
-          >
-            <div className="relative max-w-lg w-full max-h-[88vh] flex flex-col rounded-3xl bg-[#e3f3ff]/95 dark:bg-[#111b21] backdrop-blur-2xl border border-[#7dd3fc] dark:border-[#2a3942] shadow-2xl overflow-hidden">
-              <PkzHeartShowerOverlay particles={officialWishHeartShower} className="z-30" />
-
-              <div className="px-4 py-3.5 bg-[#0284c7] dark:bg-[#202c33] text-white flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#33b3ff] to-[#0369a1] text-white flex items-center justify-center shrink-0">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-bold flex items-center gap-1.5 truncate">
-                      <span>PK Chat Official 🛡️✓</span>
-                    </h3>
-                    <p className="text-[11px] text-sky-100/90 truncate">
-                      Official Occasions, Wishes &amp; Verified Updates ({activeCountryName})
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setOfficialInboxOpen(false)}
-                  className="p-1.5 rounded-xl hover:bg-white/15 shrink-0"
-                  aria-label="Close Official System Inbox"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#dff1ff] dark:bg-[#0b141a]">
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none select-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
-                >
-                  <img
-                    src={userSettings?.customWallpaperData || activeWallpaper.imageUrl}
-                    alt=""
-                    loading="eager"
-                    decoding="async"
-                    className="w-full h-full object-contain object-center opacity-45 dark:opacity-25"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-b from-[#e8f6ff]/55 via-[#dff1ff]/40 to-[#e8f6ff]/60 dark:from-slate-950/70 dark:via-slate-950/60 dark:to-slate-950/75" />
-                </div>
-
-                {/* Natural Upward-Scrolling Chat Thread (Oldest -> Newest at Bottom, Compact Date & Time Below Each Message) */}
-                <div className="relative z-10 p-3.5 sm:p-4 overflow-y-auto flex-1 flex flex-col justify-end space-y-3">
-                  {/* Verified Protection Welcome Bubble */}
-                  {(() => {
-                    const todayLabel = new Date().toLocaleDateString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    });
-                    const nowTimeLabel = new Date().toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    });
-                    return (
-                      <div className="flex flex-col items-start">
-                        <div className="max-w-[90%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-white/92 dark:bg-[#202c33]/94 backdrop-blur-xl border border-[#7dd3fc]/75 dark:border-[#2a3942] text-xs space-y-1 shadow-xs">
-                          <p className="font-bold text-[#0284c7] dark:text-[#33b3ff] flex items-center gap-1.5">
-                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                            <span>PK Chat Official 🛡️✓ · Cyber Shield Active</span>
-                          </p>
-                          <p className="text-slate-700 dark:text-[#e9edef] leading-relaxed">
-                            Your chats, calls, and official wishes are verified and delivered seamlessly without using extra device storage.
-                          </p>
-                        </div>
-                        <span className="mt-1 px-1.5 text-[10px] font-medium text-slate-500 dark:text-[#8696a0] tabular-nums">
-                          {todayLabel} · {nowTimeLabel} · ✓✓ Read
-                        </span>
-                      </div>
-                    );
-                  })()}
-
-                  {/* Notifications rendered as natural chat messages */}
-                  {notifications
-                    .slice()
-                    .reverse()
-                    .map((n) => {
-                      const dt = parseAnyTimestampDate(n.createdAt) || new Date();
-                      const datePart = Number.isNaN(dt.getTime())
-                        ? ''
-                        : dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-                      const timePart = Number.isNaN(dt.getTime())
-                        ? ''
-                        : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                      const isRead = n.read || getReadOfficialIds(userProfile?.uid).includes(n.id);
-                      return (
-                        <div key={n.id} className="flex flex-col items-start">
-                          <div className="max-w-[90%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 bg-white/92 dark:bg-[#202c33]/94 border border-[#7dd3fc]/70 dark:border-[#2a3942] text-xs space-y-1 shadow-xs">
-                            <p className="font-bold text-slate-900 dark:text-white">{n.title}</p>
-                            <p className="text-slate-600 dark:text-[#aebac1] leading-relaxed">{n.body}</p>
-                          </div>
-                          <span className="mt-1 px-1.5 text-[10px] font-medium text-slate-500 dark:text-[#8696a0] tabular-nums">
-                            {[datePart, timePart].filter(Boolean).join(' · ')} · {isRead ? '✓✓ Read' : 'Delivered'}
-                          </span>
-                        </div>
-                      );
-                    })}
-
-                  {/* Official Event & Occasion Wishes Flowing Upward Naturally (Chronological to Latest at Bottom) */}
-                  {officialGreetings
-                    .slice()
-                    .reverse()
-                    .map((g, idx) => {
-                      const isWishLiked = Boolean(likedOfficialWishIds[g.id]);
-                      const repliesForWish = officialOwnerReplies.filter((r) => r.wishId === g.id);
-                      const msgDate = new Date(Date.now() - (officialGreetings.length - 1 - idx) * 60_000);
-                      const compactDate = msgDate.toLocaleDateString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric',
-                      });
-                      const compactTime = msgDate.toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      });
-                      return (
-                        <div key={g.id} className="flex flex-col items-start space-y-1.5">
-                          <div
-                            className={`max-w-[92%] rounded-2xl rounded-tl-sm px-3.5 py-2.5 border text-xs space-y-2 shadow-xs ${
-                              g.activeToday
-                                ? 'bg-gradient-to-br from-[#d9f0ff] to-[#f4fbff] dark:from-[#0a2342] dark:to-[#132238] border-[#38bdf8]'
-                                : 'bg-white/92 dark:bg-[#202c33]/94 backdrop-blur-xl border-[#7dd3fc]/75 dark:border-[#2a3942]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-extrabold text-[#0284c7] dark:text-[#38bdf8]">
-                                {g.badge}
-                              </span>
-                            </div>
-                            <p className="font-bold text-slate-900 dark:text-white leading-snug">
-                              {g.title}
-                              {g.founderName && (
-                                <>
-                                  {' · '}
-                                  <span translate="no">{g.founderName}</span>
-                                </>
-                              )}
-                            </p>
-                            <p className="text-slate-700 dark:text-[#d1d7db] leading-relaxed">{g.body}</p>
-
-                            {/* Glossy Cyan-Blue 3D Glass Heart Like + Quick Replies to PK Chat Owner */}
-                            <div className="pt-1.5 border-t border-sky-200/70 dark:border-slate-700/80 flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleToggleOfficialWishLike(g.id)}
-                                aria-label={isWishLiked ? `Unlike ${g.title}` : `Like ${g.title}`}
-                                className={`min-h-[32px] px-2.5 py-1 rounded-full flex items-center gap-1.5 text-[11px] font-bold transition-all active:scale-95 ${
-                                  isWishLiked
-                                    ? 'bg-gradient-to-r from-cyan-500/20 to-sky-500/25 border border-cyan-400 text-[#0369a1] dark:text-cyan-200 shadow-xs'
-                                    : 'bg-white/85 dark:bg-slate-800/85 border border-sky-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-cyan-400'
-                                }`}
-                              >
-                                <PkzBlueGlassHeart size={16} filled={isWishLiked} glow={isWishLiked} />
-                                <span>{isWishLiked ? 'Liked' : 'Like'}</span>
-                              </button>
-
-                              {(['Same to you', 'Thanks', 'Welcome'] as const).map((replyLabel) => (
-                                <button
-                                  key={`${g.id}_${replyLabel}`}
-                                  type="button"
-                                  onClick={() => handleSendOfficialQuickReply(g.id, g.title, replyLabel)}
-                                  className="min-h-[32px] px-2.5 py-1 rounded-full bg-white/85 dark:bg-slate-800/85 hover:bg-[#0284c7] hover:text-white border border-sky-200/90 dark:border-slate-700 text-[11px] font-semibold text-[#0369a1] dark:text-sky-200 transition-colors active:scale-95"
-                                >
-                                  {replyLabel}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          {/* Compact Date & Time Right Below Each Official Message */}
-                          <span className="px-1.5 text-[10px] font-medium text-slate-500 dark:text-[#8696a0] tabular-nums">
-                            {compactDate} · {compactTime} · ✓✓ Read
-                          </span>
-
-                          {/* Routed Replies Shown Naturally Right Below */}
-                          {repliesForWish.length > 0 && (
-                            <div className="w-full space-y-1">
-                              {repliesForWish.slice(-3).map((rep) => (
-                                <div key={rep.id} className="flex flex-col items-end">
-                                  <div className="px-3 py-1.5 rounded-2xl rounded-br-sm bg-[#0284c7] text-white text-[11px] font-semibold shadow-xs">
-                                    {rep.replyText}
-                                  </div>
-                                  <span className="mt-0.5 px-1 text-[9px] text-slate-500 dark:text-[#8696a0] tabular-nums">
-                                    {rep.sentAt} · Sent to PK Chat Owner ✓✓
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                </div>
-              </div>
-
-              <div className="px-4 py-2 bg-[#dff1ff]/90 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] text-[11px] text-center text-slate-600 dark:text-[#8696a0]">
-                PK Chat Official · Verified Occasion &amp; Event Messages
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Dedicated Global Emergency Alert Chat Box: PK Emergency Alert Official (English Default + Single Globe Switcher) */}
-        {emergencyAlertInboxOpen && (
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="PK Emergency Alert Official Chat Box"
-            className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
-          >
-            <div className="max-w-lg w-full max-h-[88vh] flex flex-col rounded-3xl bg-[#e3f3ff]/95 dark:bg-[#111b21] backdrop-blur-2xl border border-[#7dd3fc] dark:border-[#2a3942] shadow-2xl overflow-hidden">
-              {/* Classic Blue Official Chat Header + Single English & Globe Language Switcher */}
-              <div className="px-4 py-3.5 bg-[#0284c7] dark:bg-[#202c33] text-white space-y-2">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-3 min-w-0">
-                    <div className="w-10 h-10 rounded-full bg-gradient-to-br from-[#38bdf8] via-[#0284c7] to-rose-600 text-white flex items-center justify-center shrink-0 border border-white/25">
-                      <ShieldAlert className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <h3 className="text-sm font-bold flex items-center gap-1.5 truncate">
-                        <span>{PK_EMERGENCY_ALERT_OFFICIAL_NAME} ✓</span>
-                      </h3>
-                      <p className="text-[11px] text-sky-100/90 truncate">
-                        🚨 Gov · 🌋 Quake · 🌊 Tsunami · 🛰️ NASA · 🦠 Virus &amp; 🏥 Medical
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmergencyGlobeMenuOpen(false);
-                      setEmergencyAlertInboxOpen(false);
-                    }}
-                    className="p-1.5 rounded-xl hover:bg-white/15 shrink-0"
-                    aria-label="Close PK Emergency Alert Official"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                </div>
-
-                {/* Single English + Globe (🌐) Language Switcher (No Hardcoded 3-Language Bar) */}
-                <div className="relative flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-sky-100/90 font-medium">
-                    Global Live Alerts ({globalEmergencyAlerts.length})
-                  </span>
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setEmergencyGlobeMenuOpen((o) => !o)}
-                      aria-expanded={emergencyGlobeMenuOpen}
-                      aria-label="Switch emergency alert language"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/18 hover:bg-white/25 border border-white/25 text-[11px] font-bold text-white transition-colors"
-                    >
-                      <span>
-                        {DISASTER_ALERT_LANGUAGES.find((l) => l.code === emergencyAlertLang)?.label || 'English'}
-                      </span>
-                      <Globe className="w-3.5 h-3.5" />
-                    </button>
-                    {emergencyGlobeMenuOpen && (
-                      <div
-                        role="menu"
-                        aria-label="Emergency alert languages"
-                        className="absolute right-0 mt-1.5 w-44 max-h-56 overflow-y-auto rounded-2xl bg-white dark:bg-[#182229] text-slate-800 dark:text-slate-100 border border-sky-200 dark:border-slate-700 shadow-xl py-1 z-30"
-                      >
-                        {DISASTER_ALERT_LANGUAGES.map((lang) => {
-                          const active = emergencyAlertLang === lang.code;
-                          return (
-                            <button
-                              key={lang.code}
-                              type="button"
-                              role="menuitem"
-                              onClick={() => {
-                                setEmergencyAlertLang(lang.code);
-                                setEmergencyGlobeMenuOpen(false);
-                              }}
-                              className={`w-full px-3 py-1.5 text-left text-xs flex items-center justify-between gap-2 transition-colors ${
-                                active
-                                  ? 'bg-sky-50 dark:bg-sky-950/60 font-bold text-[#0284c7] dark:text-[#38bdf8]'
-                                  : 'hover:bg-slate-50 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              <span className="truncate">{lang.label}</span>
-                              {active && <Check className="w-3.5 h-3.5 shrink-0" />}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* Chat Wallpaper + Sequential Incoming Normal Chat Bubbles */}
-              <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#dff1ff] dark:bg-[#0b141a]">
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none select-none absolute inset-0 z-0 flex items-center justify-center overflow-hidden"
-                >
-                  <img
-                    src={userSettings?.customWallpaperData || activeWallpaper.imageUrl}
-                    alt=""
-                    loading="eager"
-                    decoding="async"
-                    className="w-full h-full object-contain object-center opacity-45 dark:opacity-25"
-                    referrerPolicy="no-referrer"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-b from-[#e8f6ff]/55 via-[#dff1ff]/40 to-[#e8f6ff]/60 dark:from-slate-950/70 dark:via-slate-950/60 dark:to-slate-950/75" />
-                </div>
-
-                <div className="relative z-10 p-3.5 sm:p-4 overflow-y-auto space-y-2.5 flex-1">
-                  <MessengerDisasterAlerts
-                    variant="chat_message"
-                    maxVisible={25}
-                    selectedLanguage={emergencyAlertLang}
-                    onLanguageChange={setEmergencyAlertLang}
-                    onShareLiveLocation={() => {
-                      setEmergencyAlertInboxOpen(false);
-                      void sendLocationToChat('live_8h');
-                    }}
-                    onOpenSos={() => {
-                      setEmergencyAlertInboxOpen(false);
-                      setActiveScreen('sos_emergency');
-                    }}
-                  />
-                </div>
-              </div>
-
-              {/* Read-Only Emergency Broadcast Channel Footer */}
-              <div className="px-4 py-2.5 bg-[#dff1ff]/95 dark:bg-[#202c33] border-t border-[#7dd3fc]/75 dark:border-[#2a3942] flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-[#8696a0]">
-                <span className="truncate">
-                  🔒 Verified Active Alerts Only · Global Realtime Channel
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmergencyAlertInboxOpen(false);
-                    setActiveScreen('sos_emergency');
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold shrink-0 inline-flex items-center gap-1"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  <span>SOS</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
         </div>
       </div>
     );
@@ -6370,10 +6162,10 @@ export function ChatWorkspace() {
             <button
               type="button"
               onClick={() => setActiveScreen('chat_list')}
-              className="lg:hidden w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 shrink-0"
+              className="lg:hidden w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-white/10 hover:bg-white/22 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 shrink-0"
               aria-label="Back to Chat List"
             >
-              <ArrowLeft className="w-[22px] h-[22px]" />
+              <ArrowLeft className="w-[21px] h-[21px]" />
             </button>
             <button
               type="button"
@@ -6494,7 +6286,7 @@ export function ChatWorkspace() {
             </button>
           </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -6511,11 +6303,11 @@ export function ChatWorkspace() {
                   targetPhone: isGroup ? undefined : activePartner?.phone || undefined,
                 });
               }}
-              className="w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors"
+              className="w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-white/12 hover:bg-white/24 border border-white/15 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
               aria-label="Start Video Call"
               title="Video Call"
             >
-              <Video className="w-[22px] h-[22px]" />
+              <Video className="w-[20px] h-[20px]" />
             </button>
             <button
               type="button"
@@ -6533,11 +6325,11 @@ export function ChatWorkspace() {
                   targetPhone: isGroup ? undefined : activePartner?.phone || undefined,
                 });
               }}
-              className="w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white transition-colors"
+              className="w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-white/12 hover:bg-white/24 border border-white/15 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
               aria-label="Start Audio Call"
               title="Audio Call"
             >
-              <Phone className="w-[22px] h-[22px]" />
+              <Phone className="w-[20px] h-[20px]" />
             </button>
             <div ref={chatHeaderMenuRef} className="relative">
               <button
@@ -6545,9 +6337,9 @@ export function ChatWorkspace() {
                 onClick={() => setShowChatHeaderMenu((v) => !v)}
                 aria-label="Chat room options"
                 aria-expanded={showChatHeaderMenu}
-                className="w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full hover:bg-white/20 text-white"
+                className="w-[40px] h-[40px] min-h-[40px] min-w-[40px] flex items-center justify-center rounded-full bg-white/12 hover:bg-white/24 border border-white/15 text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80"
               >
-                <MoreVertical className="w-[22px] h-[22px]" />
+                <MoreVertical className="w-[20px] h-[20px]" />
               </button>
               {showChatHeaderMenu && (
                 <div
@@ -6897,7 +6689,7 @@ export function ChatWorkspace() {
           </form>
         )}
 
-        {/* Light Sky-Blue Glass Doodle Canvas (Supports Shared RTDB Chat Theme, Local Per-Chat Theme, or Custom Photo) */}
+        {/* Clean, Calm Classic Blue Frosted-Glass Chat Canvas (Zero Visual Clutter) */}
         {(() => {
           const localTheme = currentChatId ? localChatThemes[currentChatId] : undefined;
           const activeTheme =
@@ -6908,13 +6700,13 @@ export function ChatWorkspace() {
           const customGradient = activeTheme?.kind === 'preset' ? activeTheme.backgroundCss : undefined;
           return (
             <div
-              className="relative flex-1 min-h-0 flex flex-col overflow-hidden bg-[#EDF6FF] dark:bg-[#0B141A]"
+              className="relative flex-1 min-h-0 flex flex-col overflow-hidden pk-chat-canvas"
               style={
                 customBgPhoto
                   ? undefined
                   : customGradient
-                    ? { backgroundImage: `${WHATSAPP_DOODLE_PATTERN_URI}, ${customGradient}`, backgroundRepeat: 'repeat, no-repeat', backgroundSize: 'auto, cover' }
-                    : { backgroundImage: WHATSAPP_DOODLE_PATTERN_URI, backgroundRepeat: 'repeat' }
+                    ? { backgroundImage: customGradient, backgroundRepeat: 'no-repeat', backgroundSize: 'cover' }
+                    : undefined
               }
             >
               {customBgPhoto && (
@@ -6927,9 +6719,11 @@ export function ChatWorkspace() {
                     alt=""
                     loading="eager"
                     decoding="async"
-                    className="w-full h-full object-cover object-center opacity-85 dark:opacity-45 transition-all duration-200"
+                    className="w-full h-full object-cover object-center opacity-55 dark:opacity-35 transition-all duration-200"
                     referrerPolicy="no-referrer"
                   />
+                  {/* Soft Classic Blue Frosted Veil keeps message rows crisp over custom wallpapers */}
+                  <div className="absolute inset-0 bg-[#EEF6FD]/68 dark:bg-[#0B141E]/72 backdrop-blur-[2px]" />
                 </div>
               )}
 
@@ -7364,9 +7158,9 @@ export function ChatWorkspace() {
                 setLongPressMsgId(null);
               }
             }}
-            className="relative z-10 flex-1 overflow-y-auto px-3 py-3 sm:p-4 lg:p-6"
+            className="relative z-10 flex-1 overflow-y-auto px-3 py-3 sm:px-5 sm:py-4 lg:px-7"
           >
-            <div className="max-w-4xl mx-auto space-y-2.5">
+            <div className="max-w-4xl mx-auto">
             {chatSecurityToast && (
               <div className="p-2.5 rounded-xl bg-sky-50/95 dark:bg-sky-950/80 border border-[#bae6fd] dark:border-sky-700/60 flex items-center justify-between gap-3 text-xs text-[#0369a1] dark:text-sky-200 font-medium shadow-xs">
                 <span>{chatSecurityToast}</span>
@@ -7379,13 +7173,6 @@ export function ChatWorkspace() {
                 </button>
               </div>
             )}
-            {/* Official Government Disaster & Weather Bulletins for User's Country/GPS (Renders Nothing if None Active) */}
-            <MessengerDisasterAlerts
-              variant="chat_message"
-              maxVisible={2}
-              onShareLiveLocation={() => void sendLocationToChat('live_8h')}
-              onOpenSos={() => setActiveScreen('sos_emergency')}
-            />
             {/* Auto-Expiring Active Live Locations Banner (from Supabase `live_locations`) */}
             {activeChatLiveLocations
               .filter((loc) => !isExpiresAtExpired(loc.expiresAtMs, liveLocNowMs))
@@ -7438,24 +7225,39 @@ export function ChatWorkspace() {
                 </div>
               ))}
             {activeMessages.length === 0 ? (
-              <div className="p-6 rounded-2xl bg-[#e3f3ff]/55 dark:bg-slate-900/75 backdrop-blur-md border border-white/65 dark:border-slate-800 text-center text-sm font-medium text-slate-900 dark:text-slate-200 shadow-xs">
+              <div className="my-4 p-6 rounded-2xl bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-sky-200/75 dark:border-slate-800 text-center text-sm font-medium text-slate-800 dark:text-slate-200 shadow-xs">
                 Send a message, photo, or document below to start chatting. All messages translate automatically.
               </div>
             ) : (
-              activeMessages
-                .filter((msg) => {
+              (() => {
+                const visibleMessages = activeMessages.filter((msg) => {
                   const q = inChatSearchQuery.trim().toLowerCase();
                   if (!q) return true;
                   const metaEdit = messageMetaMap[msg.messageId]?.editedText;
                   return (metaEdit || msg.originalText || '').toLowerCase().includes(q);
-                })
-                .map((msg) => {
+                });
+
+                return visibleMessages.map((msg, msgIdx) => {
+                const prevMsg = msgIdx > 0 ? visibleMessages[msgIdx - 1] : null;
+                const msgDateKey = getMsgDateKey(msg.createdAt);
+                const prevDateKey = prevMsg ? getMsgDateKey(prevMsg.createdAt) : null;
+                const showDateSeparator = !prevMsg || msgDateKey !== prevDateKey;
+
                 const msgMeta = messageMetaMap[msg.messageId];
                 const isDeleted = Boolean(
                   msg.deleted || msg.deletedForEveryone || msgMeta?.deletedForEveryone
                 );
                 const isMine =
                   msg.senderId === userProfile?.uid && !msg.senderName.includes('Cross-Language Partner');
+                const prevIsMine = prevMsg
+                  ? prevMsg.senderId === userProfile?.uid && !prevMsg.senderName.includes('Cross-Language Partner')
+                  : null;
+                const isSameSenderRun =
+                  Boolean(prevMsg) &&
+                  !showDateSeparator &&
+                  prevMsg?.senderId === msg.senderId &&
+                  prevIsMine === isMine;
+
                 const myTargetLang = userProfile?.preferredLanguage || 'en';
                 const translatedObj = translations.find(
                   (t) => t.messageId === msg.messageId && t.targetLanguage === myTargetLang
@@ -7466,23 +7268,40 @@ export function ChatWorkspace() {
                   ? msg.originalText
                   : msgMeta?.editedText || decryptedText || msg.originalText;
                 const themeNotice = !isDeleted ? parseThemeNoticeMessage(rawOriginal) : null;
+                const dateSeparatorEl = showDateSeparator ? (
+                  <div
+                    role="separator"
+                    aria-label={formatMsgDateLabel(msg.createdAt)}
+                    className="my-4 flex items-center gap-3 select-none"
+                  >
+                    <span className="h-px flex-1 bg-[#0284c7]/15 dark:bg-sky-300/15" />
+                    <span className="px-3 py-1 rounded-lg bg-white/88 dark:bg-[#14222E]/90 backdrop-blur-md border border-sky-200/80 dark:border-sky-800/60 shadow-[0_1px_2px_rgba(2,132,199,0.08)] text-[11px] font-semibold tracking-wide text-[#0369A1] dark:text-sky-200 whitespace-nowrap">
+                      {formatMsgDateLabel(msg.createdAt)}
+                    </span>
+                    <span className="h-px flex-1 bg-[#0284c7]/15 dark:bg-sky-300/15" />
+                  </div>
+                ) : null;
+
                 if (themeNotice) {
                   return (
-                    <div key={msg.messageId} className="flex justify-center my-1.5">
-                      <div className="px-3.5 py-1.5 rounded-full bg-white/80 dark:bg-slate-900/80 backdrop-blur-md border border-sky-200/80 dark:border-sky-800/60 shadow-xs text-[12px] text-slate-700 dark:text-sky-100 flex items-center gap-1.5">
-                        <Palette className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8] shrink-0" />
-                        <span>
-                          <strong>{themeNotice.actorName}</strong> changed the chat theme for everyone.
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowChatThemeModal(true)}
-                          className="font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline ml-0.5"
-                        >
-                          Change
-                        </button>
+                    <React.Fragment key={msg.messageId}>
+                      {dateSeparatorEl}
+                      <div className="flex justify-center my-2">
+                        <div className="px-3.5 py-1.5 rounded-xl bg-white/85 dark:bg-slate-900/85 backdrop-blur-md border border-sky-200/80 dark:border-sky-800/60 shadow-xs text-[12px] text-slate-700 dark:text-sky-100 flex items-center gap-1.5">
+                          <Palette className="w-3.5 h-3.5 text-[#0284C7] dark:text-[#38BDF8] shrink-0" />
+                          <span>
+                            <strong>{themeNotice.actorName}</strong> changed the chat theme for everyone.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowChatThemeModal(true)}
+                            className="font-bold text-[#0284C7] dark:text-[#38BDF8] hover:underline ml-0.5"
+                          >
+                            Change
+                          </button>
+                        </div>
                       </div>
-                    </div>
+                    </React.Fragment>
                   );
                 }
                 const pollPayload = !isDeleted ? parsePkPollMessage(rawOriginal) : null;
@@ -7511,6 +7330,12 @@ export function ChatWorkspace() {
                   return acc;
                 }, {});
                 const swipeOffset = swipeState?.msgId === msg.messageId ? swipeState.offsetX : 0;
+                const isVoiceBubbleWithIntegratedMeta = Boolean(
+                  msg.messageType === 'voice' && msg.mediaPreviewData && !isDeleted
+                );
+                const isDefaultVoicePlaceholderText =
+                  isVoiceBubbleWithIntegratedMeta &&
+                  /^(\uD83C\uDFA4\s*)?voice\s*(note|message)(\s*\([^)]*\))?$/i.test(displayedText.trim());
                 const isStandaloneEmojiBubble =
                   !isDeleted &&
                   !pollPayload &&
@@ -7530,19 +7355,47 @@ export function ChatWorkspace() {
                   unreadDividerInfo?.chatId === currentChatId &&
                   unreadDividerInfo?.firstUnreadMsgId === msg.messageId;
 
+                const showBubbleTail = !isStandaloneEmojiBubble && !isSameSenderRun;
+                const receiptNode = isMine ? (
+                  msg.pendingOfflineSync ? (
+                    <span
+                      className="inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-300 font-semibold"
+                      title="Queued offline — sends automatically when online"
+                    >
+                      <Clock className="w-3 h-3" />
+                    </span>
+                  ) : (
+                    <PkReadReceiptTick
+                      isDelivered={Boolean(
+                        msg.deliveredTo && msg.deliveredTo.some((id) => id !== msg.senderId)
+                      )}
+                      isSeen={Boolean(
+                        (isGroup || userSettings?.readReceipts !== false) &&
+                          msg.readBy &&
+                          msg.readBy.some((id) => id !== msg.senderId)
+                      )}
+                    />
+                  )
+                ) : null;
+
                 return (
                   <React.Fragment key={msg.messageId}>
+                    {dateSeparatorEl}
                     {showUnreadDividerHere && unreadDividerInfo && (
-                      <div className="my-2.5 flex justify-center">
-                        <div className="px-4 py-1 rounded-full bg-white/90 dark:bg-[#182229]/95 backdrop-blur-md border border-sky-200/80 dark:border-sky-800/60 shadow-xs text-[11px] font-bold uppercase tracking-wider text-[#0284C7] dark:text-[#38BDF8]">
+                      <div className="my-3 flex items-center gap-3 select-none">
+                        <span className="h-px flex-1 bg-[#0284c7]/20 dark:bg-sky-400/25" />
+                        <div className="px-3.5 py-1 rounded-lg bg-white/92 dark:bg-[#152431]/95 backdrop-blur-md border border-sky-200/85 dark:border-sky-800/60 shadow-xs text-[11px] font-bold tracking-wide text-[#0284C7] dark:text-[#38BDF8] whitespace-nowrap">
                           {unreadDividerInfo.count === 1
-                            ? '1 UNREAD MESSAGE'
-                            : `${unreadDividerInfo.count} UNREAD MESSAGES`}
+                            ? '1 unread message'
+                            : `${unreadDividerInfo.count} unread messages`}
                         </div>
+                        <span className="h-px flex-1 bg-[#0284c7]/20 dark:bg-sky-400/25" />
                       </div>
                     )}
                     <div
-                      className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                      className={`flex flex-col ${isSameSenderRun ? 'mt-1' : 'mt-2.5'} ${
+                        isMine ? 'items-end pl-8 sm:pl-14' : 'items-start pr-8 sm:pr-14'
+                      }`}
                     >
                     <div
                       onClick={(ev) => {
@@ -7595,28 +7448,28 @@ export function ChatWorkspace() {
                       data-standalone-emoji={isStandaloneEmojiBubble ? 'true' : undefined}
                       className={
                         isStandaloneEmojiBubble
-                          ? `relative max-w-[78%] sm:max-w-[68%] bg-transparent border-0 shadow-none px-1 py-0.5 cursor-pointer transition-all ${
+                          ? `relative w-fit max-w-[82%] sm:max-w-[68%] bg-transparent border-0 shadow-none px-1 py-0.5 cursor-pointer transition-transform ${
                               longPressMsgId === msg.messageId ? 'scale-105' : ''
                             }`
-                          : `relative max-w-[78%] sm:max-w-[68%] rounded-[12px] px-[12px] py-[8px] cursor-pointer transition-all ${
+                          : `relative w-fit max-w-[82%] sm:max-w-[68%] rounded-[14px] px-[12px] py-[7px] cursor-pointer transition-shadow ${
                               isMine
-                                ? 'pk-sent-bubble-glass text-[#0F172A] dark:text-[#E9EDEF] rounded-tr-[3px]'
-                                : 'bg-[#FFFFFF]/95 dark:bg-[#202C33]/95 backdrop-blur-md border border-sky-100/80 dark:border-white/10 text-[#111B21] dark:text-[#E9EDEF] shadow-[0_1px_2px_rgba(14,165,233,0.08)] rounded-tl-[3px]'
-                            } ${longPressMsgId === msg.messageId ? 'ring-2 ring-[#0EA5E9] shadow-md' : ''} ${
+                                ? `pk-sent-bubble-glass text-[#000000] dark:text-[#F0F9FF] ${showBubbleTail ? 'rounded-tr-[3px]' : ''}`
+                                : `pk-received-bubble-glass text-[#000000] dark:text-[#F1F5F9] ${showBubbleTail ? 'rounded-tl-[3px]' : ''}`
+                            } ${longPressMsgId === msg.messageId ? 'ring-2 ring-[#0284C7] shadow-md' : ''} ${
                               inChatSearchQuery.trim() && displayedText.toLowerCase().includes(inChatSearchQuery.trim().toLowerCase())
                                 ? 'ring-2 ring-[#38BDF8]'
                                 : ''
                             }`
                       }
                     >
-                      {/* Subtle Message Bubble Tail (Hidden for Box-Free Standalone Emojis) */}
-                      {!isStandaloneEmojiBubble && (
+                      {/* Subtle WhatsApp-Style Bubble Tail (First message in each sender run) */}
+                      {showBubbleTail && (
                         <span
                           aria-hidden="true"
                           className={`pointer-events-none absolute top-0 w-2.5 h-3 ${
                             isMine
-                              ? '-right-1.5 text-[#BAE6FD]/85 dark:text-[#0369A1]/75'
-                              : '-left-1.5 text-[#FFFFFF] dark:text-[#202C33]'
+                              ? '-right-1.5 text-[#D1ECFF] dark:text-[#0C4A6E]'
+                              : '-left-1.5 text-[#FFFFFF] dark:text-[#182632]'
                           }`}
                         >
                           <svg viewBox="0 0 8 13" width="8" height="13" fill="currentColor" className="block">
@@ -7940,10 +7793,10 @@ export function ChatWorkspace() {
                         </div>
                       )}
 
-                      {msg.messageType === 'voice' && msg.mediaPreviewData && !isDeleted && (
-                        <div className="mb-1">
+                      {isVoiceBubbleWithIntegratedMeta && (
+                        <div>
                           <WhatsAppVoiceNoteBubble
-                            src={msg.mediaPreviewData}
+                            src={msg.mediaPreviewData!}
                             isMine={isMine}
                             senderName={msg.senderName}
                             senderAvatar={
@@ -7954,6 +7807,14 @@ export function ChatWorkspace() {
                             targetLanguage={myTargetLang}
                             targetLanguageName={userProfile?.preferredLanguageName || 'Tamil / English'}
                             fallbackCaption={displayedText}
+                            timestampLabel={formatMsgTime(msg.createdAt)}
+                            metaTrailing={
+                              <>
+                                {isPinned && <Pin className="w-3 h-3 text-[#0284C7] dark:text-[#38BDF8]" />}
+                                {isStarred && <Star className="w-3 h-3 fill-amber-400 text-amber-500" />}
+                                {receiptNode}
+                              </>
+                            }
                           />
                         </div>
                       )}
@@ -8182,108 +8043,9 @@ export function ChatWorkspace() {
                           );
                         }
 
-                        const matchingAmbient = detectFullScreenEmojiEffect(displayedText);
-                        // Lifelike Sunrise & Good Night Settled Visual Cards (Realistic in both Normal & Animation modes)
-                        if (
-                          (matchingAmbient === 'sunrise' || matchingAmbient === 'night') &&
-                          !isLarge3DEmojiMessage(displayedText)
-                        ) {
-                          const isSunrise = matchingAmbient === 'sunrise';
-                          return (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                launchFullScreenEffectOverlay(
-                                  matchingAmbient,
-                                  isSunrise ? '🌅' : '🌙'
-                                )
-                              }
-                              className={`w-full max-w-[260px] text-left rounded-2xl p-3 transition-transform active:scale-[0.98] ${
-                                isSunrise
-                                  ? 'bg-gradient-to-b from-sky-100 via-amber-100/90 to-orange-200/85 dark:from-amber-950/75 dark:via-orange-950/60 dark:to-sky-950/70 border border-amber-300/75 dark:border-amber-500/40'
-                                  : 'bg-gradient-to-br from-[#030a1c] via-[#0a1d3d] to-[#112a52] border border-sky-400/45 text-sky-50'
-                              }`}
-                              title={isSunrise ? 'Tap to replay 3D Sunrise' : 'Tap to replay 3D Moon & Stars'}
-                            >
-                              <div className="flex items-center gap-2.5">
-                                {isSunrise ? (
-                                  <span
-                                    aria-hidden="true"
-                                    className="w-10 h-10 rounded-full shrink-0 shadow-[0_0_20px_rgba(251,191,36,0.9)]"
-                                    style={{
-                                      background:
-                                        'radial-gradient(circle at 38% 36%, #ffffff 0%, #fef08a 36%, #fbbf24 68%, #f97316 100%)',
-                                    }}
-                                  />
-                                ) : (
-                                  <svg viewBox="0 0 44 44" className="w-10 h-10 shrink-0 drop-shadow-[0_0_10px_rgba(186,230,253,0.8)]">
-                                    <defs>
-                                      <mask id={`cardMoon_${msg.messageId}`}>
-                                        <rect width="44" height="44" fill="black" />
-                                        <circle cx="22" cy="22" r="14" fill="white" />
-                                        <circle cx="28" cy="18" r="11.5" fill="black" />
-                                      </mask>
-                                    </defs>
-                                    <circle cx="22" cy="22" r="14" fill="#e2e8f0" mask={`url(#cardMoon_${msg.messageId})`} />
-                                    <circle cx="34" cy="11" r="1.4" fill="#ffffff" />
-                                    <circle cx="10" cy="12" r="1.1" fill="#bae6fd" />
-                                    <circle cx="36" cy="30" r="1" fill="#e0f2fe" />
-                                  </svg>
-                                )}
-                                <div className="min-w-0">
-                                  <p
-                                    className={`text-xs font-extrabold tracking-tight ${
-                                      isSunrise
-                                        ? 'text-amber-950 dark:text-amber-200'
-                                        : 'text-sky-100'
-                                    }`}
-                                  >
-                                    {isSunrise ? 'Good Morning' : 'Good Night'}
-                                  </p>
-                                  <p
-                                    className={`text-[12px] leading-snug mt-0.5 ${
-                                      isSunrise
-                                        ? 'text-slate-800 dark:text-amber-100/90'
-                                        : 'text-sky-200/90'
-                                    }`}
-                                  >
-                                    {displayedText.replace(/^(🌅|☀️|🌄|🌙|🌌|✨|\s)+/u, '').trim() ||
-                                      displayedText}
-                                  </p>
-                                </div>
-                              </div>
-                            </button>
-                          );
-                        }
-
-                        const detectedFestival = detectChatKeywordAnimation(baseOriginal);
-                        if (detectedFestival && detectedFestival !== 'takecare') {
-                          const festivalMeta = CHAT_ANIMATION_META[detectedFestival];
-                          const alreadyOpened = openedGreetingIds.includes(msg.messageId);
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                markGreetingOpened(msg.messageId);
-                                triggerAnimationEffect(baseOriginal, detectedFestival, true);
-                              }}
-                              className="w-full text-left rounded-2xl bg-[#00c6ff]/10 hover:bg-[#00c6ff]/15 border border-[#00c6ff]/40 p-3 backdrop-blur-xl transition-transform hover:scale-[1.01] cursor-pointer space-y-1"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <p className="text-sm font-bold text-[#0284c7] dark:text-[#38bdf8]">
-                                  {festivalMeta.title}
-                                </p>
-                                <Smile className="w-4 h-4 shrink-0 text-[#0284c7] dark:text-[#38bdf8]" />
-                              </div>
-                              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                                {displayedText}
-                              </p>
-                              <p className="text-[11px] font-semibold italic text-[#0284c7] dark:text-[#38bdf8] pt-0.5">
-                                {alreadyOpened ? '✓✓ Viewed · Tap to replay 3D' : 'Tap to view 3D animation'}
-                              </p>
-                            </button>
-                          );
-                        }
+                        const matchingAmbient =
+                          detectFullScreenEmojiEffect(displayedText) ||
+                          detectFullScreenEmojiEffect(baseOriginal);
                         const isLarge3D = isLarge3DEmojiMessage(displayedText);
                         const matchingSoundmoji = SOUNDMOJIS.find((sm) => displayedText.trim() === sm.emoji);
                         if (isLarge3D) {
@@ -8291,52 +8053,38 @@ export function ChatWorkspace() {
                             <div className="py-0.5 flex items-center">
                               <span
                                 onClick={() => {
-                                  if (matchingAmbient) launchFullScreenEffectOverlay(matchingAmbient, displayedText.trim());
-                                  else if (matchingSoundmoji && msg.messageType === 'sticker') playSoundmojiAudio(matchingSoundmoji.id);
+                                  if (matchingAmbient && matchingAmbient !== 'sunrise' && matchingAmbient !== 'night') {
+                                    launchFullScreenEffectOverlay(matchingAmbient, displayedText.trim());
+                                  } else if (matchingSoundmoji && msg.messageType === 'sticker') {
+                                    playSoundmojiAudio(matchingSoundmoji.id);
+                                  }
                                 }}
                                 className={`pk-emoji-glyph inline-block text-[54px] sm:text-[60px] leading-none select-none cursor-pointer transition-transform active:scale-95 ${
-                                  matchingAmbient ? 'animate-pk-3d-emoji' : ''
+                                  matchingAmbient && matchingAmbient !== 'sunrise' && matchingAmbient !== 'night'
+                                    ? 'animate-pk-3d-emoji'
+                                    : ''
                                 }`}
-                                title={matchingAmbient ? 'Tap to replay 3D effect' : undefined}
+                                title={
+                                  matchingAmbient && matchingAmbient !== 'sunrise' && matchingAmbient !== 'night'
+                                    ? 'Tap to replay 3D effect'
+                                    : undefined
+                                }
                               >
                                 {displayedText.trim()}
                               </span>
                             </div>
                           );
                         }
+                        if (isDefaultVoicePlaceholderText) {
+                          return null;
+                        }
+                        // All greetings (Christmas, New Year, Good Morning, Good Night, and all others)
+                        // render strictly as compact, normal short chat text message bubbles.
                         return (
-                          <div className="space-y-1">
-                            <p className="text-[15px] leading-[1.4] whitespace-pre-wrap break-words">
+                          <div className={isVoiceBubbleWithIntegratedMeta ? 'mt-1.5 pt-1 border-t border-sky-900/10 dark:border-white/10 space-y-1' : 'space-y-1'}>
+                            <p className="text-[14.5px] leading-[1.42] whitespace-pre-wrap break-words">
                               {displayedText}
                             </p>
-                            {matchingAmbient &&
-                              (matchingAmbient === 'rain' ||
-                                matchingAmbient === 'sunrise' ||
-                                matchingAmbient === 'night' ||
-                                matchingAmbient === 'arrive') && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    launchFullScreenEffectOverlay(
-                                      matchingAmbient,
-                                      displayedText.trim().slice(0, 6)
-                                    )
-                                  }
-                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#0284c7]/15 hover:bg-[#0284c7]/25 dark:bg-sky-400/20 text-[10px] font-bold text-[#0369a1] dark:text-[#7dd3fc] transition-colors"
-                                  title="Replay 2s 3D effect"
-                                >
-                                  <span>
-                                    {matchingAmbient === 'rain'
-                                      ? '🌧️'
-                                      : matchingAmbient === 'sunrise'
-                                        ? '🌅'
-                                        : matchingAmbient === 'night'
-                                          ? '🌙'
-                                          : '🚗'}
-                                  </span>
-                                  <span>Replay 3D</span>
-                                </button>
-                              )}
                           </div>
                         );
                       })()}
@@ -8382,17 +8130,18 @@ export function ChatWorkspace() {
                         </div>
                       )}
 
+                      {!isVoiceBubbleWithIntegratedMeta && (
                       <div
                         className={
                           isStandaloneEmojiBubble
                             ? `mt-1 flex items-center ${isMine ? 'justify-end' : 'justify-start'}`
-                            : 'mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#526675] dark:text-[#8696A0] tabular-nums'
+                            : 'mt-1 flex items-center justify-end gap-1 text-[11px] leading-none text-[#475569] dark:text-sky-200/80 tabular-nums'
                         }
                       >
                         <div
                           className={
                             isStandaloneEmojiBubble
-                              ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/75 dark:bg-[#0B141A]/75 backdrop-blur-md text-[11px] leading-none text-[#526675] dark:text-[#CBD5E1] tabular-nums shadow-xs'
+                              ? 'inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white/85 dark:bg-[#0B141A]/85 backdrop-blur-md text-[11px] leading-none text-[#475569] dark:text-[#CBD5E1] tabular-nums shadow-xs'
                               : 'inline-flex items-center gap-1'
                           }
                         >
@@ -8419,29 +8168,10 @@ export function ChatWorkspace() {
                           </span>
                         )}
                         <span>{formatMsgTime(msg.createdAt)}</span>
-                        {isMine && (
-                          msg.pendingOfflineSync ? (
-                            <span
-                              className="inline-flex items-center gap-0.5 text-[10px] text-amber-600 dark:text-amber-300 font-semibold"
-                              title="Queued offline — sends automatically when online"
-                            >
-                              <Clock className="w-3 h-3" />
-                            </span>
-                          ) : (
-                            <PkReadReceiptTick
-                              isDelivered={Boolean(
-                                msg.deliveredTo && msg.deliveredTo.some((id) => id !== msg.senderId)
-                              )}
-                              isSeen={Boolean(
-                                (isGroup || userSettings?.readReceipts !== false) &&
-                                  msg.readBy &&
-                                  msg.readBy.some((id) => id !== msg.senderId)
-                              )}
-                            />
-                          )
-                        )}
+                        {receiptNode}
                         </div>
                       </div>
+                      )}
                     </div>
 
                     {/* Aggregated Emoji Reactions Pill Row (Synced via RTDB) */}
@@ -8588,7 +8318,8 @@ export function ChatWorkspace() {
                     </div>
                   </React.Fragment>
                 );
-              })
+              });
+              })()
             )}
             <div ref={messagesEndRef} />
             </div>
@@ -8618,8 +8349,8 @@ export function ChatWorkspace() {
           );
         })()}
 
-        {/* WhatsApp Bottom Input Bar & Voice Recorder (Light Sky-Blue Glassmorphism) */}
-        <div className="relative bg-[#EDF6FF]/95 dark:bg-[#0B141A]/95 backdrop-blur-md border-t border-sky-200/70 dark:border-white/5 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] lg:px-5 shrink-0">
+        {/* WhatsApp Bottom Input Bar & Voice Recorder (Classic Blue Frosted Glass) */}
+        <div className="relative bg-[#EEF6FD]/95 dark:bg-[#0B141E]/95 backdrop-blur-md border-t border-sky-200/75 dark:border-sky-900/50 px-2.5 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] lg:px-5 shrink-0">
           {/* WhatsApp Slide-Up-to-Lock Floating Padlock Indicator while Holding Mic */}
           {recording && !recordLocked && (
             <div
@@ -10569,6 +10300,13 @@ export function ChatWorkspace() {
         initialDestinationName={wazeModalState.initialDestinationName}
         initialMode={wazeModalState.initialMode}
         chatId={currentChatId || undefined}
+        sharedWith={
+          (
+            groupChats.find((g) => g.groupId === currentChatId)?.memberIds ||
+            directChats.find((c) => c.chatId === currentChatId)?.participantIds ||
+            []
+          ).filter((pid) => pid && pid !== userProfile?.uid)
+        }
         userId={userProfile?.uid}
         userName={userProfile?.fullName}
         onShareLocationToChat={({ lat, lng, mode, label, expiresAtMs }) =>

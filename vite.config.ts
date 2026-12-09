@@ -16,6 +16,7 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
+        injectRegister: null,
         filename: 'pwa-workbox-sw.js',
         manifest: false,
         includeAssets: ['manifest.json', 'sw.js'],

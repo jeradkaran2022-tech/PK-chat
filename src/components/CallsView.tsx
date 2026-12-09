@@ -147,7 +147,6 @@ export function CallsView() {
     userProfile,
     userAccount,
     supabaseUser,
-    firebaseUser,
     languagePref,
     updatePreferredLanguage,
     callRecords,
@@ -2216,7 +2215,7 @@ export function CallsView() {
 
     // 0. Phone-First Calling Rule: caller must have a verified phone number (never route via email)
     const rawCallerPhone = sanitizeCallPhone(
-      userAccount?.phoneNumber || supabaseUser?.phone || firebaseUser?.phoneNumber || ''
+      userAccount?.phoneNumber || supabaseUser?.phone || ''
     );
     if (!isValidVerifiedPhone(rawCallerPhone)) {
       stopRingingLoop();
@@ -2647,7 +2646,6 @@ export function CallsView() {
     dialNumber,
     directoryProfiles,
     emergencyContacts,
-    firebaseUser?.phoneNumber,
     intentionalDataOff,
     isVideo,
     lookupUserByPhone,
@@ -3001,7 +2999,7 @@ export function CallsView() {
   const handleStartScreenShare = useCallback(async () => {
     if (!isVideo) return;
     setMediaError(null);
-    let displayStream: MediaStream | null = null;
+    let displayStream: MediaStream | null;
     let usedFallback = false;
 
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getDisplayMedia) {

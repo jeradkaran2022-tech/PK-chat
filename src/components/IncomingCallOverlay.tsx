@@ -57,7 +57,7 @@ function formatNowTimeLabel(): string {
 
 export function IncomingCallOverlay() {
   const {
-    firebaseUser,
+    supabaseUser,
     callRecords,
     userProfile,
     contacts,
@@ -137,7 +137,7 @@ export function IncomingCallOverlay() {
     };
   }, []);
 
-  const currentUid = firebaseUser?.uid || userProfile?.uid;
+  const currentUid = supabaseUser?.id || userProfile?.uid;
   const realIncomingCall = currentUid
     ? callRecords.find((c) => isFreshIncomingCall(c, currentUid, dismissedCallId)) || null
     : null;

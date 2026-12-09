@@ -1,6 +1,8 @@
 import { DisasterAlert } from '../types/pkchat';
+import { WORLD_LANGUAGES_CATALOG, findWorldLanguage } from '../data/worldLanguages';
 import { getSupabaseClient } from './supabaseClient';
 import { isAuthenticOfficialBulletin, isSafeOfficialGovHref } from './securityShield';
+import { isVipFounderFreeNumber } from './subscriptionBilling';
 
 export const TAMIL_AREAS: readonly string[] = [
   'jaffna',
@@ -31,18 +33,51 @@ export const TAMIL_AREAS: readonly string[] = [
   'trichy',
 ];
 
-export type DisasterAlertLanguageCode = 'en' | 'ta' | 'si' | 'hi' | 'ar';
+export type DisasterAlertLanguageCode = string;
 
-export const DISASTER_ALERT_LANGUAGES: ReadonlyArray<{
+export interface DisasterAlertLanguageOption {
   code: DisasterAlertLanguageCode;
   label: string;
-}> = [
-  { code: 'ta', label: 'தமிழ்' },
-  { code: 'en', label: 'English' },
-  { code: 'si', label: 'සිංහල' },
-  { code: 'hi', label: 'हिन्दी' },
-  { code: 'ar', label: 'العربية' },
-];
+  name: string;
+  nativeName: string;
+  region: string;
+}
+
+export const DISASTER_ALERT_LANGUAGES: ReadonlyArray<DisasterAlertLanguageOption> =
+  WORLD_LANGUAGES_CATALOG.filter((lang) => lang.supported).map((lang) => ({
+    code: lang.code,
+    name: lang.name,
+    nativeName: lang.nativeName,
+    region: lang.region || 'Global',
+    label:
+      lang.nativeName && lang.nativeName.toLowerCase() !== lang.name.toLowerCase()
+        ? `${lang.name} (${lang.nativeName})`
+        : lang.name,
+  }));
+
+export function getDisasterAlertLanguageMeta(
+  code?: string | null
+): DisasterAlertLanguageOption {
+  const raw = (code || 'en').trim().toLowerCase();
+  const exact = DISASTER_ALERT_LANGUAGES.find((l) => l.code.toLowerCase() === raw);
+  if (exact) return exact;
+  const worldMatch = findWorldLanguage(code);
+  if (worldMatch && worldMatch.supported) {
+    const matched = DISASTER_ALERT_LANGUAGES.find(
+      (l) => l.code.toLowerCase() === worldMatch.code.toLowerCase()
+    );
+    if (matched) return matched;
+  }
+  return (
+    DISASTER_ALERT_LANGUAGES[0] || {
+      code: 'en',
+      label: 'English',
+      name: 'English',
+      nativeName: 'English',
+      region: 'Global',
+    }
+  );
+}
 
 export const EMERGENCY_CHANNEL_PRIMARY_LANGUAGES: ReadonlyArray<{
   code: 'ta' | 'en' | 'si';
@@ -53,8 +88,19 @@ export const EMERGENCY_CHANNEL_PRIMARY_LANGUAGES: ReadonlyArray<{
   { code: 'si', label: 'සිංහල' },
 ];
 
-export const PK_EMERGENCY_ALERT_OFFICIAL_NAME = 'PK Emergency Alert Official';
+export const PK_GLOBAL_ALERT_OFFICIAL_NAME = 'PK Global Alert Official';
+export const PK_EMERGENCY_ALERT_OFFICIAL_NAME = PK_GLOBAL_ALERT_OFFICIAL_NAME;
 export const EMERGENCY_ALERT_READ_CHANGED_EVENT = 'pkchat-emergency-alert-read-changed';
+export const PK_GLOBAL_ALERT_SIGN_OFF =
+  'Please take care of yourself and your family. Stay safe and follow official government guidelines. — Prashanth keransiya';
+
+export function isAppFounderGlobalAlertOwner(params?: {
+  phoneNumber?: string | null;
+  isVipFounder?: boolean;
+}): boolean {
+  if (!params) return false;
+  return Boolean(params.isVipFounder) || isVipFounderFreeNumber(params.phoneNumber);
+}
 
 export interface PKFamilyCareLocation {
   city?: string;
@@ -70,8 +116,10 @@ export interface PKFamilyCareMessage {
   signOff: string;
 }
 
+type StaticCareLangCode = 'en' | 'ta' | 'si' | 'hi' | 'ar';
+
 const LOCALIZED_SAFETY_CARE_PACKS: Record<
-  DisasterAlertLanguageCode,
+  StaticCareLangCode,
   Omit<PKFamilyCareMessage, 'language'>
 > = {
   en: {
@@ -101,14 +149,21 @@ const LOCALIZED_SAFETY_CARE_PACKS: Record<
   },
 };
 
+function resolveStaticCareLang(language?: string | null): StaticCareLangCode {
+  const base = (language || 'en').trim().toLowerCase().split(/[-_]/)[0];
+  if (base === 'ta' || base === 'si' || base === 'hi' || base === 'ar' || base === 'en') {
+    return base;
+  }
+  return 'en';
+}
+
 export function getPKFamilyCareMessage({
   language = 'en',
 }: PKFamilyCareLocation = {}): PKFamilyCareMessage {
-  const safeLang: DisasterAlertLanguageCode =
-    language && language in LOCALIZED_SAFETY_CARE_PACKS ? language : 'en';
+  const safeLang = resolveStaticCareLang(language);
   const pack = LOCALIZED_SAFETY_CARE_PACKS[safeLang];
   return {
-    language: safeLang,
+    language: language || 'en',
     headline: pack.headline,
     subtext: pack.subtext,
     signOff: pack.signOff,
@@ -129,10 +184,13 @@ export interface MessengerDisasterAlertItem {
   title: string;
   description: string;
   country: string;
+  countryCode?: string;
+  targetCountries?: string[];
   region: string;
   source: string;
   sourceUrl?: string;
   issuedAt?: unknown;
+  createdAt?: string | null;
   expiresAt?: string | null;
   category?: string;
   hazardType?: string;
@@ -141,6 +199,8 @@ export interface MessengerDisasterAlertItem {
   wideScale?: boolean;
   isVerified?: boolean;
   isActive?: boolean;
+  fromVerifiedAlertsTable?: boolean;
+  customHelplines?: OfficialEmergencyHelpline[];
   distanceKm?: number;
   latitude?: number;
   longitude?: number;
@@ -188,11 +248,11 @@ const CATEGORY_BADGE_MAP: Record<EmergencyAlertCategoryKind, EmergencyAlertBadge
     kind: 'nasa',
     emoji: '🛰️',
     labels: {
-      en: 'NASA Earth & Space Alert',
-      ta: 'NASA விண்வெளி / பூமி எச்சரிக்கை',
-      si: 'NASA අභ්‍යවකාශ / පෘථිවි අනතුරු ඇඟවීම',
-      hi: 'NASA उपग्रह चेतावनी',
-      ar: 'تنبيه ناسا',
+      en: 'NASA & Space Weather Alert',
+      ta: 'NASA / விண்வெளி வானிலை எச்சரிக்கை',
+      si: 'NASA / අභ්‍යවකාශ කාලගුණ අනතුරු ඇඟවීම',
+      hi: 'NASA / अंतरिक्ष मौसम चेतावनी',
+      ar: 'تنبيه ناسا والطقس الفضائي',
     },
   },
   earthquake: {
@@ -260,7 +320,11 @@ export function resolveEmergencyAlertCategory(
   ) {
     return CATEGORY_BADGE_MAP.medical;
   }
-  if (/\b(nasa|eonet|solar\s*flare|geomagnetic|asteroid|satellite|space\s*weather)\b/i.test(combined)) {
+  if (
+    /\b(nasa|eonet|donki|swpc|solar\s*flare|solar\s*storm|geomagnetic|coronal\s*mass|cme\b|radio\s*blackout|radiation\s*storm|asteroid|satellite|space\s*weather)\b/i.test(
+      combined
+    )
+  ) {
     return CATEGORY_BADGE_MAP.nasa;
   }
   if (/\b(tsunami|tidal\s*wave|flood|coastal\s*inundation|சுனாமி|வெள்ளம்)\b/i.test(combined)) {
@@ -280,9 +344,10 @@ export function getEmergencyAlertCategoryLabel(
   lang: DisasterAlertLanguageCode = 'en'
 ): { emoji: string; label: string; kind: EmergencyAlertCategoryKind } {
   const meta = resolveEmergencyAlertCategory(alert);
+  const staticLang = resolveStaticCareLang(lang);
   return {
     emoji: meta.emoji,
-    label: meta.labels[lang] || meta.labels.en,
+    label: meta.labels[staticLang] || meta.labels.en,
     kind: meta.kind,
   };
 }
@@ -317,16 +382,82 @@ export function isEmergencyAlertActiveAndUnexpired(
   return true;
 }
 
-export function formatMessengerAlertTimeLabel(issuedAt: unknown): string {
-  const ms = toAlertTimestampMs(issuedAt);
-  if (!ms) return 'Live';
+function resolveEffectiveAlertDate(createdAt?: unknown, issuedAt?: unknown): Date {
+  const ms = toAlertTimestampMs(createdAt) || toAlertTimestampMs(issuedAt) || Date.now();
+  const dt = new Date(ms);
+  return Number.isNaN(dt.getTime()) ? new Date() : dt;
+}
+
+export function formatMessengerAlertTimeLabel(issuedAt: unknown, fallbackIssuedAt?: unknown): string {
+  const dt = resolveEffectiveAlertDate(issuedAt, fallbackIssuedAt);
   try {
-    return new Date(ms).toLocaleTimeString([], {
+    const now = new Date();
+    const sameDay =
+      dt.getFullYear() === now.getFullYear() &&
+      dt.getMonth() === now.getMonth() &&
+      dt.getDate() === now.getDate();
+    const timeStr = dt.toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
     });
+    if (sameDay) return timeStr;
+    const dateStr = dt.toLocaleDateString([], {
+      month: 'short',
+      day: 'numeric',
+    });
+    return `${dateStr}, ${timeStr}`;
   } catch {
-    return 'Live';
+    return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+}
+
+export function formatMessengerAlertDateTimeLabel(
+  createdAt?: unknown,
+  issuedAt?: unknown
+): string {
+  const dt = resolveEffectiveAlertDate(createdAt, issuedAt);
+  try {
+    const dateStr = dt.toLocaleDateString([], {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const timeStr = dt.toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    return `${dateStr} · ${timeStr}`;
+  } catch {
+    return dt.toLocaleString();
+  }
+}
+
+export function getMessengerAlertDayKey(createdAt?: unknown, issuedAt?: unknown): string {
+  const dt = resolveEffectiveAlertDate(createdAt, issuedAt);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+export function formatMessengerAlertDateSeparator(
+  createdAt?: unknown,
+  issuedAt?: unknown
+): string {
+  const dt = resolveEffectiveAlertDate(createdAt, issuedAt);
+  const now = new Date();
+  const todayKey = getMessengerAlertDayKey(now);
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+  const yesterdayKey = getMessengerAlertDayKey(yesterday);
+  const alertKey = getMessengerAlertDayKey(dt);
+  if (alertKey === todayKey) return 'Today';
+  if (alertKey === yesterdayKey) return 'Yesterday';
+  try {
+    return dt.toLocaleDateString([], {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return alertKey;
   }
 }
 
@@ -437,6 +568,418 @@ export interface SupabaseDisasterAlertRow {
   body_si?: string | null;
 }
 
+export interface SupabaseVerifiedAlertRow extends SupabaseDisasterAlertRow {
+  is_official_verified?: boolean | null;
+  summary?: string | null;
+  target_country?: string | null;
+  country_code?: string | null;
+  target_countries?: string[] | string | null;
+  countries?: string[] | string | null;
+  target_scope?: string | null;
+  scope?: string | null;
+  city?: string | null;
+  district?: string | null;
+  authority?: string | null;
+  official_url?: string | null;
+  url?: string | null;
+  level?: string | null;
+  latitude?: number | string | null;
+  longitude?: number | string | null;
+  lat?: number | string | null;
+  lng?: number | string | null;
+  lon?: number | string | null;
+  helpline?: string | null;
+  emergency_number?: string | null;
+  emergency_helpline?: string | null;
+  helplines?: unknown;
+}
+
+const VERIFIED_ALERT_BLOCKED_SOCIAL_PATTERN =
+  /(?:https?:\/\/)?(?:www\.|m\.)?(?:facebook\.com|fb\.com|fb\.watch|twitter\.com|x\.com|instagram\.com|tiktok\.com|t\.me|telegram\.me|reddit\.com|youtube\.com|youtu\.be|whatsapp\.com|wa\.me|blogspot\.com|wordpress\.com|medium\.com|substack\.com)\b/i;
+
+const VERIFIED_ALERT_DUMMY_PATTERN =
+  /\b(dummy\s*alert|placeholder\s*alert|lorem\s+ipsum|sample\s*alert|mock\s*alert|fake\s*alert)\b/i;
+
+function parseOptionalNumber(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function parseRowTargetCountries(row: SupabaseVerifiedAlertRow): string[] {
+  const list: string[] = [];
+  const pushClean = (val: unknown) => {
+    if (typeof val !== 'string') return;
+    val
+      .split(/[,;|]/)
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .forEach((part) => {
+        if (!list.includes(part)) list.push(part);
+      });
+  };
+  if (Array.isArray(row.target_countries)) {
+    row.target_countries.forEach(pushClean);
+  } else {
+    pushClean(row.target_countries);
+  }
+  if (Array.isArray(row.countries)) {
+    row.countries.forEach(pushClean);
+  } else {
+    pushClean(row.countries);
+  }
+  pushClean(row.country);
+  pushClean(row.target_country);
+  pushClean(row.affected_country);
+  pushClean(row.country_code);
+  pushClean(row.target_scope);
+  pushClean(row.scope);
+  return list;
+}
+
+function parseRowHelplines(row: SupabaseVerifiedAlertRow): OfficialEmergencyHelpline[] | undefined {
+  const result: OfficialEmergencyHelpline[] = [];
+  const addEntry = (label: string, num: string) => {
+    const cleanNum = num.replace(/[^0-9+]/g, '').trim();
+    if (cleanNum.length < 3) return;
+    if (result.some((h) => h.number.replace(/[^0-9+]/g, '') === cleanNum)) return;
+    result.push({ label: label.trim() || 'Emergency', number: cleanNum });
+  };
+
+  if (Array.isArray(row.helplines)) {
+    for (const item of row.helplines) {
+      if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>;
+        const label = String(rec.label || rec.name || rec.agency || 'Emergency').trim();
+        const num = String(rec.number || rec.phone || rec.tel || '').trim();
+        if (num) addEntry(label, num);
+      } else if (typeof item === 'string') {
+        const parts = item.split(':');
+        if (parts.length >= 2) {
+          addEntry(parts[0], parts.slice(1).join(':'));
+        } else {
+          addEntry('Emergency', item);
+        }
+      }
+    }
+  } else if (typeof row.helplines === 'string' && row.helplines.trim()) {
+    const raw = row.helplines.trim();
+    if (raw.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parseRowHelplines({ ...row, helplines: parsed });
+        }
+      } catch {
+        // fall through to plain text parsing
+      }
+    }
+    raw.split(/[,;|]/).forEach((chunk) => {
+      const trimmed = chunk.trim();
+      if (!trimmed) return;
+      const parts = trimmed.split(':');
+      if (parts.length >= 2) {
+        addEntry(parts[0], parts.slice(1).join(':'));
+      } else {
+        addEntry('Emergency', trimmed);
+      }
+    });
+  }
+
+  const singleNum = row.helpline || row.emergency_number || row.emergency_helpline;
+  if (typeof singleNum === 'string' && singleNum.trim()) {
+    addEntry('Official Helpline', singleNum.trim());
+  }
+
+  return result.length > 0 ? result.slice(0, 3) : undefined;
+}
+
+export function getAlertChronologicalMs(alert: Pick<MessengerDisasterAlertItem, 'createdAt' | 'issuedAt'>): number {
+  const createdMs = toAlertTimestampMs(alert.createdAt);
+  if (createdMs > 0) return createdMs;
+  return toAlertTimestampMs(alert.issuedAt);
+}
+
+export function isGlobalAllCountriesAlert(
+  alert: Pick<MessengerDisasterAlertItem, 'country' | 'countryCode' | 'region' | 'targetCountries'>
+): boolean {
+  const candidates = [
+    alert.country || '',
+    alert.countryCode || '',
+    alert.region || '',
+    ...(alert.targetCountries || []),
+  ];
+  return candidates.some((raw) => {
+    const norm = raw.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    return (
+      norm === 'global' ||
+      norm === 'all_countries' ||
+      norm === 'all' ||
+      norm === 'worldwide' ||
+      norm === 'earth' ||
+      norm === 'international' ||
+      norm === '*'
+    );
+  });
+}
+
+function isAlertEligibleForChannel(alert: MessengerDisasterAlertItem): boolean {
+  if (alert.fromVerifiedAlertsTable === true && alert.isVerified === true) {
+    if (!alert.title || alert.title.trim().length < 2) return false;
+    if (
+      VERIFIED_ALERT_DUMMY_PATTERN.test(alert.title) ||
+      VERIFIED_ALERT_DUMMY_PATTERN.test(alert.description || '')
+    ) {
+      return false;
+    }
+    if (
+      VERIFIED_ALERT_BLOCKED_SOCIAL_PATTERN.test(alert.title) ||
+      VERIFIED_ALERT_BLOCKED_SOCIAL_PATTERN.test(alert.description || '')
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  return isAuthenticOfficialBulletin({
+    title: alert.title,
+    description: alert.description,
+    officialSource: alert.source,
+    sourceUrl: alert.sourceUrl,
+  }).authentic;
+}
+
+export function mapSupabaseVerifiedAlertRow(
+  row: SupabaseVerifiedAlertRow
+): MessengerDisasterAlertItem | null {
+  if (!row || typeof row !== 'object') return null;
+  if (row.is_official_verified !== true) return null;
+  if (row.is_active === false) return null;
+
+  const expiresAt = typeof row.expires_at === 'string' && row.expires_at.trim() ? row.expires_at : null;
+  if (expiresAt) {
+    const expMs = Date.parse(expiresAt);
+    if (!Number.isNaN(expMs) && expMs <= Date.now()) {
+      return null;
+    }
+  }
+
+  const rawId = row.id ?? row.alert_id;
+  if (rawId === undefined || rawId === null || String(rawId).trim() === '') return null;
+
+  const title = String(row.title || row.headline || row.title_en || 'Official Global Alert').trim();
+  const description = String(
+    row.message ||
+      row.description ||
+      row.body ||
+      row.summary ||
+      row.details ||
+      row.message_en ||
+      row.description_en ||
+      row.body_en ||
+      ''
+  ).trim();
+
+  if (
+    !title ||
+    VERIFIED_ALERT_DUMMY_PATTERN.test(title) ||
+    VERIFIED_ALERT_DUMMY_PATTERN.test(description) ||
+    VERIFIED_ALERT_BLOCKED_SOCIAL_PATTERN.test(title) ||
+    VERIFIED_ALERT_BLOCKED_SOCIAL_PATTERN.test(description)
+  ) {
+    return null;
+  }
+
+  const country = String(
+    row.country || row.target_country || row.affected_country || row.country_code || row.target_scope || 'GLOBAL'
+  ).trim();
+  const countryCode = typeof row.country_code === 'string' && row.country_code.trim()
+    ? row.country_code.trim()
+    : undefined;
+  const region = String(
+    row.region || row.area || row.affected_region || row.location || row.city || row.district || country || 'GLOBAL'
+  ).trim();
+  const source = String(
+    row.official_source || row.source || row.agency || row.authority || 'Official Government Authority'
+  ).trim();
+  const category = String(row.category || row.hazard_type || row.alert_type || 'government_emergency').trim();
+  const severity = String(row.severity || row.level || 'warning').trim().toLowerCase();
+
+  const translations: MessengerDisasterAlertItem['translations'] = {};
+  const enTitle = row.title_en || row.title || row.headline;
+  const enDesc = row.description_en || row.message_en || row.body_en || description;
+  if (enTitle || enDesc) {
+    translations.en = {
+      title: enTitle ? String(enTitle).trim() : undefined,
+      description: enDesc ? String(enDesc).trim() : undefined,
+    };
+  }
+  const taTitle = row.title_ta;
+  const taDesc = row.description_ta || row.message_ta || row.body_ta;
+  if (taTitle || taDesc) {
+    translations.ta = {
+      title: taTitle ? String(taTitle).trim() : undefined,
+      description: taDesc ? String(taDesc).trim() : undefined,
+    };
+  }
+  const siTitle = row.title_si;
+  const siDesc = row.description_si || row.message_si || row.body_si;
+  if (siTitle || siDesc) {
+    translations.si = {
+      title: siTitle ? String(siTitle).trim() : undefined,
+      description: siDesc ? String(siDesc).trim() : undefined,
+    };
+  }
+
+  const rawSourceUrl = String(row.source_url || row.official_url || row.url || '').trim();
+  const createdAt = row.created_at || row.issued_at || row.updated_at || new Date().toISOString();
+  const latitude = parseOptionalNumber(row.latitude ?? row.lat);
+  const longitude = parseOptionalNumber(row.longitude ?? row.lng ?? row.lon);
+  const targetCountries = parseRowTargetCountries(row);
+  const customHelplines = parseRowHelplines(row);
+
+  return {
+    id: `va_${String(rawId).trim()}`,
+    title,
+    description:
+      description ||
+      `Official verified bulletin for ${region || country}. Follow official government instructions immediately.`,
+    country,
+    countryCode,
+    targetCountries: targetCountries.length > 0 ? targetCountries : undefined,
+    region,
+    source,
+    sourceUrl: isSafeOfficialGovHref(rawSourceUrl) ? rawSourceUrl : undefined,
+    createdAt,
+    issuedAt: row.issued_at || createdAt,
+    expiresAt,
+    category,
+    hazardType: row.hazard_type || row.alert_type || category,
+    isMajor: severity === 'extreme' || severity === 'critical' || severity === 'high' || severity === 'warning',
+    severity,
+    wideScale: severity === 'extreme' || severity === 'critical',
+    isVerified: true,
+    isActive: true,
+    fromVerifiedAlertsTable: true,
+    customHelplines,
+    latitude,
+    longitude,
+    translations: Object.keys(translations).length > 0 ? translations : undefined,
+  };
+}
+
+/**
+ * Fetches verified official alerts directly from Supabase `public.verified_alerts`
+ * where `is_official_verified = true`, ordered by `created_at` ascending.
+ */
+export async function fetchSupabaseVerifiedAlerts(): Promise<MessengerDisasterAlertItem[]> {
+  try {
+    const client = getSupabaseClient();
+    const { data, error } = await client
+      .from('verified_alerts')
+      .select('*')
+      .eq('is_official_verified', true)
+      .order('created_at', { ascending: true })
+      .limit(150);
+
+    if (error || !Array.isArray(data)) {
+      return [];
+    }
+
+    return data
+      .map((row) => mapSupabaseVerifiedAlertRow(row as SupabaseVerifiedAlertRow))
+      .filter((item): item is MessengerDisasterAlertItem => item !== null)
+      .sort((a, b) => getAlertChronologicalMs(a) - getAlertChronologicalMs(b));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Subscribes directly to Supabase Realtime (`public.verified_alerts`) for rows where
+ * `is_official_verified = true`, emitting alerts ordered by `created_at` ascending.
+ */
+export function subscribeSupabaseVerifiedAlerts(
+  onUpdate: (alerts: MessengerDisasterAlertItem[]) => void
+): () => void {
+  let active = true;
+  const byId = new Map<string, MessengerDisasterAlertItem>();
+
+  const emitSortedAscending = () => {
+    if (!active) return;
+    const nowMs = Date.now();
+    const list: MessengerDisasterAlertItem[] = [];
+    byId.forEach((item, key) => {
+      if (isEmergencyAlertActiveAndUnexpired(item, nowMs)) {
+        list.push(item);
+      } else {
+        byId.delete(key);
+      }
+    });
+    list.sort((a, b) => getAlertChronologicalMs(a) - getAlertChronologicalMs(b));
+    onUpdate(list);
+  };
+
+  void fetchSupabaseVerifiedAlerts().then((initial) => {
+    if (!active) return;
+    initial.forEach((item) => byId.set(item.id, item));
+    emitSortedAscending();
+  });
+
+  const client = getSupabaseClient();
+  const channelName = `pkchat_verified_alerts_${Math.random().toString(36).slice(2, 8)}`;
+  const channel = client
+    .channel(channelName)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'verified_alerts' },
+      (payload) => {
+        if (!active) return;
+        if (payload.eventType === 'DELETE') {
+          const oldRec = (payload.old || {}) as SupabaseVerifiedAlertRow;
+          const oldKey = oldRec.id ?? oldRec.alert_id;
+          if (oldKey !== undefined && oldKey !== null) {
+            byId.delete(`va_${String(oldKey).trim()}`);
+            emitSortedAscending();
+          }
+          return;
+        }
+        const newRec = (payload.new || {}) as SupabaseVerifiedAlertRow;
+        const rawKey = newRec.id ?? newRec.alert_id;
+        const mapped = mapSupabaseVerifiedAlertRow(newRec);
+        if (mapped) {
+          byId.set(mapped.id, mapped);
+        } else if (rawKey !== undefined && rawKey !== null) {
+          byId.delete(`va_${String(rawKey).trim()}`);
+        }
+        emitSortedAscending();
+      }
+    )
+    .subscribe();
+
+  const sweepTimer =
+    typeof window !== 'undefined'
+      ? window.setInterval(() => {
+          emitSortedAscending();
+        }, 60_000)
+      : null;
+
+  return () => {
+    active = false;
+    if (sweepTimer !== null) {
+      window.clearInterval(sweepTimer);
+    }
+    try {
+      void client.removeChannel(channel);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+}
+
 export function mapSupabaseDisasterAlertRow(
   row: SupabaseDisasterAlertRow
 ): MessengerDisasterAlertItem | null {
@@ -518,6 +1061,7 @@ export function mapSupabaseDisasterAlertRow(
     region,
     source,
     sourceUrl: isSafeOfficialGovHref(rawSourceUrl) ? rawSourceUrl : undefined,
+    createdAt: row.created_at || row.issued_at || row.updated_at || new Date().toISOString(),
     issuedAt: row.issued_at || row.created_at || row.updated_at || new Date().toISOString(),
     expiresAt,
     category,
@@ -532,134 +1076,32 @@ export function mapSupabaseDisasterAlertRow(
 }
 
 /**
- * Fetches verified, active, non-expired emergency alerts from Supabase `public.disaster_alerts`
- * (project: pkchat calls / qhyicdzlwtfhpaeglxfs).
+ * Fetches verified official alerts from Supabase `public.verified_alerts` (ordered ascending).
  */
 export async function fetchSupabaseDisasterAlerts(): Promise<MessengerDisasterAlertItem[]> {
-  try {
-    const client = getSupabaseClient();
-    const nowIso = new Date().toISOString();
-    const { data, error } = await client
-      .from('disaster_alerts')
-      .select('*')
-      .eq('is_verified', true)
-      .eq('is_active', true)
-      .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
-      .limit(100);
-
-    if (error || !Array.isArray(data)) {
-      return [];
-    }
-
-    return data
-      .map((row) => mapSupabaseDisasterAlertRow(row as SupabaseDisasterAlertRow))
-      .filter((item): item is MessengerDisasterAlertItem => item !== null)
-      .sort((a, b) => toAlertTimestampMs(b.issuedAt) - toAlertTimestampMs(a.issuedAt));
-  } catch {
-    return [];
-  }
+  return fetchSupabaseVerifiedAlerts();
 }
 
 /**
- * Subscribes to Supabase Realtime (`public.disaster_alerts`) so every verified, active,
- * non-expired global emergency alert streams directly to all users' PK Emergency Alert Official chat box.
+ * Subscribes to Supabase Realtime (`public.verified_alerts`) for PK Global Alert Official.
  */
 export function subscribeSupabaseDisasterAlerts(
   onUpdate: (alerts: MessengerDisasterAlertItem[]) => void
 ): () => void {
-  let active = true;
-  const byId = new Map<string, MessengerDisasterAlertItem>();
-
-  const emitSorted = () => {
-    if (!active) return;
-    const nowMs = Date.now();
-    const list: MessengerDisasterAlertItem[] = [];
-    byId.forEach((item, key) => {
-      if (isEmergencyAlertActiveAndUnexpired(item, nowMs)) {
-        list.push(item);
-      } else {
-        byId.delete(key);
-      }
-    });
-    list.sort((a, b) => toAlertTimestampMs(b.issuedAt) - toAlertTimestampMs(a.issuedAt));
-    onUpdate(list);
-  };
-
-  void fetchSupabaseDisasterAlerts().then((initial) => {
-    if (!active) return;
-    initial.forEach((item) => byId.set(item.id, item));
-    emitSorted();
-  });
-
-  const client = getSupabaseClient();
-  const channelName = `pkchat_disaster_alerts_${Math.random().toString(36).slice(2, 8)}`;
-  const channel = client
-    .channel(channelName)
-    .on(
-      'postgres_changes',
-      { event: '*', schema: 'public', table: 'disaster_alerts' },
-      (payload) => {
-        if (!active) return;
-        if (payload.eventType === 'DELETE') {
-          const oldRec = (payload.old || {}) as SupabaseDisasterAlertRow;
-          const oldKey = oldRec.alert_id ?? oldRec.id;
-          if (oldKey !== undefined && oldKey !== null) {
-            byId.delete(`sb_${String(oldKey).trim()}`);
-            emitSorted();
-          }
-          return;
-        }
-        const newRec = (payload.new || {}) as SupabaseDisasterAlertRow;
-        const rawKey = newRec.alert_id ?? newRec.id;
-        const mapped = mapSupabaseDisasterAlertRow(newRec);
-        if (mapped) {
-          byId.set(mapped.id, mapped);
-        } else if (rawKey !== undefined && rawKey !== null) {
-          byId.delete(`sb_${String(rawKey).trim()}`);
-        }
-        emitSorted();
-      }
-    )
-    .subscribe();
-
-  // Periodic expiration sweep every 60s so expired alerts drop cleanly without reload
-  const sweepTimer =
-    typeof window !== 'undefined'
-      ? window.setInterval(() => {
-          emitSorted();
-        }, 60_000)
-      : null;
-
-  return () => {
-    active = false;
-    if (sweepTimer !== null) {
-      window.clearInterval(sweepTimer);
-    }
-    try {
-      void client.removeChannel(channel);
-    } catch {
-      // ignore cleanup error
-    }
-  };
+  return subscribeSupabaseVerifiedAlerts(onUpdate);
 }
 
 export function mergeGlobalEmergencyAlerts(
   supabaseAlerts: MessengerDisasterAlertItem[],
   contextAlerts: DisasterAlert[],
-  order: 'newest_first' | 'chat_chronological' = 'newest_first'
+  order: 'newest_first' | 'chat_chronological' = 'chat_chronological'
 ): MessengerDisasterAlertItem[] {
   const nowMs = Date.now();
   const map = new Map<string, MessengerDisasterAlertItem>();
 
   for (const item of supabaseAlerts) {
     if (!isEmergencyAlertActiveAndUnexpired(item, nowMs)) continue;
-    const authentic = isAuthenticOfficialBulletin({
-      title: item.title,
-      description: item.description,
-      officialSource: item.source,
-      sourceUrl: item.sourceUrl,
-    }).authentic;
-    if (!authentic) continue;
+    if (!isAlertEligibleForChannel(item)) continue;
     map.set(item.id, item);
   }
 
@@ -667,21 +1109,15 @@ export function mergeGlobalEmergencyAlerts(
     if (raw.verifiedOfficial !== true || raw.status === 'resolved') continue;
     const mapped = mapDisasterAlertToMessengerItem(raw);
     if (!isEmergencyAlertActiveAndUnexpired(mapped, nowMs)) continue;
-    const authentic = isAuthenticOfficialBulletin({
-      title: mapped.title,
-      description: mapped.description,
-      officialSource: mapped.source,
-      sourceUrl: mapped.sourceUrl,
-    }).authentic;
-    if (!authentic) continue;
-    if (!map.has(mapped.id) && !map.has(`sb_${mapped.id}`)) {
+    if (!isAlertEligibleForChannel(mapped)) continue;
+    if (!map.has(mapped.id) && !map.has(`va_${mapped.id}`) && !map.has(`sb_${mapped.id}`)) {
       map.set(mapped.id, mapped);
     }
   }
 
   const list = Array.from(map.values());
   list.sort((a, b) => {
-    const diff = toAlertTimestampMs(a.issuedAt) - toAlertTimestampMs(b.issuedAt);
+    const diff = getAlertChronologicalMs(a) - getAlertChronologicalMs(b);
     return order === 'chat_chronological' ? diff : -diff;
   });
   return list;
@@ -721,10 +1157,329 @@ function haversineClientKm(lat1: number, lng1: number, lat2: number, lng2: numbe
   return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+export interface OfficialEmergencyHelpline {
+  label: string;
+  number: string;
+}
+
+interface CountryHelplineSet {
+  emergency: OfficialEmergencyHelpline;
+  disaster?: OfficialEmergencyHelpline;
+  medical?: OfficialEmergencyHelpline;
+  police?: OfficialEmergencyHelpline;
+}
+
+const WORLDWIDE_OFFICIAL_HELPLINES: Record<string, CountryHelplineSet> = {
+  lk: {
+    emergency: { label: 'Disaster Mgmt (DMC)', number: '117' },
+    disaster: { label: 'DMC Disaster', number: '117' },
+    medical: { label: 'Ambulance (Suwa Seriya)', number: '1990' },
+    police: { label: 'Police', number: '119' },
+  },
+  in: {
+    emergency: { label: 'National Emergency', number: '112' },
+    disaster: { label: 'NDMA Disaster', number: '1078' },
+    medical: { label: 'Ambulance / Health', number: '108' },
+    police: { label: 'Police', number: '100' },
+  },
+  us: {
+    emergency: { label: 'Emergency', number: '911' },
+    disaster: { label: 'FEMA Helpline', number: '1-800-621-3362' },
+    medical: { label: 'Emergency Medical', number: '911' },
+  },
+  ca: {
+    emergency: { label: 'Emergency', number: '911' },
+    medical: { label: 'Health Info', number: '811' },
+  },
+  gb: {
+    emergency: { label: 'Emergency', number: '999' },
+    medical: { label: 'NHS Medical', number: '111' },
+    disaster: { label: 'Emergency', number: '999' },
+  },
+  au: {
+    emergency: { label: 'Emergency', number: '000' },
+    disaster: { label: 'SES Flood/Storm', number: '132500' },
+    medical: { label: 'Emergency Medical', number: '000' },
+  },
+  nz: {
+    emergency: { label: 'Emergency', number: '111' },
+    medical: { label: 'Healthline', number: '0800-611-116' },
+  },
+  jp: {
+    emergency: { label: 'Fire / Ambulance', number: '119' },
+    medical: { label: 'Ambulance', number: '119' },
+    police: { label: 'Police', number: '110' },
+  },
+  id: {
+    emergency: { label: 'National Emergency', number: '112' },
+    disaster: { label: 'BNPB Disaster', number: '117' },
+    medical: { label: 'Medical Emergency', number: '119' },
+  },
+  sg: {
+    emergency: { label: 'Ambulance / Fire', number: '995' },
+    medical: { label: 'SCDF Ambulance', number: '995' },
+    police: { label: 'Police', number: '999' },
+  },
+  my: {
+    emergency: { label: 'MERS Emergency', number: '999' },
+    medical: { label: 'Ambulance', number: '999' },
+  },
+  ae: {
+    emergency: { label: 'Police / Emergency', number: '999' },
+    medical: { label: 'Ambulance', number: '998' },
+    disaster: { label: 'Civil Defence', number: '997' },
+  },
+  sa: {
+    emergency: { label: 'Unified Emergency', number: '911' },
+    medical: { label: 'Red Crescent Medical', number: '997' },
+    disaster: { label: 'Civil Defense', number: '998' },
+  },
+  qa: {
+    emergency: { label: 'Emergency', number: '999' },
+  },
+  om: {
+    emergency: { label: 'Royal Police / Emergency', number: '9999' },
+  },
+  kw: {
+    emergency: { label: 'Emergency', number: '112' },
+  },
+  bh: {
+    emergency: { label: 'Emergency', number: '999' },
+  },
+  ph: {
+    emergency: { label: 'National Emergency', number: '911' },
+    disaster: { label: 'Red Cross / Rescue', number: '143' },
+  },
+  th: {
+    emergency: { label: 'Emergency Police', number: '191' },
+    disaster: { label: 'Disaster Prevention', number: '1784' },
+    medical: { label: 'Medical Emergency', number: '1669' },
+  },
+  bd: {
+    emergency: { label: 'National Emergency', number: '999' },
+    disaster: { label: 'Disaster Info', number: '1090' },
+    medical: { label: 'Health Call Center', number: '16263' },
+  },
+  pk: {
+    emergency: { label: 'Rescue Emergency', number: '1122' },
+    police: { label: 'Police', number: '15' },
+    medical: { label: 'Medical Rescue', number: '1122' },
+  },
+  np: {
+    emergency: { label: 'Police', number: '100' },
+    medical: { label: 'Ambulance', number: '102' },
+    disaster: { label: 'Disaster Hotline', number: '1155' },
+  },
+  mv: {
+    emergency: { label: 'Police', number: '119' },
+    medical: { label: 'Ambulance', number: '102' },
+    disaster: { label: 'NDMA Disaster', number: '115' },
+  },
+  fr: {
+    emergency: { label: 'EU Emergency', number: '112' },
+    medical: { label: 'SAMU Medical', number: '15' },
+    disaster: { label: 'Fire / Rescue', number: '18' },
+  },
+  de: {
+    emergency: { label: 'Fire / Medical', number: '112' },
+    police: { label: 'Police', number: '110' },
+  },
+  it: {
+    emergency: { label: 'Unified Emergency', number: '112' },
+    medical: { label: 'Medical', number: '118' },
+    disaster: { label: 'Fire / Rescue', number: '115' },
+  },
+  es: {
+    emergency: { label: 'Emergency', number: '112' },
+  },
+  ie: {
+    emergency: { label: 'Emergency', number: '112' },
+    disaster: { label: 'Emergency (999)', number: '999' },
+  },
+  nl: { emergency: { label: 'Emergency', number: '112' } },
+  ch: {
+    emergency: { label: 'Emergency', number: '112' },
+    medical: { label: 'Ambulance', number: '144' },
+  },
+  at: {
+    emergency: { label: 'Emergency', number: '112' },
+    medical: { label: 'Ambulance', number: '144' },
+  },
+  be: { emergency: { label: 'Emergency', number: '112' } },
+  se: { emergency: { label: 'Emergency', number: '112' } },
+  no: {
+    emergency: { label: 'Emergency', number: '112' },
+    medical: { label: 'Medical', number: '113' },
+  },
+  fi: { emergency: { label: 'Emergency', number: '112' } },
+  pl: { emergency: { label: 'Emergency', number: '112' } },
+  gr: { emergency: { label: 'Emergency', number: '112' } },
+  pt: { emergency: { label: 'Emergency', number: '112' } },
+  kr: {
+    emergency: { label: 'Fire / Rescue / Medical', number: '119' },
+    police: { label: 'Police', number: '112' },
+  },
+  cn: {
+    emergency: { label: 'Police', number: '110' },
+    medical: { label: 'Ambulance', number: '120' },
+    disaster: { label: 'Fire / Rescue', number: '119' },
+  },
+  tw: {
+    emergency: { label: 'Fire / Ambulance', number: '119' },
+    police: { label: 'Police', number: '110' },
+  },
+  hk: { emergency: { label: 'Emergency', number: '999' } },
+  za: {
+    emergency: { label: 'Mobile Emergency', number: '112' },
+    medical: { label: 'Ambulance', number: '10177' },
+    police: { label: 'Police', number: '10111' },
+  },
+  br: {
+    emergency: { label: 'Civil Defense', number: '199' },
+    medical: { label: 'SAMU Medical', number: '192' },
+    disaster: { label: 'Fire / Rescue', number: '193' },
+  },
+  mx: { emergency: { label: 'Emergency', number: '911' } },
+  ar: {
+    emergency: { label: 'Emergency', number: '911' },
+    medical: { label: 'Medical', number: '107' },
+    disaster: { label: 'Civil Defense', number: '103' },
+  },
+  tr: { emergency: { label: 'Unified Emergency', number: '112' } },
+  eg: {
+    emergency: { label: 'Police', number: '122' },
+    medical: { label: 'Ambulance', number: '123' },
+    disaster: { label: 'Civil Defense', number: '180' },
+  },
+  ke: {
+    emergency: { label: 'Emergency', number: '999' },
+    disaster: { label: 'Mobile Emergency', number: '112' },
+  },
+  ng: { emergency: { label: 'National Emergency', number: '112' } },
+  vn: {
+    emergency: { label: 'Police', number: '113' },
+    disaster: { label: 'Fire / Rescue', number: '114' },
+    medical: { label: 'Medical', number: '115' },
+  },
+  ru: { emergency: { label: 'Unified Emergency', number: '112' } },
+  ua: { emergency: { label: 'Unified Emergency', number: '112' } },
+  il: {
+    emergency: { label: 'Police', number: '100' },
+    medical: { label: 'MDA Medical', number: '101' },
+    disaster: { label: 'Fire / Rescue', number: '102' },
+  },
+};
+
+const EXTENDED_COUNTRY_ALIASES: Record<string, string[]> = {
+  ...CLIENT_COUNTRY_ALIASES,
+  kr: ['south korea', 'korea', 'kr', 'kor'],
+  cn: ['china', 'cn', 'chn'],
+  tw: ['taiwan', 'tw', 'twn'],
+  hk: ['hong kong', 'hk', 'hkg'],
+  br: ['brazil', 'br', 'bra'],
+  mx: ['mexico', 'mx', 'mex'],
+  ar: ['argentina', 'ar', 'arg'],
+  ie: ['ireland', 'ie', 'irl'],
+  nl: ['netherlands', 'nl', 'nld', 'holland'],
+  ch: ['switzerland', 'ch', 'che'],
+  at: ['austria', 'at', 'aut'],
+  be: ['belgium', 'be', 'bel'],
+  se: ['sweden', 'se', 'swe'],
+  no: ['norway', 'no', 'nor'],
+  fi: ['finland', 'fi', 'fin'],
+  pl: ['poland', 'pl', 'pol'],
+  gr: ['greece', 'gr', 'grc'],
+  pt: ['portugal', 'pt', 'prt'],
+  sa: ['saudi arabia', 'sa', 'sau'],
+  qa: ['qatar', 'qa', 'qat'],
+  om: ['oman', 'om', 'omn'],
+  kw: ['kuwait', 'kw', 'kwt'],
+  bh: ['bahrain', 'bh', 'bhr'],
+  np: ['nepal', 'np', 'npl'],
+  mv: ['maldives', 'mv', 'mdv'],
+  tr: ['turkey', 'türkiye', 'tr', 'tur'],
+  eg: ['egypt', 'eg', 'egy'],
+  ke: ['kenya', 'ke', 'ken'],
+  ng: ['nigeria', 'ng', 'nga'],
+  vn: ['vietnam', 'viet nam', 'vn', 'vnm'],
+  ru: ['russia', 'russian federation', 'ru', 'rus'],
+  ua: ['ukraine', 'ua', 'ukr'],
+  il: ['israel', 'il', 'isr'],
+};
+
+function resolveIsoCodeFromText(countryText?: string, countryCode?: string): string | null {
+  const cleanCode = (countryCode || '').trim().toLowerCase();
+  if (cleanCode && WORLDWIDE_OFFICIAL_HELPLINES[cleanCode]) {
+    return cleanCode;
+  }
+  const cleanText = (countryText || '').trim().toLowerCase();
+  if (!cleanText || cleanText.includes('global') || cleanText.includes('worldwide')) {
+    return null;
+  }
+  for (const [iso, aliases] of Object.entries(EXTENDED_COUNTRY_ALIASES)) {
+    if (
+      aliases.some((alias) =>
+        alias.length <= 2
+          ? cleanText === alias
+          : new RegExp(`\\b${alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(cleanText)
+      )
+    ) {
+      return iso;
+    }
+  }
+  return null;
+}
+
 /**
- * Strict location + authenticity filter for the unified global official government bulletin system.
- * Returns ONLY active, authentic official government bulletins matching the user's current
- * country/district or within 450 km GPS proximity. Returns [] when none exist.
+ * Returns official government emergency helpline numbers (`tel:`) relevant to the alert's
+ * affected country and hazard category (with user's current country fallback & universal 112 fallback).
+ * Used strictly inside "PK Global Alert Official" verified government bulletins.
+ */
+export function getOfficialEmergencyHelplinesForAlert(
+  alert: Pick<MessengerDisasterAlertItem, 'country' | 'region' | 'category' | 'hazardType' | 'source' | 'title' | 'description'>,
+  fallbackCountry?: string,
+  fallbackCountryCode?: string
+): OfficialEmergencyHelpline[] {
+  const iso =
+    resolveIsoCodeFromText(`${alert.country || ''} ${alert.region || ''}`) ||
+    resolveIsoCodeFromText(fallbackCountry, fallbackCountryCode);
+
+  const cat = resolveEmergencyAlertCategory(alert).kind;
+  const set = iso ? WORLDWIDE_OFFICIAL_HELPLINES[iso] : null;
+  if (!set) {
+    return [{ label: 'International Emergency', number: '112' }];
+  }
+
+  const picked: OfficialEmergencyHelpline[] = [];
+  const addUnique = (entry?: OfficialEmergencyHelpline) => {
+    if (!entry) return;
+    if (picked.some((p) => p.number === entry.number)) return;
+    picked.push(entry);
+  };
+
+  if (cat === 'virus' || cat === 'medical') {
+    addUnique(set.medical);
+    addUnique(set.emergency);
+  } else if (cat === 'earthquake' || cat === 'tsunami' || cat === 'weather') {
+    addUnique(set.disaster);
+    addUnique(set.emergency);
+    addUnique(set.medical);
+  } else {
+    addUnique(set.emergency);
+    addUnique(set.disaster);
+    addUnique(set.medical);
+  }
+  addUnique(set.police);
+
+  return picked.slice(0, 3);
+}
+
+/**
+ * Strict location + authenticity filter for "PK Global Alert Official".
+ * - Owner / Founder (`options.isFounderGlobal`): receives ALL verified active official alerts globally across ALL countries.
+ * - Regular users & travelers: receives verified active official alerts matching their current GPS country/city/region
+ *   or within 450 km GPS proximity, plus Earth-wide official space weather / global health advisories.
+ * Returns [] when none exist.
  */
 export function filterVerifiedBulletinsForUserLocation(
   allAlerts: MessengerDisasterAlertItem[],
@@ -735,9 +1490,28 @@ export function filterVerifiedBulletinsForUserLocation(
     region?: string;
     latitude?: number;
     longitude?: number;
-  }
+  },
+  options?: { isFounderGlobal?: boolean; sortOrder?: 'asc' | 'desc' }
 ): MessengerDisasterAlertItem[] {
   const nowMs = Date.now();
+  const isFounderGlobal = Boolean(options?.isFounderGlobal);
+  const sortOrder = options?.sortOrder || 'asc';
+
+  const compareAlerts = (a: MessengerDisasterAlertItem, b: MessengerDisasterAlertItem) => {
+    const diff = getAlertChronologicalMs(a) - getAlertChronologicalMs(b);
+    return sortOrder === 'asc' ? diff : -diff;
+  };
+
+  if (isFounderGlobal) {
+    const globalList: MessengerDisasterAlertItem[] = [];
+    for (const alert of allAlerts) {
+      if (!isEmergencyAlertActiveAndUnexpired(alert, nowMs)) continue;
+      if (!isAlertEligibleForChannel(alert)) continue;
+      globalList.push(alert);
+    }
+    return globalList.sort(compareAlerts);
+  }
+
   const cleanCountry = (userLoc.country || '').trim().toLowerCase();
   const cleanCode = (userLoc.countryCode || '').trim().toLowerCase();
   const cleanCity = (userLoc.city || '').trim().toLowerCase();
@@ -749,31 +1523,51 @@ export function filterVerifiedBulletinsForUserLocation(
     Number.isFinite(userLoc.longitude);
 
   const tokens = new Set<string>();
+  const shortCodes = new Set<string>();
   if (cleanCountry) tokens.add(cleanCountry);
-  if (cleanCode) tokens.add(cleanCode);
-  for (const [code, aliases] of Object.entries(CLIENT_COUNTRY_ALIASES)) {
+  if (cleanCode) {
+    tokens.add(cleanCode);
+    if (cleanCode.length === 2) shortCodes.add(cleanCode);
+  }
+  for (const [code, aliases] of Object.entries(EXTENDED_COUNTRY_ALIASES)) {
     if (cleanCode === code || (cleanCountry && aliases.includes(cleanCountry))) {
       tokens.add(code);
-      aliases.forEach((a) => tokens.add(a));
+      shortCodes.add(code);
+      aliases.forEach((a) => {
+        tokens.add(a);
+        if (a.length === 2) shortCodes.add(a);
+      });
     }
   }
   const matchTokens = Array.from(tokens).filter((t) => t.length >= 3);
 
-  // If no location info exists at all yet, never display unrelated global noise
-  if (matchTokens.length === 0 && !cleanCity && !cleanRegion && !hasGps) {
-    return [];
-  }
-
   const matched: MessengerDisasterAlertItem[] = [];
   for (const alert of allAlerts) {
     if (!isEmergencyAlertActiveAndUnexpired(alert, nowMs)) continue;
-    const auth = isAuthenticOfficialBulletin({
-      title: alert.title,
-      description: alert.description,
-      officialSource: alert.source,
-      sourceUrl: alert.sourceUrl,
-    });
-    if (!auth.authentic) continue;
+    if (!isAlertEligibleForChannel(alert)) continue;
+
+    // GLOBAL / ALL_COUNTRIES advisories always route to every user and traveler (even if GPS is off)
+    if (isGlobalAllCountriesAlert(alert)) {
+      matched.push(alert);
+      continue;
+    }
+
+    // Earth-wide official space weather / solar storm & global worldwide WHO/ECDC advisories apply globally
+    const catKind = resolveEmergencyAlertCategory(alert).kind;
+    const alertCountryLower = (alert.country || '').trim().toLowerCase();
+    const isEarthWideGlobal =
+      (catKind === 'nasa' &&
+        (!alertCountryLower || alertCountryLower.includes('global') || alertCountryLower.includes('worldwide'))) ||
+      ((catKind === 'virus' || catKind === 'medical') &&
+        (alertCountryLower.includes('global') || alertCountryLower.includes('worldwide')));
+    if (isEarthWideGlobal) {
+      matched.push(alert);
+      continue;
+    }
+
+    if (matchTokens.length === 0 && shortCodes.size === 0 && !cleanCity && !cleanRegion && !hasGps) {
+      continue;
+    }
 
     let distKm = alert.distanceKm;
     if (
@@ -791,8 +1585,21 @@ export function filterVerifiedBulletinsForUserLocation(
     }
 
     const withinGpsRadius = typeof distKm === 'number' && distKm <= 450;
-    const hay = `${alert.country || ''} ${alert.region || ''} ${alert.title || ''} ${alert.source || ''}`.toLowerCase();
+    const alertCountryParts = [
+      alert.country || '',
+      alert.countryCode || '',
+      ...(alert.targetCountries || []),
+    ]
+      .flatMap((part) => part.split(/[,;|]/))
+      .map((part) => part.trim().toLowerCase())
+      .filter(Boolean);
+
+    const exactCodeMatch =
+      shortCodes.size > 0 && alertCountryParts.some((part) => shortCodes.has(part));
+
+    const hay = `${alertCountryParts.join(' ')} ${alert.region || ''} ${alert.title || ''} ${alert.source || ''}`.toLowerCase();
     const areaMatch =
+      exactCodeMatch ||
       (cleanCity.length >= 3 && hay.includes(cleanCity)) ||
       (cleanRegion.length >= 3 && hay.includes(cleanRegion)) ||
       matchTokens.some((tok) => new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(hay));
@@ -802,7 +1609,7 @@ export function filterVerifiedBulletinsForUserLocation(
     }
   }
 
-  return matched.sort((a, b) => toAlertTimestampMs(b.issuedAt) - toAlertTimestampMs(a.issuedAt));
+  return matched.sort(compareAlerts);
 }
 
 export function filterRelevantMessengerAlerts(

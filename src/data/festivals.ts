@@ -51,7 +51,7 @@ export const FESTIVAL_3D_CARDS: Celebration3DCard[] = [
     effectTa: 'கிறிஸ்துமஸ் பனி & ஒளி விழா',
     animation: 'christmas',
     text: '🎄❄️✨ Merry Christmas! Wishing you and your family peace, warmth, and joyful blessings!',
-    gradient: 'from-emerald-700 via-sky-700 to-red-700',
+    gradient: 'from-blue-800 via-sky-700 to-cyan-600',
   },
   {
     id: 'fest_global_newyear',
@@ -329,7 +329,7 @@ export const CHAT_ANIMATION_META: Record<
     emoji: '🎄',
     title: 'Merry Christmas! 🎄❄️',
     subtitle: 'Peace, warmth & joyful festive lights',
-    gradient: 'from-emerald-700 via-sky-700 to-red-700 text-white',
+    gradient: 'from-blue-800 via-sky-700 to-cyan-600 text-white',
     floaters: ['🎄', '❄️', '🎅', '✨'],
     effectKind: 'celebration_lights',
     particleSymbol: '❄️',

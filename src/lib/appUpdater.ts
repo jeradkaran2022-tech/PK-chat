@@ -205,8 +205,10 @@ class AppUpdateManager {
           }
         });
 
+        const baseUrl = (import.meta.env.BASE_URL || '/').replace(/\/?$/, '/');
+        const swUrl = `${baseUrl}sw.js`;
         void navigator.serviceWorker
-          .register('/sw.js', { scope: '/' })
+          .register(swUrl, { scope: baseUrl })
           .then((reg) => {
             const markWaiting = () => {
               this.swWaitingAvailable = true;

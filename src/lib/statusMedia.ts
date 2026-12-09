@@ -8,6 +8,7 @@ import {
   uploadVoiceMessageToSupabase,
 } from './supabaseRealtime';
 import { CHAT_MEDIA_BUCKET, getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
+import { resolveApiUrl } from './api';
 import { inspectMagicBytesBuffer } from './securityShield';
 import { StatusPrivacyMode, StatusUpdate } from '../types/pkchat';
 
@@ -136,14 +137,12 @@ export function computeAuthorizedViewerIds(params: {
   const blockedSet = new Set(blockedUserIds.filter((id) => id && id !== ownerUid));
   const excludedSet = new Set(excludedIds.filter((id) => id && id !== ownerUid));
 
-  let candidateIds: string[] = [];
-  if (privacyMode === 'only_share_with') {
-    candidateIds = allowedIds;
-  } else if (privacyMode === 'contacts_except') {
-    candidateIds = contactUids.filter((id) => !excludedSet.has(id));
-  } else {
-    candidateIds = contactUids;
-  }
+  const candidateIds: string[] =
+    privacyMode === 'only_share_with'
+      ? allowedIds
+      : privacyMode === 'contacts_except'
+        ? contactUids.filter((id) => !excludedSet.has(id))
+        : contactUids;
 
   const finalSet = new Set<string>([ownerUid]);
   for (const id of candidateIds) {
@@ -413,7 +412,7 @@ async function uploadChatMediaToSupabaseStorage(params: {
 
   const safeUid = uid.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'user';
   const ext = getSafeChatMediaExtension(kind, fileName, mimeType);
-  const objectKey = `chat_${kind}/${safeUid}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+  const objectKey = `${safeUid}/chat_${kind}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
   const client = getSupabaseClient();
 
   const bucketOrder: readonly string[] =
@@ -447,10 +446,12 @@ async function uploadChatMediaToSupabaseStorage(params: {
           await new Promise((r) => window.setTimeout(r, 350 * (attempt + 1)));
           continue;
         }
-        const { data } = client.storage.from(bucket).getPublicUrl(objectKey);
-        if (data?.publicUrl && data.publicUrl.startsWith('https://')) {
+        const { data: signedData, error: signErr } = await client.storage
+          .from(bucket)
+          .createSignedUrl(objectKey, 60 * 60 * 24 * 7);
+        if (!signErr && signedData?.signedUrl && signedData.signedUrl.startsWith('https://')) {
           return {
-            publicUrl: data.publicUrl,
+            publicUrl: signedData.signedUrl,
             storagePath: `${bucket}/${objectKey}`,
           };
         }
@@ -484,7 +485,7 @@ async function uploadChunkedToServerRelay(params: {
   onProgress?.(1);
   onProgressDetail?.({ pct: 1, loadedBytes: 0, totalBytes: blobOrFile.size });
 
-  const initRes = await fetchWithTimeout('/api/media/upload/init', {
+  const initRes = await fetchWithTimeout(resolveApiUrl('/api/media/upload/init'), {
     method: 'POST',
     headers: baseHeaders,
     signal,
@@ -525,7 +526,7 @@ async function uploadChunkedToServerRelay(params: {
         }
         try {
           const chunkRes = await fetchWithTimeout(
-            `/api/media/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&offset=${offset}`,
+            resolveApiUrl(`/api/media/upload/chunk?uploadId=${encodeURIComponent(uploadId)}&offset=${offset}`),
             {
               method: 'POST',
               headers: {
@@ -555,7 +556,7 @@ async function uploadChunkedToServerRelay(params: {
           }
         } catch (err) {
           if (signal?.aborted) {
-            throw new Error('Upload canceled by user.');
+            throw new Error('Upload canceled by user.', { cause: err });
           }
           lastChunkErr =
             err instanceof DOMException && err.name === 'AbortError'
@@ -579,7 +580,7 @@ async function uploadChunkedToServerRelay(params: {
       onProgressDetail?.({ pct, loadedBytes: offset, totalBytes: blobOrFile.size });
     }
 
-    const completeRes = await fetchWithTimeout('/api/media/upload/complete', {
+    const completeRes = await fetchWithTimeout(resolveApiUrl('/api/media/upload/complete'), {
       method: 'POST',
       headers: {
         ...baseHeaders,
@@ -605,7 +606,7 @@ async function uploadChunkedToServerRelay(params: {
       storedInStorage: false,
     };
   } catch (err) {
-    fetch(`/api/media/upload/${encodeURIComponent(uploadId)}`, {
+    fetch(resolveApiUrl(`/api/media/upload/${encodeURIComponent(uploadId)}`), {
       method: 'DELETE',
       headers: {
         'x-upload-token': uploadToken,
@@ -634,17 +635,13 @@ export async function uploadStatusMedia(params: {
 
   if (mediaType === 'image') {
     onProgress?.(10);
-    let dataUrl = '';
-    if (fileOrBlob instanceof File) {
-      const compressed = await compressStatusImageFile(fileOrBlob);
-      dataUrl = compressed.dataUrl;
-    } else {
-      const file = new File([fileOrBlob], `status_${Date.now()}.jpg`, {
-        type: mimeTypeOverride || fileOrBlob.type || 'image/jpeg',
-      });
-      const compressed = await compressStatusImageFile(file);
-      dataUrl = compressed.dataUrl;
-    }
+    const imageFile =
+      fileOrBlob instanceof File
+        ? fileOrBlob
+        : new File([fileOrBlob], `status_${Date.now()}.jpg`, {
+            type: mimeTypeOverride || fileOrBlob.type || 'image/jpeg',
+          });
+    const { dataUrl } = await compressStatusImageFile(imageFile);
 
     onProgress?.(45);
     const { blob, mimeType } = dataUrlToBlob(dataUrl);

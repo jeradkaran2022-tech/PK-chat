@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChatItem,
-  LocationHierarchyFilter,
   PKChatSoundEngine,
   VerifiedDisasterAlert,
   getVerifiedLocationAlerts,
@@ -18,30 +17,7 @@ export {
   type VerifiedDisasterAlert,
 };
 
-const SAMPLE_VERIFIED_ALERTS: VerifiedDisasterAlert[] = [
-  {
-    id: 'al-1',
-    title: 'Heavy Rain & Localized Waterlogging Advisory',
-    country: 'Sri Lanka',
-    provinceOrState: 'Western Province',
-    districtOrCity: 'Colombo',
-    villageOrArea: 'all',
-    governmentSource: 'National Disaster Relief & Meteorology Authority (Official)',
-    isOfficialVerified: true,
-    timestamp: 'Verified Official Bulletin',
-  },
-  {
-    id: 'al-2',
-    title: 'Coastal Wind & Weather Advisory',
-    country: 'Sri Lanka',
-    provinceOrState: 'Northern Province',
-    districtOrCity: 'Jaffna',
-    villageOrArea: 'all',
-    governmentSource: 'National Disaster Management Authority (Official)',
-    isOfficialVerified: true,
-    timestamp: 'Verified Official Bulletin',
-  },
-];
+const INITIAL_MIRROR_FILTER = 'All' as const;
 
 // 4. Mirror UI Component matching the uploaded PK Chat mobile preview
 export const PKChatMirrorApp: React.FC = () => {
@@ -51,19 +27,11 @@ export const PKChatMirrorApp: React.FC = () => {
     soundEngineRef.current = new PKChatSoundEngine();
   }
 
-  const [activeFilter, setActiveFilter] = useState<'All' | 'Groups' | 'Calls' | 'SOS'>('All');
+  const [activeFilter, setActiveFilter] = useState<'All' | 'Groups' | 'Calls' | 'SOS'>(INITIAL_MIRROR_FILTER);
   const [activeTab, setActiveTab] = useState<'Chats' | 'Status' | 'Calls' | 'SOS & Safety'>('Chats');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isRinging, setIsRinging] = useState(false);
-
-  // User location context (Country -> Province -> District/City -> Village)
-  const [userLocation, setUserLocation] = useState<LocationHierarchyFilter>(() => ({
-    country: pkCtx.consentedLocation?.country || pkCtx.selectedCountry?.name || 'Sri Lanka',
-    provinceOrState: pkCtx.consentedLocation?.province || 'Western Province',
-    districtOrCity: pkCtx.consentedLocation?.district || pkCtx.consentedLocation?.city || 'Colombo',
-    villageOrArea: pkCtx.consentedLocation?.city || 'Colombo Central',
-  }));
 
   const makeLocalAvatar = (label: string, bgStart: string, bgEnd: string) =>
     renderMonogramAvatarDataUrl(label, { bgStart, bgEnd, accent: '#38BDF8' });
@@ -158,31 +126,6 @@ export const PKChatMirrorApp: React.FC = () => {
     []
   );
 
-  // Combine verified live disaster alerts (when country matches) + hierarchical sample bulletins
-  const allAlerts = useMemo<VerifiedDisasterAlert[]>(() => {
-    const liveVerified: VerifiedDisasterAlert[] = (pkCtx.disasterAlerts || [])
-      .filter((d) => Boolean(d.officialSource && d.officialSource.trim()))
-      .map((d) => ({
-        id: d.alertId,
-        title: d.title,
-        country: d.country || userLocation.country,
-        provinceOrState: 'all',
-        districtOrCity: 'all',
-        villageOrArea: 'all',
-        governmentSource: d.officialSource,
-        isOfficialVerified: true,
-        timestamp: d.issuedAt || 'Verified Official Bulletin',
-      }));
-    return [...liveVerified, ...SAMPLE_VERIFIED_ALERTS];
-  }, [pkCtx.disasterAlerts, userLocation.country]);
-
-  const verifiedAlerts = useMemo(
-    () => getVerifiedLocationAlerts(allAlerts, userLocation),
-    [allAlerts, userLocation]
-  );
-
-  const activeFestivals = useMemo(() => resolveFestivalGreetings(new Date()), []);
-
   useEffect(() => {
     return () => soundEngineRef.current?.stopIncomingRingtone();
   }, []);
@@ -250,9 +193,9 @@ export const PKChatMirrorApp: React.FC = () => {
           </div>
         </header>
 
-        {/* Search & Location Switcher */}
+        {/* Search Bar */}
         {searchOpen && (
-          <div className="px-4 py-2 bg-[#061d3a] border-b border-cyan-400/15 space-y-2">
+          <div className="px-4 py-2 bg-[#061d3a] border-b border-cyan-400/15">
             <input
               type="text"
               value={searchQuery}
@@ -260,44 +203,6 @@ export const PKChatMirrorApp: React.FC = () => {
               placeholder="Search contacts or messages..."
               className="w-full px-3 py-1.5 rounded-xl bg-white/10 border border-cyan-400/30 text-xs text-white placeholder:text-cyan-200/60 focus:outline-none focus:border-cyan-300"
             />
-            <div className="flex gap-1.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() =>
-                  setUserLocation({
-                    country: 'Sri Lanka',
-                    provinceOrState: 'Western Province',
-                    districtOrCity: 'Colombo',
-                    villageOrArea: 'Colombo Central',
-                  })
-                }
-                className={`px-2 py-1 rounded-lg border ${
-                  userLocation.districtOrCity === 'Colombo'
-                    ? 'bg-cyan-500/30 border-cyan-300 text-white'
-                    : 'bg-white/5 border-cyan-400/20 text-cyan-200'
-                }`}
-              >
-                Colombo Alerts
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setUserLocation({
-                    country: 'Sri Lanka',
-                    provinceOrState: 'Northern Province',
-                    districtOrCity: 'Jaffna',
-                    villageOrArea: 'Jaffna Town',
-                  })
-                }
-                className={`px-2 py-1 rounded-lg border ${
-                  userLocation.districtOrCity === 'Jaffna'
-                    ? 'bg-cyan-500/30 border-cyan-300 text-white'
-                    : 'bg-white/5 border-cyan-400/20 text-cyan-200'
-                }`}
-              >
-                Jaffna Alerts
-              </button>
-            </div>
           </div>
         )}
 
@@ -349,29 +254,6 @@ export const PKChatMirrorApp: React.FC = () => {
             );
           })}
         </div>
-
-        {/* Verified Location Alert Banner (Only Official Government Verified) */}
-        {verifiedAlerts.length > 0 && (
-          <div className="mx-4 mb-2 px-3 py-2 rounded-2xl bg-sky-950/80 border border-cyan-400/40 text-xs">
-            <div className="flex items-center justify-between text-cyan-300 font-semibold">
-              <span>
-                🛡️ {userLocation.districtOrCity}, {userLocation.country} ({userLocation.villageOrArea})
-              </span>
-              <span>OFFICIAL</span>
-            </div>
-            <p className="mt-1 text-white/95">{verifiedAlerts[0].title}</p>
-            <p className="text-[10px] text-cyan-200/80 mt-0.5">
-              Source: {verifiedAlerts[0].governmentSource}
-            </p>
-          </div>
-        )}
-
-        {/* Active Festival Greeting Banner */}
-        {activeFestivals.length > 0 && (
-          <div className="mx-4 mb-2 px-3 py-1.5 rounded-xl bg-cyan-500/15 border border-cyan-300/30 text-[11px] text-cyan-100">
-            🎉 {activeFestivals[0].occasion}: {activeFestivals[0].message}
-          </div>
-        )}
 
         {/* Chat Cards List */}
         <main className="px-4 space-y-2.5 flex-1 overflow-y-auto pb-3">

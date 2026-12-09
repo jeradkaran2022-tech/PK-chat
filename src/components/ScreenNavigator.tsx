@@ -106,7 +106,6 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
     intentionalDataOff,
     emergencyContacts,
     triggerQuickSosOneTap,
-    triggerLongPressSosSiren,
     disasterAlerts,
   } = usePkChat();
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -119,11 +118,9 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
     getActivePendingRemindersCount(userProfile?.uid)
   );
   const [dialPadModeActive, setDialPadModeActive] = useState<boolean>(false);
-  const [sosHoldProgress, setSosHoldProgress] = useState(0);
+  const [sosConfirmModalOpen, setSosConfirmModalOpen] = useState(false);
+  const [sosConfirmBusy, setSosConfirmBusy] = useState(false);
   const [sosFeedbackToast, setSosFeedbackToast] = useState<string | null>(null);
-  const sosPressTimerRef = useRef<number | null>(null);
-  const sosProgressTimerRef = useRef<number | null>(null);
-  const sosLongTriggeredRef = useRef(false);
   const quickMenuRef = useRef<HTMLDivElement | null>(null);
   const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const isOnline = useOnlineStatus();
@@ -369,67 +366,28 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
     }, 5200);
   };
 
-  const clearSosHoldTimers = () => {
-    if (sosPressTimerRef.current !== null) {
-      window.clearTimeout(sosPressTimerRef.current);
-      sosPressTimerRef.current = null;
-    }
-    if (sosProgressTimerRef.current !== null) {
-      window.clearInterval(sosProgressTimerRef.current);
-      sosProgressTimerRef.current = null;
-    }
-    setSosHoldProgress(0);
-  };
-
-  const handleSosPointerDown = () => {
-    clearSosHoldTimers();
-    sosLongTriggeredRef.current = false;
-    const startedAt = Date.now();
-    sosProgressTimerRef.current = window.setInterval(() => {
-      const pct = Math.min(100, Math.round(((Date.now() - startedAt) / 1000) * 100));
-      setSosHoldProgress(pct);
-    }, 40);
-
-    sosPressTimerRef.current = window.setTimeout(() => {
-      sosLongTriggeredRef.current = true;
-      clearSosHoldTimers();
-      try {
-        navigator.vibrate?.([120, 60, 140]);
-      } catch {
-        // ignore vibrate errors
-      }
-      void triggerLongPressSosSiren().then((res) => {
-        showTemporarySosToast(
-          `🚨 URGENT SOS SIREN SENT (${Math.min(3, Math.max(1, res.sentContacts))} contact${res.sentContacts === 1 ? '' : 's'}${res.hasGps ? ' · Live GPS attached' : ''}${res.offlineSmsDispatched ? ' · SIM SMS' : ''})`
-        );
-      });
-    }, 1000);
-  };
-
-  const handleSosPointerUpOrLeave = (triggerQuickIfShort: boolean) => {
-    const wasLong = sosLongTriggeredRef.current;
-    const hadTimer = sosPressTimerRef.current !== null;
-    clearSosHoldTimers();
-    if (!triggerQuickIfShort || wasLong || !hadTimer) return;
-
+  const handleConfirmOneTapSos = async () => {
+    if (sosConfirmBusy) return;
     if (emergencyContacts.length === 0) {
+      setSosConfirmModalOpen(false);
       setActiveScreen('sos_emergency');
-      showTemporarySosToast('Add up to 3 Emergency Contacts for 1-Tap GPS & 1s Long-Press SOS.');
+      showTemporarySosToast('Add up to 3 personal SOS contacts to send an urgent rescue alert.');
       return;
     }
-
-    void triggerQuickSosOneTap().then((res) => {
+    setSosConfirmBusy(true);
+    try {
+      const res = await triggerQuickSosOneTap();
+      setSosConfirmModalOpen(false);
       showTemporarySosToast(
-        `📍 Quick SOS GPS sent to ${Math.min(3, Math.max(1, res.sentContacts))} saved contact(s)${res.offlineSmsDispatched ? ' via Zero-Data SIM SMS' : ''}. Hold 1s for Urgent Siren.`
+        `🆘 Urgent SOS sent to ${Math.min(3, Math.max(1, res.sentContacts))} personal contact(s)${res.hasGps ? ' with exact GPS & 8h live location link' : ' with 8h live tracking'}${res.offlineSmsDispatched ? ' · SIM SMS ready' : ''}.`
       );
-    });
+    } catch {
+      setSosConfirmModalOpen(false);
+      showTemporarySosToast('Unable to dispatch SOS right now. Open SOS Hub to retry.');
+    } finally {
+      setSosConfirmBusy(false);
+    }
   };
-
-  useEffect(() => {
-    return () => {
-      clearSosHoldTimers();
-    };
-  }, []);
 
   return (
     <div className="relative min-h-screen flex flex-col bg-[linear-gradient(180deg,#dff3ff_0%,#c4e7ff_55%,#eaf7ff_100%)] dark:bg-[#020617] dark:bg-[radial-gradient(ellipse_at_top,rgba(0,198,255,0.14),rgba(10,25,47,0.92)_45%,#020617_100%)] text-[#0f172a] dark:text-[#f8fafc] overflow-x-clip">
@@ -550,27 +508,16 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
             <span>{t('nav.installApp', 'Install App')}</span>
           </button>
 
-          {/* Dual-Mode Emergency SOS Button: Tap = Instant GPS Share | Hold 1s = Urgent Siren */}
+          {/* 1-Tap Personal SOS Button: Immediately Opens Cancel / Confirm (No Press-and-Hold Delay) */}
           <button
             type="button"
-            onPointerDown={handleSosPointerDown}
-            onPointerUp={() => handleSosPointerUpOrLeave(true)}
-            onPointerLeave={() => handleSosPointerUpOrLeave(false)}
-            onPointerCancel={() => handleSosPointerUpOrLeave(false)}
-            onContextMenu={(e) => e.preventDefault()}
-            title="Tap: Send Live GPS to 3 Emergency Contacts · Hold 1s: Trigger Urgent SOS Siren"
-            aria-label="Emergency SOS (Tap for GPS, Hold 1 second for Urgent Siren)"
-            className="hidden sm:inline-flex relative overflow-hidden min-h-[36px] px-2.5 py-1 rounded-full bg-[#FF3333] hover:bg-[#dc2626] border border-white/85 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-all shadow-[0_0_12px_rgba(255,51,51,0.5)] items-center gap-1 select-none touch-none"
+            onClick={() => setSosConfirmModalOpen(true)}
+            title="1-Tap Personal SOS (Opens Cancel / Confirm)"
+            aria-label="Personal SOS"
+            className="inline-flex relative min-h-[36px] px-2.5 py-1 rounded-full bg-[#FF3333] hover:bg-[#dc2626] border border-white/85 text-white text-xs font-bold whitespace-nowrap shrink-0 transition-all shadow-[0_0_12px_rgba(255,51,51,0.45)] items-center gap-1 select-none"
           >
-            {sosHoldProgress > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute inset-y-0 left-0 bg-white/35 transition-none"
-                style={{ width: `${sosHoldProgress}%` }}
-              />
-            )}
-            <AlertTriangle className="w-3.5 h-3.5 shrink-0 relative z-10" />
-            <span className="relative z-10">{t('nav.sos', 'SOS')}</span>
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('nav.sos', 'SOS')}</span>
           </button>
 
           <button
@@ -751,6 +698,46 @@ export function ScreenNavigator({ children }: { children: React.ReactNode }) {
         </div>
         </div>
       </header>
+
+      {/* Immediate 1-Tap Personal SOS Cancel / Confirm Modal */}
+      {sosConfirmModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Personal SOS"
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+        >
+          <div className="max-w-sm w-full rounded-3xl bg-[#e3f3ff]/96 dark:bg-slate-900 backdrop-blur-2xl border border-rose-300 dark:border-rose-800 p-5 space-y-4 shadow-2xl text-[#000000] dark:text-slate-100">
+            <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <h3 className="text-base font-bold">Send Personal SOS?</h3>
+            </div>
+            <p className="text-[13px] leading-relaxed text-[#000000] dark:text-slate-200">
+              {emergencyContacts.length > 0
+                ? `This will immediately send an urgent rescue alert with your exact GPS coordinates and an 8-hour live location link to your ${Math.min(3, emergencyContacts.length)} personal SOS contact(s).`
+                : 'No personal SOS contacts are configured yet. Tap Confirm to open SOS Hub and add up to 3 trusted personal contacts.'}
+            </p>
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={sosConfirmBusy}
+                onClick={() => setSosConfirmModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-white/85 dark:bg-slate-800 border border-[#7dd3fc] dark:border-slate-700 text-[#000000] dark:text-slate-100 text-sm font-semibold hover:bg-white transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={sosConfirmBusy}
+                onClick={() => void handleConfirmOneTapSos()}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold transition-colors"
+              >
+                {sosConfirmBusy ? 'Sending...' : 'Confirm'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Non-blocking SOS Dispatch Toast */}
       {sosFeedbackToast && (

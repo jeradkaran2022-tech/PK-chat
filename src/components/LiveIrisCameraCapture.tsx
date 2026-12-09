@@ -360,16 +360,46 @@ export function LiveIrisCameraCapture({
           return;
         }
 
+        // 1. Explicit HTTPS / Secure Context check
+        const isLocalHost =
+          typeof window !== 'undefined' &&
+          (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+        if (typeof window !== 'undefined' && window.isSecureContext === false && !isLocalHost) {
+          setCameraError(
+            'HTTPS is required for live camera access. Please open PK Chat over a secure https:// connection to complete Eye Verification.'
+          );
+          setCameraStarting(false);
+          return;
+        }
+
         if (
           typeof navigator === 'undefined' ||
           !navigator.mediaDevices ||
           typeof navigator.mediaDevices.getUserMedia !== 'function'
         ) {
           setCameraError(
-            'Live camera is unavailable in this browser. Open PK Chat over HTTPS on a camera device to complete Eye Verification.'
+            'Live camera API is unavailable in this browser or non-HTTPS page. Open PK Chat over HTTPS on a camera-equipped device to complete Eye Verification.'
           );
           setCameraStarting(false);
           return;
+        }
+
+        // 2. Check if any video camera hardware is attached before prompting
+        if (typeof navigator.mediaDevices.enumerateDevices === 'function') {
+          try {
+            const devices = await navigator.mediaDevices.enumerateDevices();
+            if (!mountedRef.current || requestIdRef.current !== myReqId) return;
+            const hasVideoInput = devices.some((d) => d.kind === 'videoinput');
+            if (devices.length > 0 && !hasVideoInput) {
+              setCameraError(
+                'No camera was detected on this device. Connect a camera or use a device with a front/back camera to complete Eye Verification.'
+              );
+              setCameraStarting(false);
+              return;
+            }
+          } catch {
+            // Proceed to getUserMedia directly when enumerateDevices is restricted
+          }
         }
 
         const otherFacing: 'user' | 'environment' =
@@ -388,7 +418,12 @@ export function LiveIrisCameraCapture({
             },
             audio: false,
           });
-        } catch {
+        } catch (primaryErr) {
+          const errName = primaryErr instanceof Error ? primaryErr.name : '';
+          // Stop immediately if user explicitly denied permission (no redundant prompts)
+          if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+            throw primaryErr;
+          }
           try {
             acquiredStream = await navigator.mediaDevices.getUserMedia({
               video: {
@@ -398,7 +433,11 @@ export function LiveIrisCameraCapture({
               },
               audio: false,
             });
-          } catch {
+          } catch (idealErr) {
+            const idealName = idealErr instanceof Error ? idealErr.name : '';
+            if (idealName === 'NotAllowedError' || idealName === 'PermissionDeniedError') {
+              throw idealErr;
+            }
             try {
               acquiredStream = await navigator.mediaDevices.getUserMedia({
                 video: {
@@ -448,9 +487,24 @@ export function LiveIrisCameraCapture({
         if (!mountedRef.current || requestIdRef.current !== myReqId) return;
         setCameraStarting(false);
         setCameraActive(false);
-        setCameraError(
-          `${formatMediaPermissionError(err, 'camera')} Allow camera access and retry. Gallery uploads are disabled.`
-        );
+        const errName = err instanceof Error ? err.name : '';
+        if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+          setCameraError(
+            'Camera permission was denied. Please allow camera access in your browser or device settings and tap Retry. Gallery uploads are disabled.'
+          );
+        } else if (
+          errName === 'NotFoundError' ||
+          errName === 'DevicesNotFoundError' ||
+          errName === 'OverconstrainedError'
+        ) {
+          setCameraError(
+            'No camera hardware was found on this device. Please use a device with a working camera to complete Eye Verification.'
+          );
+        } else {
+          setCameraError(
+            `${formatMediaPermissionError(err, 'camera')} Allow camera access and retry. Gallery uploads are disabled.`
+          );
+        }
       }
     },
     [resetEyeLivenessState, stopCameraStream]
@@ -458,10 +512,16 @@ export function LiveIrisCameraCapture({
 
   useEffect(() => {
     mountedRef.current = true;
+    let startTimer: number | null = null;
     if (autoStart && !localCapture) {
-      void startCamera('user');
+      startTimer = window.setTimeout(() => {
+        void startCamera('user');
+      }, 0);
     }
     return () => {
+      if (startTimer !== null) {
+        window.clearTimeout(startTimer);
+      }
       mountedRef.current = false;
       stopCameraStream();
     };
@@ -540,7 +600,7 @@ export function LiveIrisCameraCapture({
     void startCamera(nextFacing);
   };
 
-  const reticleStroke = eyeLivenessPassed ? '#34D399' : '#60A5FA';
+  const reticleStroke = eyeLivenessPassed ? '#38BDF8' : '#7DD3FC';
 
   return (
     <div className="space-y-3.5">
@@ -597,7 +657,7 @@ export function LiveIrisCameraCapture({
                 cx="160"
                 cy="116"
                 r="82"
-                stroke={eyeLivenessPassed ? '#34D399' : '#38BDF8'}
+                stroke={eyeLivenessPassed ? '#38BDF8' : '#7DD3FC'}
                 strokeWidth="2.5"
                 strokeDasharray={eyeLivenessPassed ? undefined : '8 6'}
               />
@@ -622,7 +682,7 @@ export function LiveIrisCameraCapture({
                 <div className="w-48 h-1.5 rounded-full bg-white/20 overflow-hidden">
                   <div
                     className={`h-full transition-all duration-150 ${
-                      eyeLivenessPassed ? 'bg-emerald-400' : 'bg-sky-400'
+                      eyeLivenessPassed ? 'bg-[#38BDF8]' : 'bg-[#7DD3FC]'
                     }`}
                     style={{ width: `${Math.min(100, Math.max(6, eyeLivenessProgress))}%` }}
                   />
@@ -631,7 +691,7 @@ export function LiveIrisCameraCapture({
               <span
                 className={`px-3 py-1 rounded-lg backdrop-blur-md border text-[11px] font-semibold text-center ${
                   eyeLivenessPassed
-                    ? 'bg-emerald-950/80 border-emerald-400/60 text-emerald-100'
+                    ? 'bg-[#0B57D0]/85 border-sky-300/75 text-white'
                     : 'bg-slate-950/75 border-sky-400/40 text-sky-100'
                 }`}
               >
@@ -649,9 +709,9 @@ export function LiveIrisCameraCapture({
               <img
                 src={localCapture.dataUrl}
                 alt="Live eye-verified capture"
-                className="w-32 h-32 sm:w-36 sm:h-36 rounded-full object-cover ring-4 ring-[#0B57D0] shadow-[0_0_24px_rgba(11,87,208,0.45)]"
+                className="w-32 h-32 sm:w-36 sm:h-36 rounded-full object-cover ring-4 ring-[#38BDF8] shadow-[0_0_24px_rgba(56,189,248,0.45)]"
               />
-              <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-emerald-500 text-white flex items-center justify-center ring-2 ring-white">
+              <span className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#0284C7] text-white flex items-center justify-center ring-2 ring-white">
                 <CheckCircle2 className="w-5 h-5" />
               </span>
             </div>

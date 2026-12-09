@@ -500,7 +500,7 @@ export function validatePhoneMatchesOperatingCountry(params: {
   return { valid: true, e164 };
 }
 
-export async function sendFirebasePhoneOtp(params: {
+export async function sendLocalPhoneOtp(params: {
   phoneE164: string;
   containerId: string;
   recaptchaSize: RecaptchaMode;
@@ -520,20 +520,20 @@ export async function sendFirebasePhoneOtp(params: {
   };
 }
 
-export async function confirmFirebasePhoneOtp(
+export async function confirmLocalPhoneOtp(
   confirmationResult: LocalOtpConfirmationResult,
   code: string
 ): Promise<{ user: { uid: string; phoneNumber: string } }> {
   return confirmationResult.confirm(code.trim());
 }
 
-export function mapFirebasePhoneAuthError(
+export function mapPhoneAuthError(
   err: unknown,
   phoneE164?: string
 ): MappedPhoneAuthError {
-  const fbErr = err as { code?: string; message?: string };
-  const code = fbErr?.code || 'auth/unknown';
-  let message = fbErr?.message || 'Phone verification error.';
+  const authErr = err as { code?: string; message?: string };
+  const code = authErr?.code || 'auth/unknown';
+  let message = authErr?.message || 'Phone verification error.';
   let sessionInvalidated = false;
 
   switch (code) {
@@ -567,9 +567,9 @@ export async function hashPhoneE164(phoneE164: string): Promise<string> {
 }
 
 export function shouldFallbackToRedirect(err: unknown): boolean {
-  const fbErr = err as { code?: string; message?: string };
-  const code = String(fbErr?.code || '').trim();
-  const msg = String(fbErr?.message || '').toLowerCase();
+  const authErr = err as { code?: string; message?: string };
+  const code = String(authErr?.code || '').trim();
+  const msg = String(authErr?.message || '').toLowerCase();
   if (
     code === 'auth/popup-blocked' ||
     code === 'auth/popup-closed-by-user' ||
@@ -588,13 +588,13 @@ export function shouldFallbackToRedirect(err: unknown): boolean {
 }
 
 export function mapOAuthSignInError(err: unknown, providerName: 'Google' | 'Apple'): string {
-  const fbErr = err as { code?: string; message?: string };
-  const code = String(fbErr?.code || 'auth/unknown').trim();
-  const rawMessage = String(fbErr?.message || `${providerName} sign-in failed.`).trim();
+  const authErr = err as { code?: string; message?: string };
+  const code = String(authErr?.code || 'auth/unknown').trim();
+  const rawMessage = String(authErr?.message || `${providerName} sign-in failed.`).trim();
   return `${providerName} sign-in note: [${code}] ${rawMessage}`;
 }
 
-export function mapFirebaseEmailAuthError(err: unknown): string {
-  const fbErr = err as { message?: string };
-  return fbErr?.message || 'Sign-in failed. Please try again.';
+export function mapEmailAuthError(err: unknown): string {
+  const authErr = err as { message?: string };
+  return authErr?.message || 'Sign-in failed. Please try again.';
 }

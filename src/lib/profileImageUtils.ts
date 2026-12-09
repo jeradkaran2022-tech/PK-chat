@@ -77,8 +77,8 @@ export async function renderCroppedProfileImage(params: {
   const canvasAspect = outputWidth / Math.max(1, outputHeight);
 
   // Base "cover" fit
-  let baseWidth = outputWidth;
-  let baseHeight = outputHeight;
+  let baseWidth: number;
+  let baseHeight: number;
   if (imgAspect > canvasAspect) {
     baseHeight = outputHeight;
     baseWidth = baseHeight * imgAspect;

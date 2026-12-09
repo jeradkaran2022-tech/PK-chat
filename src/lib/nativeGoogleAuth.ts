@@ -1,12 +1,5 @@
 import { Capacitor } from '@capacitor/core';
-import type { LocalAuthUser } from './firebase';
 import { getSupabaseClient } from './supabaseClient';
-
-export interface NativeGoogleSignInResult {
-  usedNativePlugin: boolean;
-  user: LocalAuthUser | null;
-  idToken?: string | null;
-}
 
 export interface SupabaseGoogleOAuthResult {
   started: boolean;
@@ -42,8 +35,7 @@ export function resolveSafeOAuthRedirectUrl(): string | undefined {
 }
 
 /**
- * Initiates Google (Gmail) sign-in using Supabase Auth OAuth (PKCE),
- * replacing the unimplemented Android FirebaseAuthentication plugin.
+ * Initiates Google (Gmail) sign-in using Supabase Auth OAuth (PKCE).
  */
 export async function signInWithSupabaseGoogleOAuth(): Promise<SupabaseGoogleOAuthResult> {
   const client = getSupabaseClient();
@@ -81,14 +73,7 @@ export async function signInWithSupabaseGoogleOAuth(): Promise<SupabaseGoogleOAu
   };
 }
 
-/**
- * Legacy compatibility export — native FirebaseAuthentication plugin is no longer used.
- */
-export async function signInWithNativeGoogleAuth(_auth: unknown): Promise<NativeGoogleSignInResult> {
-  return { usedNativePlugin: false, user: null };
-}
-
-export async function signOutNativeFirebaseAuth(): Promise<void> {
+export async function signOutSupabaseAuth(): Promise<void> {
   try {
     await getSupabaseClient().auth.signOut();
   } catch {

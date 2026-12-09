@@ -16,6 +16,7 @@ const LEGACY_SAMPLE_AND_HELPLINE_CORE_NUMBERS = [
   '0700000003',
   '119',
   '1990',
+  '1998',
   '112',
   '911',
   '999',

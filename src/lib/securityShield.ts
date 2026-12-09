@@ -41,7 +41,7 @@ export class SecurityShieldSystem {
   // (never triggers false positives on mobile phones, Android TWA/APKs, shared links, or soft keyboards)
   isDevToolsViewportAnomaly(threshold = 160): boolean {
     if (typeof window === 'undefined') return false;
-    let isEmbedded = false;
+    let isEmbedded: boolean;
     try {
       isEmbedded = window.self !== window.top;
     } catch {
@@ -807,11 +807,28 @@ const VERIFIED_GOV_HOST_SUFFIXES = [
   'noaa.gov',
   'eonet.gsfc.nasa.gov',
   'nasa.gov',
+  'usgs.gov',
+  'earthquake.usgs.gov',
+  'noaa.gov',
+  'weather.gov',
+  'api.weather.gov',
+  'nhc.noaa.gov',
+  'tsunami.gov',
+  'swpc.noaa.gov',
+  'services.swpc.noaa.gov',
+  'nasa.gov',
+  'eonet.gsfc.nasa.gov',
+  'ccmc.gsfc.nasa.gov',
+  'kauai.ccmc.gsfc.nasa.gov',
+  'api.nasa.gov',
   'gdacs.org',
   'wmo.int',
+  'severeweather.wmo.int',
   'who.int',
   'cdc.gov',
   'ecdc.europa.eu',
+  'reliefweb.int',
+  'unocha.org',
   'meteoalarm.org',
   'feeds.meteoalarm.org',
   'cap.alert-hub.org',
@@ -927,11 +944,17 @@ export function isVerifiedOfficialDisasterAgency(
   const trustedAgencyNames = [
     'usgs earthquake hazards program',
     'noaa national weather service',
+    'noaa space weather prediction center',
+    'noaa swpc',
     'nasa eonet earth observatory',
+    'nasa donki space weather',
+    'nasa',
     'world health organization',
     'who disease outbreak news',
     'world meteorological organization',
     'cdc public health alerts',
+    'ecdc public health alerts',
+    'european centre for disease prevention and control',
     'ministry of health',
     'national disaster management authority',
     'department of meteorology',
@@ -958,6 +981,7 @@ export function isVerifiedOfficialDisasterAgency(
     'pagasa',
     'phivolcs',
     'fema',
+    'national hurricane center',
     'pacific tsunami warning center',
     'national center of meteorology',
     'malaysian meteorological department',
@@ -970,7 +994,7 @@ export function isVerifiedOfficialDisasterAgency(
   ];
   const isGovName =
     trustedAgencyNames.some((n) => lowerName === n || lowerName.startsWith(`${n} `) || lowerName.includes(n)) ||
-    /\b(meteorology|meteorological|weather\s*service|weather\s*bureau|disaster\s*management|geological\s*survey|national\s*weather|civil\s*defence|civil\s*defense|emergency\s*management|world\s*health\s*organization|ministry\s*of\s*(health|environment|interior|home)|public\s*health|epidemiology|disease\s*control|hydrological|hydrometeorological|seismological|tsunami\s*warning|volcanological|government\s*of)\b/i.test(
+    /\b(meteorology|meteorological|weather\s*service|weather\s*bureau|space\s*weather|disaster\s*management|geological\s*survey|national\s*weather|civil\s*defence|civil\s*defense|emergency\s*management|world\s*health\s*organization|ministry\s*of\s*(health|environment|interior|home)|public\s*health|epidemiology|disease\s*control|disease\s*prevention|hydrological|hydrometeorological|seismological|tsunami\s*warning|volcanological|government\s*of)\b/i.test(
       lowerName
     );
 

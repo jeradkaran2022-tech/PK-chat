@@ -14,6 +14,7 @@
  */
 
 import { ChatMessage, ContactRecord, DirectChat, UserProfile } from '../types/pkchat';
+import { isGoodMorningGreeting, isGoodNightGreeting } from './soundmojis';
 
 /** Master build-time switch — disabled (`false`) for production release. */
 export const ENABLE_QA_BOT = false;
@@ -145,25 +146,25 @@ export function generateQaBotReplyText(input: {
   }
 
   // Mirror 3D animation triggers so the user can test both sender AND receiver 2-second 3D effects
-  if (/[🌧️☔⛈️💧]/.test(raw) || /\b(rain|raining|shower|mazhai)\b/i.test(lower)) {
+  if (/(?:🌧️|☔|⛈️|💧)/u.test(raw) || /\b(rain|raining|shower|mazhai)\b/i.test(lower)) {
     return {
       text: '🌧️ Rain 3D animation received! Sending fresh rain shower back to verify recipient 2s glass droplets.',
       languageCode: 'en',
     };
   }
-  if (/[☀️🌅🌞]/.test(raw) || /\b(good morning|sunrise|kalai vanakkam)\b/i.test(lower)) {
+  if (isGoodMorningGreeting(raw)) {
     return {
       text: '☀️ Good Morning! 3D sunrise glow verified on both sender & receiver.',
       languageCode: 'en',
     };
   }
-  if (/[🌙🌃✨🌌]/.test(raw) || /\b(good night|iravu vanakkam|sweet dreams)\b/i.test(lower)) {
+  if (isGoodNightGreeting(raw)) {
     return {
       text: '🌙 Good Night! 3D moonlit starlight effect verified on both sides.',
       languageCode: 'en',
     };
   }
-  if (/[✈️🛫🛬]/.test(raw) || /\b(plane|flight|takeoff|landing|airport)\b/i.test(lower)) {
+  if (/(?:✈️|🛫|🛬)/u.test(raw) || /\b(plane|flight|takeoff|landing|airport)\b/i.test(lower)) {
     return {
       text: '✈️ Flight confirmed! Triggering 3D plane takeoff & landing effect back to your display.',
       languageCode: 'en',

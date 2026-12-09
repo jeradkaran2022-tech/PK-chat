@@ -489,9 +489,179 @@ export function isLarge3DEmojiMessage(text: string): boolean {
   return graphemes.every((g) => emojiPattern.test(g));
 }
 
+function boundedEditDistance(a: string, b: string, maxDist = 2): number {
+  if (a === b) return 0;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > maxDist) return maxDist + 1;
+  let prev = new Array<number>(lb + 1);
+  let curr = new Array<number>(lb + 1);
+  for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const tmp = prev;
+    prev = curr;
+    curr = tmp;
+  }
+  return prev[lb];
+}
+
+function normalizeGreetingTokens(text: string): string[] {
+  return (text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/([a-z])\1{2,}/g, '$1$1')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function isGoodWordToken(tok: string): boolean {
+  if (!tok) return false;
+  const collapsed = tok.replace(/([a-z])\1+/g, '$1');
+  if (
+    tok === 'good' ||
+    tok === 'gud' ||
+    tok === 'gd' ||
+    tok === 'goud' ||
+    tok === 'g00d' ||
+    collapsed === 'god' ||
+    collapsed === 'gud'
+  ) {
+    return true;
+  }
+  return tok.startsWith('g') && tok.length >= 3 && tok.length <= 5 && boundedEditDistance(tok, 'good', 1) <= 1;
+}
+
+/**
+ * Smart typo-tolerant Good Morning detector (supports "good morning", "good mornig",
+ * "gud morning", "gmorning", "gm", emojis, and multilingual phrases).
+ */
+export function isGoodMorningGreeting(text: string): boolean {
+  const t = (text || '').trim();
+  if (!t) return false;
+  const lower = t.toLowerCase();
+
+  if (
+    t.includes('🌅') ||
+    t.includes('🌄') ||
+    t.includes('🌞') ||
+    t.includes('☀️') ||
+    t.includes('☀') ||
+    t.includes('காலை வணக்கம்') ||
+    t.includes('இனிய காலை') ||
+    t.includes('குட் மார்னிங்') ||
+    t.includes('සුභ උදෑසනක්') ||
+    t.includes('सुप्रभात') ||
+    t.includes('صباح الخير') ||
+    t.includes('おはよう') ||
+    /\b(good\s+morning|morning\s+sunshine|happy\s+morning|sunrise|kaalai\s+vanakkam|iniya\s+kaalai|suba\s+udasanak|suprabhat|bonjour|buenos\s+dias|guten\s+morgen|selamat\s+pagi)\b/i.test(
+      lower
+    ) ||
+    /\b(g\.?\s*m\.?|gm+|gmorning|gmornig|gmornin|gmorn|goodmorning|goodmornig|goodmornin|goodmrng|gudmrng|gdmrng|gdmorning|gudmorning)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  const tokens = normalizeGreetingTokens(t);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (
+      tok.startsWith('g') &&
+      tok.length >= 6 &&
+      tok.length <= 13 &&
+      (boundedEditDistance(tok, 'goodmorning', 2) <= 2 || boundedEditDistance(tok, 'gmorning', 2) <= 2)
+    ) {
+      return true;
+    }
+    if (i + 1 < tokens.length && isGoodWordToken(tok)) {
+      const next = tokens[i + 1];
+      if (
+        next === 'mrng' ||
+        next === 'mrning' ||
+        next === 'morng' ||
+        next === 'mornin' ||
+        (next.startsWith('m') && next.length >= 4 && next.length <= 10 && boundedEditDistance(next, 'morning', 2) <= 2)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Smart typo-tolerant Good Night detector (supports "good night", "gud night",
+ * "gnight", "gn", "good nite", "good nigth", emojis, and multilingual phrases).
+ */
+export function isGoodNightGreeting(text: string): boolean {
+  const t = (text || '').trim();
+  if (!t) return false;
+  const lower = t.toLowerCase();
+
+  if (
+    t.includes('🌙') ||
+    t.includes('😴') ||
+    t.includes('🌌') ||
+    t.includes('🌠') ||
+    t.includes('🌟') ||
+    t.includes('இரவு வணக்கம்') ||
+    t.includes('இனிய இரவு') ||
+    t.includes('குட் நைட்') ||
+    t.includes('සුභ රාත්‍රියක්') ||
+    t.includes('शुभ रात्रि') ||
+    t.includes('تصبح على خير') ||
+    t.includes('おやすみ') ||
+    /\b(good\s+night|goodnight|sweet\s+dreams|nighty\s+night|iravu\s+vanakkam|iniya\s+iravu|suba\s+rathriyak|shubh\s+ratri|bonne\s+nuit|buenas\s+noches|gute\s+nacht|selamat\s+malam)\b/i.test(
+      lower
+    ) ||
+    /\b(g\.?\s*n\.?|gn+|gn8|gnight|gnite|goodnite|goodnigt|goodniht|goodnght|gudnight|gudnite|gudn8|gdnight|gdnite|gdn8)\b/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+
+  const tokens = normalizeGreetingTokens(t);
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (
+      tok.startsWith('g') &&
+      tok.length >= 5 &&
+      tok.length <= 11 &&
+      (boundedEditDistance(tok, 'goodnight', 2) <= 2 || boundedEditDistance(tok, 'gnight', 2) <= 2)
+    ) {
+      return true;
+    }
+    if (i + 1 < tokens.length && isGoodWordToken(tok)) {
+      const next = tokens[i + 1];
+      if (
+        next === 'n8' ||
+        next === 'nyt' ||
+        next === 'nyte' ||
+        next === 'nite' ||
+        next === 'nght' ||
+        (next.startsWith('n') && next.length >= 3 && next.length <= 8 && boundedEditDistance(next, 'night', 2) <= 2)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Detects realistic receiver display effects when opening/receiving Rain/Water, Good Morning/Sunrise,
- * or Good Night messages (supports emojis + English, Tamil, Tanglish, Sinhala, Hindi phrases).
+ * or Good Night messages (supports emojis + English, typo variants, Tamil, Tanglish, Sinhala, Hindi phrases).
  */
 export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 'night' | 'plane' | null {
   const t = (text || '').trim();
@@ -524,43 +694,13 @@ export function detectReceiverAmbientEffect(text: string): 'rain' | 'sunrise' | 
     return 'plane';
   }
 
-  // Good Morning / Sunrise spreading sunlight effect
-  if (
-    t.includes('🌅') ||
-    t.includes('🌄') ||
-    t.includes('🌞') ||
-    t.includes('☀️') ||
-    t.includes('☀') ||
-    /\b(good morning|morning sunshine|happy morning|sunrise|kaalai vanakkam|iniya kaalai|suba udasanak|suprabhat|bonjour|buenos dias|guten morgen|selamat pagi)\b/i.test(
-      lower
-    ) ||
-    t.includes('காலை வணக்கம்') ||
-    t.includes('இனிய காலை') ||
-    t.includes('සුභ උදෑසනක්') ||
-    t.includes('सुप्रभात') ||
-    t.includes('صباح الخير') ||
-    t.includes('おはよう')
-  ) {
+  // Good Morning / Sunrise spreading sunlight effect (with typo tolerance)
+  if (isGoodMorningGreeting(t)) {
     return 'sunrise';
   }
 
-  // Good Night darkening starry sky effect
-  if (
-    t.includes('🌙') ||
-    t.includes('😴') ||
-    t.includes('🌌') ||
-    t.includes('🌠') ||
-    t.includes('🌟') ||
-    /\b(good night|goodnight|sweet dreams|nighty night|iravu vanakkam|iniya iravu|suba rathriyak|shubh ratri|bonne nuit|buenas noches|gute nacht|selamat malam)\b/i.test(
-      lower
-    ) ||
-    t.includes('இரவு வணக்கம்') ||
-    t.includes('இனிய இரவு') ||
-    t.includes('සුභ රාත්‍රියක්') ||
-    t.includes('शुभ रात्रि') ||
-    t.includes('تصبح على خير') ||
-    t.includes('おやすみ')
-  ) {
+  // Good Night darkening starry sky effect (with typo tolerance)
+  if (isGoodNightGreeting(t)) {
     return 'night';
   }
 

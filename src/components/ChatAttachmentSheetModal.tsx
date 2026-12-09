@@ -155,22 +155,21 @@ export function ChatAttachmentSheetModal({
       try {
         const client = getSupabaseClient();
         const { data, error } = await client
-          .from('profiles')
-          .select('id, display_name, full_name, phone_number, avatar_url, country')
+          .from('public_profiles')
+          .select('id, display_name, avatar_url, about, last_seen')
           .limit(80);
         if (!active || error || !Array.isArray(data)) return;
         const mapped: ShareableContactEntry[] = [];
         for (const row of data as Array<Record<string, unknown>>) {
           const rowId = String(row.id || '').trim();
           if (!rowId || rowId === uid) continue;
-          const name = String(row.display_name || row.full_name || '').trim();
-          const phone = String(row.phone_number || '').trim();
-          if (!name && !phone) continue;
+          const name = String(row.display_name || '').trim();
+          if (!name) continue;
           mapped.push({
             id: rowId,
-            name: name || phone || 'PK Chat Contact',
-            phone,
-            subtitle: String(row.country || 'PK Chat Profile'),
+            name,
+            phone: '',
+            subtitle: String(row.about || 'PK Chat Profile').slice(0, 80),
             avatar: typeof row.avatar_url === 'string' ? row.avatar_url : undefined,
           });
         }

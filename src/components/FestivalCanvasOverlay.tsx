@@ -159,7 +159,7 @@ export function FestivalCanvasOverlay({
       const palette =
         effectKind === 'lamps'
           ? ['#ffab00', '#ffd54f', '#ff6d00', '#fff8e1']
-          : ['#ef4444', '#22c55e', '#facc15', '#38bdf8', '#ffffff'];
+          : ['#ef4444', '#7dd3fc', '#facc15', '#38bdf8', '#ffffff'];
       const dots: LightDotParticle[] = Array.from({ length: 68 }, () => ({
         x: Math.random() * canvas.width,
         y: Math.random() * canvas.height,

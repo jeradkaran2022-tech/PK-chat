@@ -49,6 +49,7 @@ interface WazeNavigationModalProps {
   initialDestinationName?: string;
   initialMode?: 'current' | 'live_8h' | 'route';
   chatId?: string;
+  sharedWith?: string[];
   userId?: string;
   userName?: string;
   onShareLocationToChat?: (payload: {
@@ -68,6 +69,7 @@ export function WazeNavigationModal({
   initialDestinationName,
   initialMode = 'route',
   chatId,
+  sharedWith,
   userId,
   userName,
   onShareLocationToChat,
@@ -222,6 +224,7 @@ export function WazeNavigationModal({
             userId,
             userName: userName || 'PK Chat User',
             chatId,
+            sharedWith,
             latitude: nextCoords.lat,
             longitude: nextCoords.lng,
             accuracyMeters: nextCoords.accuracy,
@@ -237,7 +240,7 @@ export function WazeNavigationModal({
       { enableHighAccuracy: true, maximumAge: 5000 }
     );
     return () => navigator.geolocation.clearWatch(watchId);
-  }, [chatId, liveExpiresAtMs, liveLocationId, liveTrackingActive, open, userId, userName]);
+  }, [chatId, liveExpiresAtMs, liveLocationId, liveTrackingActive, open, sharedWith, userId, userName]);
 
   useEffect(() => {
     if (!routeData) return;
@@ -337,6 +340,7 @@ export function WazeNavigationModal({
         userId: userId || 'pkchat_user',
         userName: userName || 'PK Chat User',
         chatId,
+        sharedWith,
         latitude: coords.lat,
         longitude: coords.lng,
         accuracyMeters: originCoords?.accuracy,

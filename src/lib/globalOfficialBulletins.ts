@@ -44,11 +44,14 @@ export const OFFICIAL_GLOBAL_SOURCES_LIST: readonly string[] = [
   'GDACS Global Disaster Alert & Coordination System (UN/EC)',
   'USGS Earthquake Hazards Program',
   'NOAA National Weather Service (CAP)',
+  'NOAA Space Weather Prediction Center (SWPC)',
+  'NASA EONET Earth Observatory',
+  'NASA DONKI Space Weather Notifications',
   'MeteoAlarm EUMETNET (European Official National Weather Services)',
   'Japan Meteorological Agency (JMA)',
   'BMKG Indonesia',
-  'NASA EONET Earth Observatory',
   'WHO Disease Outbreak News',
+  'ECDC Public Health Alerts',
 ];
 
 const OFFICIAL_UA = 'PK-CHAT-OfficialBulletinMonitor/2.0 (verified-government-cap)';
@@ -113,6 +116,9 @@ export function extractXmlAttr(block: string, tagName: string, attrName: string)
 
 export function classifyOfficialHazardType(text: string): OfficialBulletinHazardType {
   const lower = text.toLowerCase();
+  if (/\b(solar\s*storm|solar\s*flare|geomagnetic|coronal\s*mass\s*ejection|cme\b|space\s*weather|radiation\s*storm|radio\s*blackout|proton\s*event)\b/.test(lower)) {
+    return 'nasa_alert';
+  }
   if (/\b(tsunami|tidal\s*wave)\b/.test(lower)) return 'tsunami';
   if (/\b(earthquake|seismic|tremor|quake|gempa)\b/.test(lower)) return 'earthquake';
   if (/\b(cyclone|hurricane|typhoon|tropical\s*storm|depression)\b/.test(lower)) return 'cyclone';
@@ -707,6 +713,186 @@ export async function fetchAllOfficialGovernmentFeeds(): Promise<{
         }
       } catch (err) {
         feedErrors.push(`WHO feed unavailable: ${err instanceof Error ? err.message : 'network error'}`);
+      }
+    })(),
+
+    // 10. NOAA Space Weather Prediction Center (SWPC) — Official Solar Storm & Geomagnetic Alerts (Worldwide)
+    (async () => {
+      try {
+        const res = await fetch('https://services.swpc.noaa.gov/products/alerts.json', {
+          headers: { Accept: 'application/json', 'User-Agent': OFFICIAL_UA },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!res.ok) {
+          feedErrors.push(`NOAA SWPC HTTP ${res.status}`);
+          return;
+        }
+        const rows = (await res.json()) as Array<{
+          product_id?: string;
+          issue_datetime?: string;
+          message?: string;
+        }>;
+        const nowMs = Date.now();
+        for (const row of (Array.isArray(rows) ? rows : []).slice(0, 10)) {
+          const msg = String(row.message || '').trim();
+          if (!msg) continue;
+          const issuedStr = row.issue_datetime ? `${row.issue_datetime.replace(' ', 'T')}Z` : '';
+          const issuedMs = issuedStr ? Date.parse(issuedStr) : nowMs;
+          if (Number.isFinite(issuedMs) && nowMs - issuedMs > MAX_BULLETIN_AGE_MS) continue;
+          const isSignificant =
+            /\b(WARNING|ALERT|WATCH)\b/i.test(msg) &&
+            /\b(Geomagnetic|K-index|Solar\s*Radiation|Radio\s*Blackout|X-ray\s*Flux|Proton|CME|G[2-5]|S[2-5]|R[2-5])\b/i.test(
+              msg
+            );
+          if (!isSignificant) continue;
+
+          const lines = msg
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean);
+          const headlineLine =
+            lines.find((l) => /^(ALERT|WARNING|WATCH):/i.test(l)) ||
+            lines.find((l) => /Geomagnetic|Solar|Radio Blackout|Proton/i.test(l)) ||
+            'NOAA Space Weather Alert';
+          const cleanTitle = headlineLine.replace(/^(ALERT|WARNING|WATCH):\s*/i, '').slice(0, 180);
+          const summaryLines = lines
+            .filter(
+              (l) =>
+                !/^(Space Weather Message Code|Serial Number|Issue Time|NOAA Space Weather Scale|www\.swpc)/i.test(l)
+            )
+            .slice(0, 4)
+            .join(' ')
+            .slice(0, 380);
+          const isExtreme = /\b(G4|G5|S4|S5|R4|R5|EXTREME|SEVERE)\b/i.test(msg);
+          const isWarning = isExtreme || /\b(WARNING|ALERT|G3|S3|R3)\b/i.test(msg);
+
+          pushIfAuthentic({
+            alertId: `swpc_${sha1Short(`${row.product_id || ''}:${row.issue_datetime || ''}:${cleanTitle}`)}`,
+            hazardType: 'nasa_alert',
+            title: `Space Weather: ${cleanTitle}`.slice(0, 180),
+            officialSource: 'NOAA Space Weather Prediction Center (SWPC)',
+            sourceUrl: 'https://www.swpc.noaa.gov/',
+            location: 'Global (Earth Space Weather)',
+            country: 'Global (Worldwide)',
+            regionCode: 'GLOBAL',
+            shelterAdvice:
+              summaryLines ||
+              'Official NOAA SWPC solar-storm / geomagnetic advisory. Minor GPS, radio, or satellite disruptions are possible.',
+            severity: isExtreme ? 'extreme' : isWarning ? 'warning' : 'watch',
+            issuedAt: Number.isFinite(issuedMs) ? new Date(issuedMs).toISOString() : new Date().toISOString(),
+            expiresAt: new Date((Number.isFinite(issuedMs) ? issuedMs : nowMs) + 24 * 60 * 60 * 1000).toISOString(),
+            status: 'active',
+          });
+        }
+      } catch (err) {
+        feedErrors.push(`NOAA SWPC unavailable: ${err instanceof Error ? err.message : 'network error'}`);
+      }
+    })(),
+
+    // 11. NASA DONKI Official Space Weather Notifications (Solar Flares, CME, Geomagnetic Storms — Worldwide)
+    (async () => {
+      try {
+        const startDate = new Date(Date.now() - 48 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const res = await fetch(
+          `https://kauai.ccmc.gsfc.nasa.gov/DONKI/WS/get/notifications?startDate=${startDate}&type=all`,
+          {
+            headers: { Accept: 'application/json', 'User-Agent': OFFICIAL_UA },
+            signal: AbortSignal.timeout(4500),
+          }
+        );
+        if (!res.ok) return;
+        const list = (await res.json()) as Array<{
+          messageID?: string;
+          messageType?: string;
+          messageIssueTime?: string;
+          messageURL?: string;
+          messageBody?: string;
+        }>;
+        for (const item of (Array.isArray(list) ? list : []).slice(0, 6)) {
+          const msgType = String(item.messageType || '').trim();
+          if (!/^(CME|FLR|GST|SEP|RBE|IPS)$/i.test(msgType)) continue;
+          const issuedMs = item.messageIssueTime ? Date.parse(item.messageIssueTime) : Date.now();
+          if (Number.isFinite(issuedMs) && Date.now() - issuedMs > MAX_BULLETIN_AGE_MS) continue;
+          const rawBody = String(item.messageBody || '').replace(/\s+/g, ' ').trim();
+          const summaryMatch = rawBody.match(/##\s*Summary:\s*([^#]+)/i);
+          const conciseSummary = (summaryMatch?.[1] || rawBody).trim().slice(0, 320);
+          const typeLabels: Record<string, string> = {
+            CME: 'Coronal Mass Ejection (CME)',
+            FLR: 'Solar Flare Activity',
+            GST: 'Geomagnetic Storm',
+            SEP: 'Solar Energetic Particle Event',
+            RBE: 'Radiation Belt Enhancement',
+            IPS: 'Interplanetary Shock',
+          };
+          const url = item.messageURL && isSafeOfficialGovHref(item.messageURL)
+            ? item.messageURL
+            : 'https://kauai.ccmc.gsfc.nasa.gov/DONKI/';
+
+          pushIfAuthentic({
+            alertId: `nasa_donki_${sha1Short(item.messageID || `${msgType}:${item.messageIssueTime}`)}`,
+            hazardType: 'nasa_alert',
+            title: `NASA Space Weather: ${typeLabels[msgType.toUpperCase()] || msgType}`,
+            officialSource: 'NASA DONKI Space Weather',
+            sourceUrl: url,
+            location: 'Global (Earth Space Weather)',
+            country: 'Global (Worldwide)',
+            regionCode: 'GLOBAL',
+            shelterAdvice:
+              conciseSummary ||
+              'Official NASA DONKI space weather notification. Monitor official meteorological and aviation advisories.',
+            severity: msgType.toUpperCase() === 'GST' ? 'warning' : 'watch',
+            issuedAt: Number.isFinite(issuedMs) ? new Date(issuedMs).toISOString() : new Date().toISOString(),
+            expiresAt: new Date((Number.isFinite(issuedMs) ? issuedMs : Date.now()) + 36 * 60 * 60 * 1000).toISOString(),
+            status: 'active',
+          });
+        }
+      } catch {
+        // Non-blocking official NASA feed
+      }
+    })(),
+
+    // 12. ECDC Official Public Health & Communicable Disease Threats Feed
+    (async () => {
+      try {
+        const res = await fetch('https://www.ecdc.europa.eu/en/taxonomy/term/1505/feed', {
+          headers: { 'User-Agent': OFFICIAL_UA, Accept: 'application/rss+xml, application/xml, text/xml' },
+          signal: AbortSignal.timeout(4500),
+        });
+        if (!res.ok) return;
+        const xml = await res.text();
+        const items = xml.match(/<item\b[\s\S]*?<\/item>/gi) || [];
+        for (const item of items.slice(0, 5)) {
+          const title = extractXmlTag(item, 'title');
+          const description = extractXmlTag(item, 'description');
+          const link = extractXmlTag(item, 'link') || 'https://www.ecdc.europa.eu/';
+          const pubDate = extractXmlTag(item, 'pubDate');
+          const issuedMs = pubDate ? Date.parse(pubDate) : Date.now();
+          if (!title || (Number.isFinite(issuedMs) && Date.now() - issuedMs > MAX_BULLETIN_AGE_MS * 2)) continue;
+          const combined = `${title} ${description}`;
+          if (!/\b(outbreak|virus|threat|epidemic|disease|influenza|mpox|dengue|cholera|measles|health|alert)\b/i.test(combined)) {
+            continue;
+          }
+          pushIfAuthentic({
+            alertId: `ecdc_${sha1Short(`${title}:${pubDate}`)}`,
+            hazardType: /\b(virus|influenza|mpox|dengue|measles|covid|ebola|outbreak)\b/i.test(combined)
+              ? 'virus_outbreak'
+              : 'medical_emergency',
+            title: title.slice(0, 180),
+            officialSource: 'ECDC Public Health Alerts',
+            sourceUrl: isSafeOfficialGovHref(link) ? link : 'https://www.ecdc.europa.eu/',
+            location: 'Europe / International Health Advisory',
+            country: 'Global (Worldwide)',
+            regionCode: 'GLOBAL',
+            shelterAdvice:
+              description.slice(0, 340) ||
+              'Follow official ECDC and national Ministry of Health guidelines.',
+            severity: 'advisory',
+            issuedAt: Number.isFinite(issuedMs) ? new Date(issuedMs).toISOString() : new Date().toISOString(),
+            status: 'active',
+          });
+        }
+      } catch {
+        // Non-blocking official health feed
       }
     })(),
   ];

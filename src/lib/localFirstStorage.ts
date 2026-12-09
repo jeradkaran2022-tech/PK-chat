@@ -434,7 +434,7 @@ export async function persistMessageAndAckCleanup(params: {
   }
 
   // 2) Emit delivery ACK ONLY after local save succeeded
-  let ackConfirmed = false;
+  let ackConfirmed: boolean;
   try {
     ackConfirmed = Boolean(await emitDeliveryAck());
   } catch {
@@ -468,7 +468,7 @@ export async function persistMessageAndAckCleanup(params: {
   }
 
   inFlightCleanupIds.add(cleanMsgId);
-  let serverCleaned = false;
+  let serverCleaned: boolean;
   try {
     const res = await pkDeleteServerTempAfterAck(
       { id: cleanMsgId, kind: 'message', ackConfirmed: true },
@@ -552,7 +552,7 @@ export async function persistCallAndAckCleanup(params: {
 
   // 3) Delete temporary completed server call row ONLY after ACK confirmed (local copy untouched)
   inFlightCleanupIds.add(ackKey);
-  let serverCleaned = false;
+  let serverCleaned: boolean;
   try {
     const res = await pkDeleteServerTempAfterAck(
       { id: cleanCallId, kind: 'call', ackConfirmed: true },

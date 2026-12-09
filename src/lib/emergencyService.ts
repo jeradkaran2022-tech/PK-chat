@@ -2,6 +2,7 @@ import {
   ConsentedLocation,
   DisasterAlert,
 } from '../types/pkchat';
+import { resolveApiUrl } from './api';
 export {
   getVerifiedLocationAlerts,
   type LocationHierarchyFilter,
@@ -48,7 +49,9 @@ export async function reverseGeocodeConsentedCoords(
   lng: number
 ): Promise<ConsentedLocation> {
   const res = await fetch(
-    `/api/emergency/reverse-geocode?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+    resolveApiUrl(
+      `/api/emergency/reverse-geocode?lat=${encodeURIComponent(String(lat))}&lng=${encodeURIComponent(String(lng))}`
+    )
   );
   const data = await res.json();
   if (!res.ok) {
@@ -59,7 +62,7 @@ export async function reverseGeocodeConsentedCoords(
 
 export async function searchManualLocationPlaces(queryText: string): Promise<ConsentedLocation[]> {
   if (!queryText.trim()) return [];
-  const res = await fetch(`/api/emergency/search-place?q=${encodeURIComponent(queryText.trim())}`);
+  const res = await fetch(resolveApiUrl(`/api/emergency/search-place?q=${encodeURIComponent(queryText.trim())}`));
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Place search failed.');
@@ -86,7 +89,7 @@ export async function fetchGeoMatchedOfficialDisasters(params?: {
   }
   if (params?.country) qs.set('country', params.country);
   const url = qs.toString() ? `/api/disasters/official?${qs.toString()}` : '/api/disasters/official';
-  const res = await fetch(url);
+  const res = await fetch(resolveApiUrl(url));
   const data = await res.json();
   if (!res.ok) {
     throw new Error(data.error || 'Failed to fetch official disaster feeds');

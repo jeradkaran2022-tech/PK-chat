@@ -15,8 +15,9 @@ export async function deleteProfilePhotosFromStorage(
 }
 
 /**
- * Uploads compressed profile / Eye Verification images directly to Supabase Storage
- * (`profile-photos` / `chat-media`), with local persistence fallback and zero Firebase.
+ * Uploads compressed avatar/cover profile images directly to private Supabase Storage
+ * (`profile-photos` under `<uid>/...`, resolved via signed URLs; eye verification photos are
+ * NEVER written here and use private bucket `eye-verification` exclusively).
  */
 export async function uploadProfilePhotoToStorage(params: {
   uid: string;

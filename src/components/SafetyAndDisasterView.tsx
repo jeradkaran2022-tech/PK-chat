@@ -32,6 +32,7 @@ import { ConsentedLocation } from '../types/pkchat';
 import { WazeNavigationModal } from './WazeNavigationModal';
 import { localizeRedAlert, markOfficialIdsRead } from '../lib/officialInboxEngine';
 import { MessengerDisasterAlerts } from './MessengerDisasterAlerts';
+import { PkGlobalAlertOfficialAvatar } from './OfficialChannelAvatars';
 import {
   formatCountdownMs,
   getCardinalDirection,
@@ -52,6 +53,7 @@ export function SafetyAndDisasterView() {
     stopLocationSharing,
     toggleAutoTravelUpdate,
     emergencyContacts,
+    contacts,
     addEmergencyContact,
     removeEmergencyContact,
     clearAllEmergencyContacts,
@@ -239,32 +241,37 @@ export function SafetyAndDisasterView() {
   };
 
   const [hazardFilter, setHazardFilter] = useState<
-    'all' | 'earthquake' | 'tsunami' | 'flood' | 'cyclone' | 'severe_weather' | 'virus_outbreak' | 'medical_emergency'
+    | 'all'
+    | 'earthquake'
+    | 'tsunami'
+    | 'flood'
+    | 'cyclone'
+    | 'severe_weather'
+    | 'virus_outbreak'
+    | 'medical_emergency'
+    | 'nasa_alert'
   >('all');
   const [refreshingDisasters, setRefreshingDisasters] = useState(false);
   const [safetyError, setSafetyError] = useState<string | null>(null);
 
   const captureLocationAndOpenConfirm = () => {
     setGeoStatus(null);
+    // Open Cancel / Confirm immediately on 1 tap with zero delay
+    setConfirmSosOpen(true);
     if (consentedLocation?.latitude !== undefined && consentedLocation?.longitude !== undefined) {
       setGeoCoords({ lat: consentedLocation.latitude, lng: consentedLocation.longitude });
-      setConfirmSosOpen(true);
       return;
     }
     if (shareLocation && navigator.geolocation) {
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           setGeoCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-          setConfirmSosOpen(true);
         },
         () => {
           setGeoStatus('GPS unavailable or denied; SOS will notify contacts without coordinates.');
-          setConfirmSosOpen(true);
         },
         { enableHighAccuracy: true, timeout: 6000 }
       );
-    } else {
-      setConfirmSosOpen(true);
     }
   };
 
@@ -400,7 +407,7 @@ export function SafetyAndDisasterView() {
             <p className="text-sm text-slate-600 dark:text-slate-400">
               {t(
                 'sos.dashboardSub',
-                '5-hour live SOS GPS tracking, siren/flashlight beacon, offline compass, OK I AM SAFE alert, and nearby verified shelters.'
+                '8-hour live SOS GPS tracking, siren/flashlight beacon, offline compass, OK I AM SAFE alert, and nearby verified shelters.'
               )}
             </p>
           </div>
@@ -519,13 +526,13 @@ export function SafetyAndDisasterView() {
             <Radio className={`w-5 h-5 shrink-0 ${sosTrackingExpiresAtMs ? 'text-rose-500' : 'text-[#38bdf8]'}`} />
             <div>
               <p className="text-xs font-bold text-slate-900 dark:text-white">
-                {sosTrackingExpiresAtMs ? `5h GPS: ${formatCountdownMs(remainingMs)}` : '5-Hour Live GPS'}
+                {sosTrackingExpiresAtMs ? `8h GPS: ${formatCountdownMs(remainingMs)}` : '8-Hour Live GPS'}
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {sosTrackingExpiresAtMs
                   ? sosLastTrackSyncAtMs
                     ? `Synced ${new Date(sosLastTrackSyncAtMs).toLocaleTimeString()}`
-                    : 'Auto-syncing Firestore'
+                    : 'Auto-syncing Supabase'
                   : 'Starts on SOS trigger'}
               </p>
             </div>
@@ -570,7 +577,7 @@ export function SafetyAndDisasterView() {
                 />
                 <span className="flex items-center gap-1.5">
                   <MapPin className="w-4 h-4 text-rose-600" />
-                  Share 5-hour live GPS location in Firestore with trusted contacts
+                  Share 8-hour live GPS location in Supabase with trusted contacts
                 </span>
               </label>
 
@@ -695,8 +702,8 @@ export function SafetyAndDisasterView() {
                 </div>
                 <p className="text-[11px] text-slate-600">
                   {homeLocation
-                    ? `Saved Home (${homeLocation.latitude.toFixed(4)}, ${homeLocation.longitude.toFixed(4)}) · Automatically sends "OK I AM SAFE" when arriving within 150m during active 5h SOS.`
-                    : 'Set your Home GPS coordinates so active 5h SOS automatically sends "OK I AM SAFE" when you arrive home.'}
+                    ? `Saved Home (${homeLocation.latitude.toFixed(4)}, ${homeLocation.longitude.toFixed(4)}) · Automatically sends "OK I AM SAFE" when arriving within 150m during active 8h SOS.`
+                    : 'Set your Home GPS coordinates so active 8h SOS automatically sends "OK I AM SAFE" when you arrive home.'}
                 </p>
                 <button
                   type="button"
@@ -1140,19 +1147,19 @@ export function SafetyAndDisasterView() {
           </div>
         </div>
 
-        {/* Accidental Activation Confirmation Modal */}
+        {/* 1-Tap Instant Personal SOS Confirmation Modal (Cancel / Confirm) */}
         {confirmSosOpen && (
           <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="max-w-md w-full rounded-3xl bg-[#e3f3ff]/88 dark:bg-slate-900 backdrop-blur-2xl border border-rose-300 dark:border-rose-800 p-6 space-y-4 shadow-2xl">
-              <div className="flex items-center gap-2 text-rose-600">
+            <div className="max-w-md w-full rounded-3xl bg-[#e3f3ff]/96 dark:bg-slate-900 backdrop-blur-2xl border border-rose-300 dark:border-rose-800 p-6 space-y-4 shadow-2xl text-[#000000] dark:text-slate-100">
+              <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
                 <ShieldAlert className="w-6 h-6" />
                 <h3 className="text-lg font-bold">Confirm Personal SOS Alert</h3>
               </div>
-              <p className="text-sm text-slate-700 dark:text-slate-300">
-                This will notify your {emergencyContacts.length} saved Personal / Family SOS contact(s) inside PK CHAT and start 5-hour live GPS tracking if enabled.
+              <p className="text-sm text-[#000000] dark:text-slate-300">
+                This will immediately send an urgent rescue alert with your exact GPS coordinates and an 8-hour live location link to your {Math.min(3, emergencyContacts.length)} saved Personal SOS contact(s).
               </p>
               {primaryEmergencyDialNumber ? (
-                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-rose-50/80 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900 text-xs text-[#000000] dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={alsoDialEmergencyCall}
@@ -1166,12 +1173,12 @@ export function SafetyAndDisasterView() {
                   </span>
                 </label>
               ) : (
-                <div className="p-3 rounded-xl bg-sky-50/80 dark:bg-slate-800/70 border border-sky-200 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-300">
-                  Add up to 3 personal SOS contacts in the SOS Chain to enable one-tap emergency calling and offline SIM SMS fallback.
+                <div className="p-3 rounded-xl bg-sky-50/80 dark:bg-slate-800/70 border border-sky-200 dark:border-slate-700 text-xs text-[#000000] dark:text-slate-300">
+                  Add up to 3 personal SOS contacts in the SOS Chain to enable instant rescue alerts and offline SIM SMS fallback.
                 </div>
               )}
               {emergencyContacts.length > 0 && (
-                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#dff1ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#dff1ff]/85 dark:bg-slate-950 border border-[#7dd3fc]/70 dark:border-slate-800 text-xs text-[#000000] dark:text-slate-300 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={alsoSendOfflineSms}
@@ -1186,16 +1193,16 @@ export function SafetyAndDisasterView() {
               <div className="flex gap-3 pt-2">
                 <button
                   onClick={() => setConfirmSosOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-sm font-medium"
+                  className="flex-1 py-2.5 rounded-xl bg-white/85 dark:bg-slate-800 border border-[#7dd3fc] dark:border-slate-700 text-[#000000] dark:text-slate-100 text-sm font-semibold"
                 >
                   Cancel
                 </button>
                 <button
                   onClick={handleConfirmSos}
                   disabled={sosBusy}
-                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold"
+                  className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold"
                 >
-                  {sosBusy ? 'Sending...' : 'Confirm & Send SOS'}
+                  {sosBusy ? 'Sending...' : 'Confirm'}
                 </button>
               </div>
             </div>
@@ -1208,6 +1215,9 @@ export function SafetyAndDisasterView() {
           initialLat={consentedLocation?.latitude}
           initialLng={consentedLocation?.longitude}
           initialMode="live_8h"
+          sharedWith={contacts
+            .filter((c) => !c.blocked && c.contactUid && c.contactUid !== userProfile?.uid)
+            .map((c) => c.contactUid)}
           userId={userProfile?.uid}
           userName={userProfile?.fullName}
         />
@@ -1215,20 +1225,23 @@ export function SafetyAndDisasterView() {
     );
   }
 
-  // Screen 18: Unified Global Verified Official Government Disaster & Weather Bulletins
+  // Screen 18: PK Global Alert Official — Worldwide Official Disaster, Space Weather & Health Alerts
   return (
     <div className="p-4 lg:p-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-            {t('alerts.title', 'Official Government Disaster & Weather Bulletins')}
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-400">
-            {t(
-              'alerts.subtitle',
-              'Verified official national weather and disaster CAP bulletins for your current country and GPS location (including meteo.gov.lk, dmc.gov.lk, GDACS, USGS, NOAA, MeteoAlarm, JMA, BMKG & WHO). Social media and unverified sources are strictly blocked.'
-            )}
-          </p>
+        <div className="flex items-start gap-3.5">
+          <PkGlobalAlertOfficialAvatar size="list" showVerifiedBadge className="mt-0.5" />
+          <div>
+            <h1 className="text-2xl font-bold text-[#000000] dark:text-white">
+              {t('alerts.title', 'PK Global Alert Official')}
+            </h1>
+            <p className="text-sm text-[#000000]/80 dark:text-slate-400">
+              {t(
+                'alerts.subtitle',
+                'Verified official government disaster, health outbreak, and NASA / NOAA space-weather alerts worldwide (meteo.gov.lk, dmc.gov.lk, GDACS, USGS, NOAA NWS & SWPC, NASA DONKI & EONET, MeteoAlarm, JMA, BMKG, WHO & ECDC). Unverified sources are strictly blocked.'
+              )}
+            </p>
+          </div>
         </div>
         <button
           onClick={async () => {
@@ -1236,7 +1249,7 @@ export function SafetyAndDisasterView() {
             await refreshDisasterAlerts(true);
             setRefreshingDisasters(false);
           }}
-          className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold flex items-center gap-2 self-start whitespace-nowrap"
+          className="px-4 py-2.5 rounded-xl bg-[#0284c7] hover:bg-[#0369a1] text-white text-xs font-semibold flex items-center gap-2 self-start whitespace-nowrap"
         >
           <RefreshCw className={`w-4 h-4 ${refreshingDisasters ? 'animate-spin' : ''}`} />
           <span>{t('alerts.refreshFeeds', 'Refresh Official Feeds')}</span>
@@ -1247,12 +1260,13 @@ export function SafetyAndDisasterView() {
       <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#cdeaff]/80 dark:bg-slate-800 border border-[#7dd3fc]/70 backdrop-blur-xl rounded-xl">
         {(
           [
-            { id: 'all', label: 'All Bulletins' },
+            { id: 'all', label: 'All Alerts' },
             { id: 'severe_weather', label: 'Severe Weather' },
             { id: 'flood', label: 'Floods' },
             { id: 'cyclone', label: 'Cyclones' },
             { id: 'earthquake', label: 'Earthquakes' },
             { id: 'tsunami', label: 'Tsunamis' },
+            { id: 'nasa_alert', label: 'Space Weather' },
             { id: 'virus_outbreak', label: 'Epidemic' },
             { id: 'medical_emergency', label: 'Health' },
           ] as const
@@ -1263,7 +1277,7 @@ export function SafetyAndDisasterView() {
             className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
               hazardFilter === tab.id
                 ? 'bg-[#e8f5ff]/95 dark:bg-slate-900 text-[#0369a1] dark:text-white shadow-sm'
-                : 'text-slate-700 dark:text-slate-300'
+                : 'text-[#000000] dark:text-slate-300'
             }`}
           >
             {tab.label}
@@ -1271,10 +1285,10 @@ export function SafetyAndDisasterView() {
         ))}
       </div>
 
-      {/* Unified Official Government Bulletins — Displays NOTHING when no active official bulletin matches the user's location */}
+      {/* PK Global Alert Official Compact Chat Text Bubbles — Displays NOTHING when no active official bulletin matches */}
       <MessengerDisasterAlerts
         variant="chat_message"
-        maxVisible={20}
+        maxVisible={30}
         hazardFilter={hazardFilter}
         onShareLiveLocation={() => setWazeNavOpen(true)}
         onOpenSos={() => setActiveScreen('sos_emergency')}
@@ -1286,6 +1300,9 @@ export function SafetyAndDisasterView() {
         initialLat={consentedLocation?.latitude}
         initialLng={consentedLocation?.longitude}
         initialMode="live_8h"
+        sharedWith={contacts
+          .filter((c) => !c.blocked && c.contactUid && c.contactUid !== userProfile?.uid)
+          .map((c) => c.contactUid)}
         userId={userProfile?.uid}
         userName={userProfile?.fullName}
       />
