@@ -5,6 +5,7 @@ const DEFAULT_SUPABASE_PUBLISHABLE_KEY = 'sb_publishable__eLJklMSBFXq_jXt42hZvA_
 
 export const VOICE_MESSAGES_BUCKET = 'voice-messages';
 export const CHAT_MEDIA_BUCKET = 'chat-media';
+export const PROFILE_PHOTOS_BUCKET = 'profile-photos';
 
 function readOptionalEnv(key: string): string {
   const metaEnv =

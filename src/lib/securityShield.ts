@@ -757,8 +757,11 @@ const BLOCKED_UNOFFICIAL_DOMAINS = [
   'twitter.com',
   'x.com',
   'facebook.com',
+  'm.facebook.com',
   'fb.com',
+  'fb.watch',
   'instagram.com',
+  'threads.net',
   'tiktok.com',
   'reddit.com',
   't.me',
@@ -767,9 +770,32 @@ const BLOCKED_UNOFFICIAL_DOMAINS = [
   'youtube.com',
   'youtu.be',
   'whatsapp.com',
+  'wa.me',
+  'snapchat.com',
+  'linkedin.com',
+  'pinterest.com',
+  'discord.com',
+  'discord.gg',
   'blogspot.com',
   'wordpress.com',
   'medium.com',
+  'substack.com',
+  'tumblr.com',
+  'wixsite.com',
+  'weebly.com',
+  'sites.google.com',
+  'quora.com',
+  'hirunews.lk',
+  'adaderana.lk',
+  'dailymirror.lk',
+  'newsfirst.lk',
+  'lankadeepa.lk',
+  'gossiplankanews.com',
+  'bbc.com',
+  'bbc.co.uk',
+  'cnn.com',
+  'foxnews.com',
+  'reuters.com',
 ];
 
 const VERIFIED_GOV_HOST_SUFFIXES = [
@@ -777,29 +803,89 @@ const VERIFIED_GOV_HOST_SUFFIXES = [
   'usgs.gov',
   'api.weather.gov',
   'weather.gov',
+  'tsunami.gov',
   'noaa.gov',
   'eonet.gsfc.nasa.gov',
   'nasa.gov',
   'gdacs.org',
-  'meteo.gov.lk',
-  'dmc.gov.lk',
-  'health.gov.lk',
-  'epid.gov.lk',
-  'mausam.imd.gov.in',
-  'ndma.gov.in',
-  'mohfw.gov.in',
-  'metoffice.gov.uk',
-  'nhs.uk',
-  'bom.gov.au',
-  'jma.go.jp',
-  'bmkg.go.id',
-  'met.gov.my',
-  'weather.gc.ca',
-  'fema.gov',
+  'wmo.int',
   'who.int',
   'cdc.gov',
   'ecdc.europa.eu',
+  'meteoalarm.org',
+  'feeds.meteoalarm.org',
+  'cap.alert-hub.org',
+  'meteo.gov.lk',
+  'dmc.gov.lk',
+  'nbro.gov.lk',
+  'irrigation.gov.lk',
+  'health.gov.lk',
+  'epid.gov.lk',
+  'mausam.imd.gov.in',
+  'imd.gov.in',
+  'ndma.gov.in',
+  'sachet.ndma.gov.in',
+  'mohfw.gov.in',
+  'metoffice.gov.uk',
+  'gov.uk',
+  'nhs.uk',
+  'bom.gov.au',
+  'jma.go.jp',
+  'data.jma.go.jp',
+  'bmkg.go.id',
+  'data.bmkg.go.id',
+  'met.gov.my',
+  'nea.gov.sg',
+  'weather.gc.ca',
+  'fema.gov',
+  'dwd.de',
+  'meteofrance.com',
+  'aemet.es',
+  'protezionecivile.gov.it',
+  'knmi.nl',
+  'met.ie',
+  'metservice.com',
+  'civildefence.govt.nz',
+  'pagasa.dost.gov.ph',
+  'phivolcs.dost.gov.ph',
+  'tmd.go.th',
+  'bmd.gov.bd',
+  'pmd.gov.pk',
+  'weathersa.co.za',
+  'ncm.ae',
+  'cwa.gov.tw',
+  'weather.go.kr',
+  'hko.gov.hk',
+  'cma.gov.cn',
+  'smn.gob.mx',
+  'inmet.gov.br',
+  'smn.gob.ar',
 ];
+
+const DUMMY_OR_PLACEHOLDER_PATTERN =
+  /\b(dummy\s*alert|placeholder\s*alert|lorem\s+ipsum|sample\s*alert|test\s*alert|mock\s*alert|demo\s*(alert|bulletin)|fake\s*alert|coming\s+soon|no\s+active\s+(official\s+)?alerts?)\b/i;
+
+const EMBEDDED_SOCIAL_LINK_PATTERN =
+  /(?:https?:\/\/)?(?:www\.|m\.)?(?:facebook\.com|fb\.com|fb\.watch|twitter\.com|x\.com|instagram\.com|tiktok\.com|t\.me|telegram\.me|reddit\.com|youtube\.com|youtu\.be|whatsapp\.com|wa\.me|blogspot\.com|wordpress\.com|medium\.com|substack\.com)\b/i;
+
+export function isSafeOfficialGovHref(sourceUrl?: string): boolean {
+  const clean = (sourceUrl || '').trim();
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.toLowerCase();
+    if (BLOCKED_UNOFFICIAL_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
+      return false;
+    }
+    return (
+      VERIFIED_GOV_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`)) ||
+      /\.(gov|gov\.[a-z]{2}|govt\.[a-z]{2}|go\.[a-z]{2}|gob\.[a-z]{2}|gouv\.[a-z]{2}|gc\.ca|mil)$/i.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function isVerifiedOfficialDisasterAgency(
   sourceName: string,
@@ -810,22 +896,26 @@ export function isVerifiedOfficialDisasterAgency(
 
   if (
     !lowerName ||
-    /\b(rumor|rumour|unverified|social\s*media|anonymous|user\s*post|viral|whatsapp|telegram|tiktok|reddit|blog)\b/i.test(
+    /\b(rumor|rumour|unverified|social\s*media|facebook|twitter|instagram|anonymous|user\s*post|viral|whatsapp|telegram|tiktok|reddit|blog|gossip|unofficial\s*news|breaking\s*news\s*blog|youtube|youtuber)\b/i.test(
       lowerName
     )
   ) {
-    return { verified: false, reason: 'Blocked unverified or social media rumor source.' };
+    return { verified: false, reason: 'Blocked unverified, news blog, or social media rumor source.' };
   }
 
   if (lowerUrl) {
     try {
-      const host = new URL(lowerUrl).hostname.toLowerCase();
+      const parsed = new URL(lowerUrl);
+      if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+        return { verified: false, reason: 'Blocked non-HTTP(S) official source URL.' };
+      }
+      const host = parsed.hostname.toLowerCase();
       if (BLOCKED_UNOFFICIAL_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`))) {
-        return { verified: false, reason: `Blocked unofficial social/blog host (${host}).` };
+        return { verified: false, reason: `Blocked unofficial social/news/blog host (${host}).` };
       }
       const allowedHost =
         VERIFIED_GOV_HOST_SUFFIXES.some((s) => host === s || host.endsWith(`.${s}`)) ||
-        /\.(gov|gov\.[a-z]{2}|go\.[a-z]{2}|gc\.ca)$/i.test(host);
+        /\.(gov|gov\.[a-z]{2}|govt\.[a-z]{2}|go\.[a-z]{2}|gob\.[a-z]{2}|gouv\.[a-z]{2}|gc\.ca|mil)$/i.test(host);
       if (!allowedHost) {
         return { verified: false, reason: `Non-government domain rejected (${host}).` };
       }
@@ -840,21 +930,47 @@ export function isVerifiedOfficialDisasterAgency(
     'nasa eonet earth observatory',
     'world health organization',
     'who disease outbreak news',
+    'world meteorological organization',
     'cdc public health alerts',
     'ministry of health',
     'national disaster management authority',
     'department of meteorology',
     'disaster management centre',
+    'national building research organisation',
+    'irrigation department',
     'india meteorological department',
     'japan meteorological agency',
     'uk met office',
     'bureau of meteorology',
+    'environment and climate change canada',
     'bmkg indonesia',
     'gdacs official disaster feed',
+    'gdacs',
+    'meteoalarm',
+    'eumetnet',
+    'deutscher wetterdienst',
+    'meteo-france',
+    'météo-france',
+    'aemet',
+    'knmi',
+    'met éireann',
+    'metservice',
+    'pagasa',
+    'phivolcs',
+    'fema',
+    'pacific tsunami warning center',
+    'national center of meteorology',
+    'malaysian meteorological department',
+    'national environment agency',
+    'bangladesh meteorological department',
+    'pakistan meteorological department',
+    'korea meteorological administration',
+    'hong kong observatory',
+    'south african weather service',
   ];
   const isGovName =
-    trustedAgencyNames.some((n) => lowerName === n || lowerName.startsWith(`${n} `)) ||
-    /\b(meteorology|meteorological|disaster management|geological survey|national weather service|civil defence|civil defense|emergency management|world health organization|ministry of health|public health|epidemiology|disease control)\b/i.test(
+    trustedAgencyNames.some((n) => lowerName === n || lowerName.startsWith(`${n} `) || lowerName.includes(n)) ||
+    /\b(meteorology|meteorological|weather\s*service|weather\s*bureau|disaster\s*management|geological\s*survey|national\s*weather|civil\s*defence|civil\s*defense|emergency\s*management|world\s*health\s*organization|ministry\s*of\s*(health|environment|interior|home)|public\s*health|epidemiology|disease\s*control|hydrological|hydrometeorological|seismological|tsunami\s*warning|volcanological|government\s*of)\b/i.test(
       lowerName
     );
 
@@ -863,6 +979,38 @@ export function isVerifiedOfficialDisasterAgency(
   }
 
   return { verified: true, reason: '100% Government-Verified Official Agency' };
+}
+
+export function isAuthenticOfficialBulletin(bulletin: {
+  title?: string;
+  description?: string;
+  officialSource?: string;
+  sourceUrl?: string;
+}): { authentic: boolean; reason: string } {
+  const title = (bulletin.title || '').trim();
+  const description = (bulletin.description || '').trim();
+  const source = (bulletin.officialSource || '').trim();
+  const url = (bulletin.sourceUrl || '').trim();
+
+  if (!title || title.length < 4) {
+    return { authentic: false, reason: 'Empty or incomplete official bulletin headline.' };
+  }
+  if (!source) {
+    return { authentic: false, reason: 'Missing issuing government agency.' };
+  }
+  if (DUMMY_OR_PLACEHOLDER_PATTERN.test(title) || DUMMY_OR_PLACEHOLDER_PATTERN.test(description)) {
+    return { authentic: false, reason: 'Blocked dummy, sample, or placeholder alert text.' };
+  }
+  if (EMBEDDED_SOCIAL_LINK_PATTERN.test(title) || EMBEDDED_SOCIAL_LINK_PATTERN.test(description)) {
+    return { authentic: false, reason: 'Blocked bulletin containing social media or blog links.' };
+  }
+
+  const agencyCheck = isVerifiedOfficialDisasterAgency(source, url);
+  if (!agencyCheck.verified) {
+    return { authentic: false, reason: agencyCheck.reason };
+  }
+
+  return { authentic: true, reason: agencyCheck.reason };
 }
 
 export const securityShield = new SecurityShieldSystem();

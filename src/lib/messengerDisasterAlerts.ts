@@ -1,5 +1,6 @@
 import { DisasterAlert } from '../types/pkchat';
 import { getSupabaseClient } from './supabaseClient';
+import { isAuthenticOfficialBulletin, isSafeOfficialGovHref } from './securityShield';
 
 export const TAMIL_AREAS: readonly string[] = [
   'jaffna',
@@ -140,6 +141,9 @@ export interface MessengerDisasterAlertItem {
   wideScale?: boolean;
   isVerified?: boolean;
   isActive?: boolean;
+  distanceKm?: number;
+  latitude?: number;
+  longitude?: number;
   translations?: Partial<
     Record<
       'en' | 'ta' | 'si',
@@ -326,6 +330,39 @@ export function formatMessengerAlertTimeLabel(issuedAt: unknown): string {
   }
 }
 
+export function formatOfficialStatementTimestamp(issuedAt: unknown): string {
+  const ms = toAlertTimestampMs(issuedAt);
+  if (!ms) return 'Issued Live';
+  try {
+    return new Date(ms).toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return 'Issued Live';
+  }
+}
+
+export function getOfficialWarningLevelMeta(severity?: string): {
+  label: string;
+  level: 'extreme' | 'warning' | 'watch' | 'advisory';
+} {
+  const s = (severity || '').trim().toLowerCase();
+  if (s === 'extreme' || s === 'critical' || s === 'red' || s === 'major') {
+    return { label: 'RED ALERT · EXTREME WARNING', level: 'extreme' };
+  }
+  if (s === 'warning' || s === 'severe' || s === 'high' || s === 'amber' || s === 'orange') {
+    return { label: 'OFFICIAL WARNING', level: 'warning' };
+  }
+  if (s === 'watch' || s === 'moderate') {
+    return { label: 'OFFICIAL WATCH', level: 'watch' };
+  }
+  return { label: 'OFFICIAL ADVISORY', level: 'advisory' };
+}
+
 export function mapDisasterAlertToMessengerItem(
   alert: DisasterAlert
 ): MessengerDisasterAlertItem {
@@ -339,9 +376,9 @@ export function mapDisasterAlertToMessengerItem(
     title: alert.title,
     description,
     country: alert.country || '',
-    region: alert.location || alert.country || 'Global Alert Zone',
-    source: alert.officialSource || 'Official Authority',
-    sourceUrl: alert.sourceUrl,
+    region: alert.location || alert.country || 'Affected Area',
+    source: alert.officialSource || '',
+    sourceUrl: isSafeOfficialGovHref(alert.sourceUrl) ? alert.sourceUrl : undefined,
     issuedAt: alert.issuedAt,
     expiresAt: alert.expiresAt || null,
     hazardType: alert.hazardType,
@@ -351,6 +388,9 @@ export function mapDisasterAlertToMessengerItem(
     wideScale: alert.severity === 'extreme',
     isVerified: alert.verifiedOfficial === true,
     isActive: alert.status !== 'resolved',
+    distanceKm: alert.distanceKm,
+    latitude: alert.latitude,
+    longitude: alert.longitude,
   };
 }
 
@@ -457,16 +497,27 @@ export function mapSupabaseDisasterAlertRow(
     };
   }
 
+  const rawSourceUrl = typeof row.source_url === 'string' ? row.source_url.trim() : '';
+  const authCheck = isAuthenticOfficialBulletin({
+    title,
+    description,
+    officialSource: source,
+    sourceUrl: rawSourceUrl,
+  });
+  if (!authCheck.authentic) {
+    return null;
+  }
+
   return {
     id: `sb_${String(rawId).trim()}`,
     title,
     description:
       description ||
-      `Verified official emergency notice for ${region || country}. Follow local authority guidance immediately.`,
+      `Official government bulletin for ${region || country}. Follow local authority instructions immediately.`,
     country,
     region,
     source,
-    sourceUrl: typeof row.source_url === 'string' ? row.source_url : undefined,
+    sourceUrl: isSafeOfficialGovHref(rawSourceUrl) ? rawSourceUrl : undefined,
     issuedAt: row.issued_at || row.created_at || row.updated_at || new Date().toISOString(),
     expiresAt,
     category,
@@ -601,15 +652,28 @@ export function mergeGlobalEmergencyAlerts(
   const map = new Map<string, MessengerDisasterAlertItem>();
 
   for (const item of supabaseAlerts) {
-    if (isEmergencyAlertActiveAndUnexpired(item, nowMs)) {
-      map.set(item.id, item);
-    }
+    if (!isEmergencyAlertActiveAndUnexpired(item, nowMs)) continue;
+    const authentic = isAuthenticOfficialBulletin({
+      title: item.title,
+      description: item.description,
+      officialSource: item.source,
+      sourceUrl: item.sourceUrl,
+    }).authentic;
+    if (!authentic) continue;
+    map.set(item.id, item);
   }
 
   for (const raw of contextAlerts) {
     if (raw.verifiedOfficial !== true || raw.status === 'resolved') continue;
     const mapped = mapDisasterAlertToMessengerItem(raw);
     if (!isEmergencyAlertActiveAndUnexpired(mapped, nowMs)) continue;
+    const authentic = isAuthenticOfficialBulletin({
+      title: mapped.title,
+      description: mapped.description,
+      officialSource: mapped.source,
+      sourceUrl: mapped.sourceUrl,
+    }).authentic;
+    if (!authentic) continue;
     if (!map.has(mapped.id) && !map.has(`sb_${mapped.id}`)) {
       map.set(mapped.id, mapped);
     }
@@ -621,6 +685,124 @@ export function mergeGlobalEmergencyAlerts(
     return order === 'chat_chronological' ? diff : -diff;
   });
   return list;
+}
+
+const CLIENT_COUNTRY_ALIASES: Record<string, string[]> = {
+  lk: ['sri lanka', 'lk', 'lka'],
+  in: ['india', 'in', 'ind'],
+  us: ['united states', 'united states of america', 'usa', 'us'],
+  gb: ['united kingdom', 'uk', 'gb', 'great britain', 'england', 'scotland', 'wales'],
+  au: ['australia', 'au', 'aus'],
+  ca: ['canada', 'ca', 'can'],
+  jp: ['japan', 'jp', 'jpn'],
+  id: ['indonesia', 'id', 'idn'],
+  sg: ['singapore', 'sg', 'sgp'],
+  my: ['malaysia', 'my', 'mys'],
+  ae: ['united arab emirates', 'uae', 'ae', 'dubai', 'abu dhabi'],
+  fr: ['france', 'fr', 'fra'],
+  de: ['germany', 'de', 'deu'],
+  it: ['italy', 'it', 'ita'],
+  es: ['spain', 'es', 'esp'],
+  nz: ['new zealand', 'nz', 'nzl'],
+  ph: ['philippines', 'ph', 'phl'],
+  th: ['thailand', 'th', 'tha'],
+  bd: ['bangladesh', 'bd', 'bgd'],
+  pk: ['pakistan', 'pk', 'pak'],
+  za: ['south africa', 'za', 'zaf'],
+};
+
+function haversineClientKm(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Strict location + authenticity filter for the unified global official government bulletin system.
+ * Returns ONLY active, authentic official government bulletins matching the user's current
+ * country/district or within 450 km GPS proximity. Returns [] when none exist.
+ */
+export function filterVerifiedBulletinsForUserLocation(
+  allAlerts: MessengerDisasterAlertItem[],
+  userLoc: {
+    country?: string;
+    countryCode?: string;
+    city?: string;
+    region?: string;
+    latitude?: number;
+    longitude?: number;
+  }
+): MessengerDisasterAlertItem[] {
+  const nowMs = Date.now();
+  const cleanCountry = (userLoc.country || '').trim().toLowerCase();
+  const cleanCode = (userLoc.countryCode || '').trim().toLowerCase();
+  const cleanCity = (userLoc.city || '').trim().toLowerCase();
+  const cleanRegion = (userLoc.region || '').trim().toLowerCase();
+  const hasGps =
+    typeof userLoc.latitude === 'number' &&
+    typeof userLoc.longitude === 'number' &&
+    Number.isFinite(userLoc.latitude) &&
+    Number.isFinite(userLoc.longitude);
+
+  const tokens = new Set<string>();
+  if (cleanCountry) tokens.add(cleanCountry);
+  if (cleanCode) tokens.add(cleanCode);
+  for (const [code, aliases] of Object.entries(CLIENT_COUNTRY_ALIASES)) {
+    if (cleanCode === code || (cleanCountry && aliases.includes(cleanCountry))) {
+      tokens.add(code);
+      aliases.forEach((a) => tokens.add(a));
+    }
+  }
+  const matchTokens = Array.from(tokens).filter((t) => t.length >= 3);
+
+  // If no location info exists at all yet, never display unrelated global noise
+  if (matchTokens.length === 0 && !cleanCity && !cleanRegion && !hasGps) {
+    return [];
+  }
+
+  const matched: MessengerDisasterAlertItem[] = [];
+  for (const alert of allAlerts) {
+    if (!isEmergencyAlertActiveAndUnexpired(alert, nowMs)) continue;
+    const auth = isAuthenticOfficialBulletin({
+      title: alert.title,
+      description: alert.description,
+      officialSource: alert.source,
+      sourceUrl: alert.sourceUrl,
+    });
+    if (!auth.authentic) continue;
+
+    let distKm = alert.distanceKm;
+    if (
+      distKm === undefined &&
+      hasGps &&
+      typeof alert.latitude === 'number' &&
+      typeof alert.longitude === 'number'
+    ) {
+      distKm = haversineClientKm(
+        userLoc.latitude as number,
+        userLoc.longitude as number,
+        alert.latitude,
+        alert.longitude
+      );
+    }
+
+    const withinGpsRadius = typeof distKm === 'number' && distKm <= 450;
+    const hay = `${alert.country || ''} ${alert.region || ''} ${alert.title || ''} ${alert.source || ''}`.toLowerCase();
+    const areaMatch =
+      (cleanCity.length >= 3 && hay.includes(cleanCity)) ||
+      (cleanRegion.length >= 3 && hay.includes(cleanRegion)) ||
+      matchTokens.some((tok) => new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(hay));
+
+    if (withinGpsRadius || areaMatch) {
+      matched.push(distKm !== undefined ? { ...alert, distanceKm: distKm } : alert);
+    }
+  }
+
+  return matched.sort((a, b) => toAlertTimestampMs(b.issuedAt) - toAlertTimestampMs(a.issuedAt));
 }
 
 export function filterRelevantMessengerAlerts(

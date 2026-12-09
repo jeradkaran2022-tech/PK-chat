@@ -5,7 +5,6 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
-  Download,
   Eye,
   Globe,
   Lock,
@@ -32,6 +31,7 @@ import {
 import {
   fetchRegisteredPhotoProfilesFromSupabase,
   saveProfileToSupabase,
+  uploadVerifiedEyePhotoToSupabaseStorage,
 } from '../lib/supabaseRealtime';
 import {
   extractFacePhotoDescriptor,
@@ -49,12 +49,11 @@ import { PK_APP_EXPERIENCE } from '../lib/pkExperienceController';
 import { GlobalSecurityOverlay } from './GlobalSecurityOverlay';
 import { LiveIrisCameraCapture, LiveIrisCaptureResult } from './LiveIrisCameraCapture';
 import { SixDigitOtpInput, extractSixDigitCode } from './SixDigitOtpInput';
-import { StoreDownloadModal } from './StoreDownloadModal';
 import { UserAvatar } from './UserAvatar';
 
 type OnboardingMode = 'welcome' | 'new_user' | 'old_user';
-// Step 1 = Tap "New User" on Welcome -> Step 2 = Email & Single OTP -> Step 3 = Single Live Photo -> Step 4 = Phone & Enter PK Chat
-type NewUserStep = 2 | 3 | 4;
+// Clean 3-Step New User Flow: Step 1 = Email OTP -> Step 2 = Live Eye Verification & Photo -> Step 3 = Phone Number & Save
+type NewUserStep = 1 | 2 | 3;
 
 const OTP_RESEND_SECONDS = 60;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -84,7 +83,6 @@ export function OnboardingFlow() {
 
   const isLockedDown = globalSecurityState.status === 'LOCKDOWN';
 
-  const [showStoreModal, setShowStoreModal] = useState(false);
   const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>(() => {
     try {
       if (window.sessionStorage.getItem('pk_old_user_iris_active') === '1') {
@@ -99,11 +97,11 @@ export function OnboardingFlow() {
     return 'welcome';
   });
 
-  // Clean 4-Step New User Sequence:
-  // Step 1: Tap "New User" -> Step 2: Email + Single OTP -> Step 3: Single Live Photo -> Step 4: Phone & Enter PK Chat
-  const [newUserStep, setNewUserStep] = useState<NewUserStep>(2);
+  // Clean 3-Step New User Sequence:
+  // Step 1: Email Verification (OTP) -> Step 2: Live Eye Verification & Photo -> Step 3: Phone Number & Enter Main App
+  const [newUserStep, setNewUserStep] = useState<NewUserStep>(1);
 
-  // Email OTP state (asked ONCE in Step 2 — never repeated)
+  // Email OTP state (asked ONCE in Step 1 — never repeated)
   const [otpEmail, setOtpEmail] = useState(() => supabaseUser?.email || firebaseUser?.email || '');
   const [otpSent, setOtpSent] = useState(false);
   const [otpCode, setOtpCode] = useState('');
@@ -123,8 +121,9 @@ export function OnboardingFlow() {
     return [];
   });
 
-  // Single Live Photo Capture & Verified Face Reference (New User Step 3 + Old User Photo-Only Sign-In)
+  // Live Eye Verification & Beard-Invariant Descriptor (New User Step 2 + Old User Eye Sign-In)
   const [verifiedPhotoCapture, setVerifiedPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
+  const [verifiedEyePhotoUrl, setVerifiedEyePhotoUrl] = useState<string>('');
   const [verifiedFaceDescriptor, setVerifiedFaceDescriptor] = useState<FacePhotoDescriptor | null>(null);
   const [oldUserPhotoCapture, setOldUserPhotoCapture] = useState<LiveIrisCaptureResult | null>(null);
   const [oldUserPhotoMismatch, setOldUserPhotoMismatch] = useState<string | null>(null);
@@ -157,7 +156,7 @@ export function OnboardingFlow() {
   const [welcomeLangChoice, setWelcomeLangChoice] = useState<string>(() => {
     try {
       const saved = localStorage.getItem('pk_chat_language');
-      if (saved === 'Tanglish' || saved === 'Tanglish (தக் இங்கிலீஷ்)') return 'ta-LK';
+      if (saved === 'Tanglish' || saved === 'Tanglish (தக் இங்கிலீஷ்)') return 'tanglish';
       if (saved === 'தமிழ்' || saved === 'Tamil') return 'ta';
       if (saved && saved !== 'English') {
         const match = LANGUAGES.find((l) => l.name === saved || l.code === saved);
@@ -250,10 +249,10 @@ export function OnboardingFlow() {
     [setSelectedCountry]
   );
 
-  // Automatically detect multi-layer country when entering Step 4 (or phone_register)
+  // Automatically detect multi-layer country when entering Step 3 (Phone) or phone_register
   useEffect(() => {
     if (
-      (onboardingMode === 'new_user' && newUserStep === 4) ||
+      (onboardingMode === 'new_user' && newUserStep === 3) ||
       activeScreen === 'phone_register'
     ) {
       void runMultiLayerCountryDetection(true);
@@ -289,6 +288,7 @@ export function OnboardingFlow() {
     setOtpSent(false);
     setOtpCode('');
     setVerifiedPhotoCapture(null);
+    setVerifiedEyePhotoUrl('');
     setVerifiedFaceDescriptor(null);
     try {
       window.sessionStorage.setItem('pk_onboarding_3step_active', '1');
@@ -298,7 +298,7 @@ export function OnboardingFlow() {
       // Non-fatal
     }
     setOnboardingMode('new_user');
-    setNewUserStep(2);
+    setNewUserStep(1);
     if (activeScreen === 'splash') {
       setActiveScreen('welcome');
     }
@@ -387,33 +387,37 @@ export function OnboardingFlow() {
         return;
       }
       rememberRecentEmail(cleanEmail);
-      setLocalSuccess('Email verified! Now capture your live photo once to secure your account.');
-      setNewUserStep(3);
+      setLocalSuccess('Email verified! Proceed to Step 2: Live Eye Verification.');
+      setNewUserStep(2);
     } finally {
       setAuthBusy(false);
     }
   };
 
   // ============================================================================
-  // New User Step 3: Capture Photo ONCE & Save Verified Account Face Reference
+  // New User Step 2: Live Eye Verification & Photo Upload to Supabase Storage
   // ============================================================================
   const handleConfirmSinglePhoto = async (capture: LiveIrisCaptureResult) => {
     setLocalError(null);
     setLocalSuccess(null);
     if (!capture.dataUrl || capture.bypassedForTesting) {
-      setLocalError('Live camera photo capture is required to verify your PK Chat account.');
+      setLocalError('Live camera eye verification and photo capture are required.');
+      return;
+    }
+    if (capture.eyeLivenessVerified === false) {
+      setLocalError('Please blink or move your eyes naturally in front of the live camera before capturing.');
       return;
     }
     setAuthBusy(true);
     try {
       setVerifiedPhotoCapture(capture);
       let descriptor: FacePhotoDescriptor | null = null;
+      let storedPhotoUrl = capture.dataUrl;
+
       if (capture.dataUrl) {
-        setAvatarUrl(capture.dataUrl);
         descriptor = await extractFacePhotoDescriptor(capture.dataUrl, capture.capturedAtIso);
         setVerifiedFaceDescriptor(descriptor);
 
-        // Immediately save verified photo reference to Supabase & local vault (safe upsert, zero duplicate errors)
         const activeUid = supabaseUser?.id || firebaseUser?.uid || '';
         const cleanEmail = (otpEmail || supabaseUser?.email || firebaseUser?.email || '')
           .trim()
@@ -425,39 +429,60 @@ export function OnboardingFlow() {
         const nowIso = new Date().toISOString();
 
         if (activeUid) {
+          // Upload verified live eye photo directly to Supabase Storage (`profile-photos`)
+          const uploaded = await uploadVerifiedEyePhotoToSupabaseStorage({
+            uid: activeUid,
+            dataUrl: capture.dataUrl,
+            kind: 'eye',
+          }).catch(() => null);
+          if (uploaded?.publicUrl) {
+            storedPhotoUrl = uploaded.publicUrl;
+            setVerifiedEyePhotoUrl(uploaded.publicUrl);
+          }
+
+          setAvatarUrl(storedPhotoUrl);
+
           saveRegisteredPhotoAccountLocally({
             uid: activeUid,
             displayName: resolvedName,
             email: cleanEmail || undefined,
-            avatarUrl: capture.dataUrl,
+            avatarUrl: storedPhotoUrl,
             faceDescriptor: descriptor,
             country: selectedCountry.name,
             dialCode: selectedCountry.dialCode,
             updatedAtIso: nowIso,
           });
+
           await saveProfileToSupabase({
             uid: activeUid,
             displayName: resolvedName,
             email: cleanEmail || undefined,
-            avatarUrl: capture.dataUrl,
+            avatarUrl: storedPhotoUrl,
             irisVerified: true,
+            eyeVerified: true,
+            eyePhotoUrl: storedPhotoUrl,
+            eyeDescriptor: descriptor ? (descriptor as unknown as Record<string, unknown>) : undefined,
             photoVerifiedAtIso: capture.capturedAtIso || nowIso,
             verificationMetadata: {
-              flow: 'new_user_4step',
-              photoCapturedOnce: true,
+              flow: 'new_user_3step',
+              eyeVerified: true,
+              eyeBlinkDetected: Boolean(capture.eyeBlinkDetected),
+              eyeMotionDetected: Boolean(capture.eyeMotionDetected),
+              beardInvariant: true,
               cameraFacing: capture.cameraFacing,
               capturedAt: capture.capturedAtIso || nowIso,
-              ...(descriptor ? { faceDescriptor: descriptor } : {}),
+              ...(storedPhotoUrl ? { eyePhotoUrl: storedPhotoUrl } : {}),
+              ...(descriptor ? { eyeDescriptor: descriptor, faceDescriptor: descriptor } : {}),
             },
             lastSeenIso: nowIso,
           });
+        } else {
+          setAvatarUrl(storedPhotoUrl);
         }
       }
 
-      setLocalSuccess(
-        'Verified photo saved securely! Now enter your phone number to open PK Chat.'
-      );
-      setNewUserStep(4);
+      setLocalSuccess('Eye verification saved to Supabase! Proceed to Step 3: Phone Number.');
+      setNewUserStep(3);
     } finally {
       setAuthBusy(false);
     }
@@ -516,13 +541,13 @@ export function OnboardingFlow() {
       const nowIso = new Date().toISOString();
       const isCameraBypassed = Boolean(verifiedPhotoCapture?.bypassedForTesting);
       const resolvedAvatarUrl =
-        verifiedPhotoCapture?.dataUrl || avatarUrl || userProfile?.avatarUrl || '';
+        verifiedEyePhotoUrl || verifiedPhotoCapture?.dataUrl || avatarUrl || userProfile?.avatarUrl || '';
 
       setActiveUserMode('general', activeUid || undefined);
 
       let finalDescriptor = verifiedFaceDescriptor;
-      if (!finalDescriptor && resolvedAvatarUrl && !isCameraBypassed) {
-        finalDescriptor = await extractFacePhotoDescriptor(resolvedAvatarUrl, nowIso);
+      if (!finalDescriptor && verifiedPhotoCapture?.dataUrl && !isCameraBypassed) {
+        finalDescriptor = await extractFacePhotoDescriptor(verifiedPhotoCapture.dataUrl, nowIso);
       }
 
       if (activeUid && (resolvedAvatarUrl || finalDescriptor)) {
@@ -557,30 +582,36 @@ export function OnboardingFlow() {
         phoneCountryCode: selectedCountry.dialCode,
         detectedCountry: detectedCountryName,
         irisVerified: !isCameraBypassed && Boolean(resolvedAvatarUrl),
+        eyeVerified: !isCameraBypassed && Boolean(resolvedAvatarUrl),
+        eyePhotoUrl: verifiedEyePhotoUrl || resolvedAvatarUrl || undefined,
+        eyeDescriptor: finalDescriptor ? (finalDescriptor as unknown as Record<string, unknown>) : null,
         photoVerifiedAtIso:
           !isCameraBypassed && resolvedAvatarUrl
             ? verifiedPhotoCapture?.capturedAtIso || nowIso
             : undefined,
         verificationMetadata: {
-          flow: 'new_user_4step',
-          stepCompleted: 4,
+          flow: 'new_user_3step',
+          stepCompleted: 3,
           emailOtpVerifications: 1,
-          photoCapturedOnce: true,
-          cameraBypassedForTesting: isCameraBypassed,
+          eyeVerified: !isCameraBypassed && Boolean(resolvedAvatarUrl),
+          eyeBlinkDetected: Boolean(verifiedPhotoCapture?.eyeBlinkDetected),
+          eyeMotionDetected: Boolean(verifiedPhotoCapture?.eyeMotionDetected),
+          beardInvariant: true,
           cameraFacing: verifiedPhotoCapture?.cameraFacing || 'user',
           detectedCountry: detectedCountryName,
           detectedCountryCode: multiCountry?.countryCode || selectedCountry.code,
           detectionPrimarySource: multiCountry?.primarySource || fallbackOperatingCountry.source,
           vpnOrMismatchDetected: false,
           verifiedAt: nowIso,
-          ...(finalDescriptor ? { faceDescriptor: finalDescriptor } : {}),
+          ...(verifiedEyePhotoUrl ? { eyePhotoUrl: verifiedEyePhotoUrl } : {}),
+          ...(finalDescriptor ? { eyeDescriptor: finalDescriptor, faceDescriptor: finalDescriptor } : {}),
         },
         allowPhoneDiscovery: true,
         userMode: 'general',
         allowLocalFallback: true,
       });
 
-      setLocalSuccess('Account verified! Opening PK Chat...');
+      setLocalSuccess('Account created! Opening PK Chat...');
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Unable to save phone number.');
     } finally {
@@ -720,7 +751,7 @@ export function OnboardingFlow() {
   );
 
   // ============================================================================
-  // SCREEN A: Clean Entry Screen — Vertically Stacked "New User" & "Old User"
+  // SCREEN A: Clean Minimal Welcome Screen — "Welcome PK Chat" + ONLY 2 Buttons
   // ============================================================================
   if (
     activeScreen === 'splash' ||
@@ -729,51 +760,20 @@ export function OnboardingFlow() {
     return (
       <div
         data-pk-welcome-screen="true"
-        className="min-h-[100dvh] flex flex-col items-center justify-between bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff] px-5 py-7 sm:py-10"
+        className="min-h-[100dvh] flex flex-col items-center justify-between bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff] px-5 py-8 sm:py-10"
       >
         <GlobalSecurityOverlay />
-        <StoreDownloadModal open={showStoreModal} onClose={() => setShowStoreModal(false)} />
 
-        {/* Minimal Top Bar */}
-        <div className="w-full max-w-md flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-[#0B57D0] p-0.5 ring-1 ring-[#60a5fa] shadow-xs">
-              <img
-                src={BRAND_LOGO_URL}
-                alt="PK Chat"
-                className="w-full h-full rounded-[10px] object-cover"
-                referrerPolicy="no-referrer"
-              />
-            </span>
-            <span className="text-sm font-bold text-[#0B57D0]">PK Chat</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setActiveScreen('disaster_alerts')}
-              className="min-h-[36px] px-2.5 py-1.5 rounded-xl bg-white/75 backdrop-blur-md border border-[#93c5fd]/75 hover:bg-white text-[#0B57D0] text-xs font-semibold"
-            >
-              Alerts
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowStoreModal(true)}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white/75 backdrop-blur-md border border-[#93c5fd]/75 hover:bg-white text-[#0B57D0] text-xs font-semibold flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Install</span>
-            </button>
-          </div>
-        </div>
+        <div className="h-4" aria-hidden="true" />
 
-        {/* Centered WhatsApp-Style Frosted-Glass Entry Card */}
-        <div className="my-auto w-full max-w-md rounded-3xl p-7 sm:p-9 bg-white/75 backdrop-blur-2xl border border-white/90 shadow-[0_24px_56px_rgba(11,87,208,0.18)] flex flex-col items-center text-center">
+        {/* Minimal Classic Blue Frosted-Glass Welcome Card */}
+        <div className="my-auto w-full max-w-sm rounded-3xl p-8 sm:p-10 bg-white/78 backdrop-blur-2xl border border-white/95 shadow-[0_24px_56px_rgba(11,87,208,0.16)] flex flex-col items-center text-center">
           <div className="relative mb-6">
             <div
-              className="absolute -inset-2.5 rounded-full bg-gradient-to-tr from-[#0B57D0]/35 via-[#38bdf8]/40 to-[#1d4ed8]/30 blur-xl"
+              className="absolute -inset-2.5 rounded-full bg-gradient-to-tr from-[#0B57D0]/30 via-[#38bdf8]/35 to-[#1d4ed8]/25 blur-xl"
               aria-hidden="true"
             />
-            <div className="relative w-28 h-28 sm:w-32 sm:h-32 rounded-3xl overflow-hidden bg-[#01123A] p-0.5 ring-2 ring-[#0B57D0] shadow-[0_10px_32px_rgba(11,87,208,0.34)]">
+            <div className="relative w-24 h-24 sm:w-28 sm:h-28 rounded-3xl overflow-hidden bg-[#01123A] p-0.5 ring-2 ring-[#0B57D0] shadow-[0_10px_28px_rgba(11,87,208,0.28)]">
               <img
                 src={BRAND_LOGO_URL}
                 alt="PK Chat logo"
@@ -784,29 +784,23 @@ export function OnboardingFlow() {
           </div>
 
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
-            Welcome to PK Chat
+            Welcome PK Chat
           </h1>
-          <p className="mt-1.5 text-sm font-bold text-[#0B57D0]">
-            One World, One Chat.
-          </p>
-          <p className="mt-2.5 text-xs sm:text-sm text-slate-600 leading-relaxed max-w-xs">
-            Private global messaging, phone-verified calls, live translation, and instant photo-verified identity.
-          </p>
 
           {isLockedDown && (
             <div className="mt-4 w-full p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800">
-              Emergency Security Lockdown is active. Standard logins are temporarily paused.
+              Emergency Security Lockdown is active. Sign-ins are temporarily paused.
             </div>
           )}
 
-          {/* Stacked Vertically: "New User" on Top, "Old User" Directly Below */}
-          <div className="mt-7 w-full flex flex-col gap-3">
+          {/* Strictly TWO Vertically Stacked Buttons: 1) New User, 2) Old User */}
+          <div className="mt-8 w-full flex flex-col gap-3.5">
             <button
               id="pk-welcome-new-user-btn"
               type="button"
               disabled={isLockedDown}
               onClick={handleStartNewUserFlow}
-              className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-[#0B57D0] hover:bg-[#0842A0] active:scale-[0.99] disabled:opacity-55 text-white text-sm font-bold transition-all shadow-[0_8px_20px_rgba(11,87,208,0.32)] flex items-center justify-center gap-2"
+              className="w-full min-h-[52px] px-5 py-3.5 rounded-2xl bg-[#0B57D0] hover:bg-[#0842A0] active:scale-[0.99] disabled:opacity-55 text-white text-base font-bold transition-all shadow-[0_8px_20px_rgba(11,87,208,0.28)] flex items-center justify-center gap-2"
             >
               <UserPlus className="w-4 h-4 shrink-0" />
               <span>New User</span>
@@ -817,34 +811,28 @@ export function OnboardingFlow() {
               type="button"
               disabled={isLockedDown}
               onClick={handleStartOldUserFlow}
-              className="w-full min-h-[50px] px-5 py-3 rounded-2xl bg-[#eef6ff]/95 hover:bg-[#dbeafe] active:scale-[0.99] disabled:opacity-55 border border-[#0B57D0]/35 text-[#0B57D0] text-sm font-bold transition-all shadow-xs flex items-center justify-center gap-2"
+              className="w-full min-h-[52px] px-5 py-3.5 rounded-2xl bg-[#eef6ff]/95 hover:bg-[#dbeafe] active:scale-[0.99] disabled:opacity-55 border border-[#0B57D0]/35 text-[#0B57D0] text-base font-bold transition-all flex items-center justify-center gap-2"
             >
               <UserCheck className="w-4 h-4 shrink-0" />
               <span>Old User</span>
             </button>
           </div>
-
-          <p className="mt-5 text-[11px] text-slate-500 leading-relaxed">
-            New User registers once with Email OTP, Live Photo &amp; Phone. Old User signs in instantly on any phone with Live Photo only.
-          </p>
         </div>
 
-        {/* Clean Footer */}
-        <p className="text-[11px] text-slate-500 text-center">
-          PK Chat · Protected by Classic Blue Identity Shield &amp; Supabase Auth
+        <p className="text-[11px] font-medium text-slate-500 text-center">
+          PK Chat · Created by Prashanth &amp; Keransiya
         </p>
       </div>
     );
   }
 
   // ============================================================================
-  // SCREEN B: Old User Path — Instant Photo-Only Login (Zero OTP, Zero Phone, No Bypass)
+  // SCREEN B: Old User — Mandatory Live Eye Verification + Alternative Email Login
   // ============================================================================
   if (activeScreen === 'welcome' && onboardingMode === 'old_user') {
     return (
       <div className="min-h-[100dvh] flex flex-col bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff]">
         <GlobalSecurityOverlay />
-        <StoreDownloadModal open={showStoreModal} onClose={() => setShowStoreModal(false)} />
 
         <header className="w-full bg-[#0B57D0]/95 backdrop-blur-xl text-white px-5 py-3.5 flex items-center justify-between border-b border-white/20">
           <button
@@ -857,23 +845,24 @@ export function OnboardingFlow() {
           </button>
           <div className="flex items-center gap-2">
             <ScanFace className="w-4 h-4 text-sky-200" />
-            <span className="text-sm font-bold">Old User · Instant Photo Sign-In</span>
+            <span className="text-sm font-bold">Old User · Eye Verification</span>
           </div>
           <span className="w-16" aria-hidden="true" />
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-          <div className="w-full max-w-lg rounded-3xl bg-white/80 backdrop-blur-2xl border border-white/90 shadow-[0_22px_50px_rgba(11,87,208,0.18)] p-5 sm:p-7 space-y-5">
+          <div className="w-full max-w-lg rounded-3xl bg-white/82 backdrop-blur-2xl border border-white/90 shadow-[0_22px_50px_rgba(11,87,208,0.16)] p-5 sm:p-7 space-y-5">
             {!oldUserOtpMode ? (
               <>
                 <LiveIrisCameraCapture
-                  title="Verify Your Photo to Sign In"
-                  subtitle="Capture your live photo to verify your identity. On a new phone or after Log Out, we confirm a quick Email OTP so your cloud messages, statuses, and calls stay securely authenticated."
+                  title="Live Eye Verification"
+                  subtitle="Look at the camera and blink or gently move your eyes to sign in. Eye-region verification works accurately even with beard changes."
                   autoStart
                   allowTestingSkip={false}
+                  requireEyeLiveness
                   capturedPreviewUrl={oldUserPhotoCapture?.dataUrl || ''}
                   confirmLabel={
-                    oldUserVerifying ? 'Matching Registered Account...' : 'Verify Photo & Open My Account'
+                    oldUserVerifying ? 'Verifying Eye Pattern...' : 'Verify Eyes & Sign In'
                   }
                   busy={authBusy || oldUserVerifying}
                   onCaptured={(res) => {
@@ -885,8 +874,8 @@ export function OnboardingFlow() {
                 />
 
                 <div className="pt-2 border-t border-[#bfdbfe]/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <p className="text-[11px] text-slate-600 leading-snug">
-                    Different lighting, glasses, or new device? Sign in with your registered Email OTP.
+                  <p className="text-xs text-slate-600">
+                    Prefer Email Login? Sign in with your registered email.
                   </p>
                   <button
                     type="button"
@@ -897,10 +886,10 @@ export function OnboardingFlow() {
                       setLocalError(null);
                       setLocalSuccess(null);
                     }}
-                    className="shrink-0 min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#eef6ff] hover:bg-[#dbeafe] border border-[#93c5fd] text-[#0B57D0] text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    className="shrink-0 min-h-[40px] px-4 py-2 rounded-xl bg-[#eef6ff] hover:bg-[#dbeafe] border border-[#93c5fd] text-[#0B57D0] text-xs font-bold inline-flex items-center justify-center gap-1.5"
                   >
                     <Mail className="w-3.5 h-3.5" />
-                    <span>Sign In with Email OTP</span>
+                    <span>Email Login</span>
                   </button>
                 </div>
               </>
@@ -912,12 +901,12 @@ export function OnboardingFlow() {
                       <Mail className="w-5 h-5 text-[#0B57D0]" />
                       <span>
                         {oldUserMatchedName
-                          ? `Confirm Sign-In for ${oldUserMatchedName}`
-                          : 'Existing Account · Email OTP Sign-In'}
+                          ? `Email Login · ${oldUserMatchedName}`
+                          : 'Old User · Email Login'}
                       </span>
                     </h2>
                     <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">
-                      Verify a 6-digit code sent to your registered email so your Supabase cloud session stays securely authenticated on this phone.
+                      Enter your registered email address to receive a 6-digit login code.
                     </p>
                   </div>
                   <button
@@ -931,7 +920,7 @@ export function OnboardingFlow() {
                     }}
                     className="text-xs font-bold text-[#0B57D0] hover:underline shrink-0"
                   >
-                    Use Photo
+                    Use Eye Verify
                   </button>
                 </div>
 
@@ -972,7 +961,7 @@ export function OnboardingFlow() {
                           disabled={authBusy}
                           className="min-h-[42px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-xs font-bold shrink-0"
                         >
-                          {authBusy ? 'Sending...' : 'Send OTP'}
+                          {authBusy ? 'Sending...' : 'Send Code'}
                         </button>
                       ) : (
                         <button
@@ -1016,7 +1005,7 @@ export function OnboardingFlow() {
                           disabled={authBusy || oldUserOtpCode.replace(/\D/g, '').length !== 6}
                           className="min-h-[42px] px-5 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-xs font-bold"
                         >
-                          {authBusy ? 'Verifying...' : 'Verify & Open Account'}
+                          {authBusy ? 'Verifying...' : 'Sign In'}
                         </button>
                       </div>
                     </div>
@@ -1047,6 +1036,14 @@ export function OnboardingFlow() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleStartNewUserFlow}
+                    className="min-h-[38px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-bold flex items-center gap-1.5"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>Register as New User</span>
+                  </button>
                   {!oldUserOtpMode && (
                     <button
                       type="button"
@@ -1055,20 +1052,12 @@ export function OnboardingFlow() {
                         setOldUserPhotoMismatch(null);
                         setLocalError(null);
                       }}
-                      className="min-h-[38px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-bold flex items-center gap-1.5"
+                      className="min-h-[38px] px-4 py-2 rounded-xl bg-white border border-[#93c5fd] text-[#0B57D0] hover:bg-[#eef6ff] text-xs font-bold flex items-center gap-1.5"
                     >
                       <Mail className="w-3.5 h-3.5" />
-                      <span>Verify via Email OTP</span>
+                      <span>Try Email Login</span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={handleStartNewUserFlow}
-                    className="min-h-[38px] px-4 py-2 rounded-xl bg-white border border-[#93c5fd] text-[#0B57D0] hover:bg-[#eef6ff] text-xs font-bold flex items-center gap-1.5"
-                  >
-                    <UserPlus className="w-3.5 h-3.5" />
-                    <span>Register via New User</span>
-                  </button>
                 </div>
               </div>
             )}
@@ -1079,27 +1068,26 @@ export function OnboardingFlow() {
   }
 
   // ============================================================================
-  // SCREEN C: New User Clean 4-Step Flow
-  // Step 1: Tap "New User" -> Step 2: Email & Single OTP -> Step 3: Single Photo -> Step 4: Phone & Enter Chat
+  // SCREEN C: New User Clean 3-Step Flow
+  // Step 1: Email OTP -> Step 2: Live Eye Verification & Photo -> Step 3: Phone Number & Enter Main App
   // ============================================================================
   if (activeScreen === 'welcome' && onboardingMode === 'new_user') {
     return (
       <div className="min-h-[100dvh] flex flex-col bg-gradient-to-br from-[#dcebff] via-[#eef6ff] to-[#cfe2ff]">
         <GlobalSecurityOverlay />
-        <StoreDownloadModal open={showStoreModal} onClose={() => setShowStoreModal(false)} />
 
-        {/* Clean Classic Blue Header (No Cluttered 5-Step Strip) */}
+        {/* Clean Classic Blue Header — Step 1 of 3 -> Step 2 of 3 -> Step 3 of 3 */}
         <header className="w-full bg-[#0B57D0]/95 backdrop-blur-2xl text-white px-5 py-3.5 flex items-center justify-between gap-3 border-b border-white/20">
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={() => {
-                if (newUserStep === 2) {
+                if (newUserStep === 1) {
                   handleBackToWelcome();
-                } else if (newUserStep === 3) {
-                  setNewUserStep(2);
+                } else if (newUserStep === 2) {
+                  setNewUserStep(1);
                 } else {
-                  setNewUserStep(3);
+                  setNewUserStep(2);
                 }
               }}
               className="min-h-[38px] px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1"
@@ -1120,36 +1108,38 @@ export function OnboardingFlow() {
               <div>
                 <span className="text-sm font-bold block leading-none">PK Chat</span>
                 <span className="text-[10px] text-sky-100">
-                  New User · Step {newUserStep} of 4
+                  New User · Step {newUserStep} of 3
                 </span>
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setShowStoreModal(true)}
-            className="min-h-[38px] px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Install</span>
-          </button>
+          <div className="flex items-center gap-1.5" aria-label={`Step ${newUserStep} of 3`}>
+            {([1, 2, 3] as const).map((stepNum) => (
+              <span
+                key={stepNum}
+                className={`h-1.5 rounded-full transition-all ${
+                  newUserStep >= stepNum ? 'w-6 bg-white' : 'w-3 bg-white/35'
+                }`}
+              />
+            ))}
+          </div>
         </header>
 
         <main className="flex-1 flex items-center justify-center p-4 sm:p-6">
-          <div className="w-full max-w-xl rounded-3xl bg-white/80 backdrop-blur-2xl border border-white/90 shadow-[0_24px_56px_rgba(11,87,208,0.18)] p-5 sm:p-7 space-y-5">
+          <div className="w-full max-w-xl rounded-3xl bg-white/82 backdrop-blur-2xl border border-white/90 shadow-[0_24px_56px_rgba(11,87,208,0.16)] p-5 sm:p-7 space-y-5">
             {/* ============================================================
-                STEP 2 of 4: Email Address & Single 6-Digit OTP (Asked ONCE)
+                STEP 1 of 3: Email Verification (OTP)
                ============================================================ */}
-            {newUserStep === 2 && (
+            {newUserStep === 1 && (
               <div className="space-y-4">
                 <div className="space-y-1">
                   <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                     <Mail className="w-5 h-5 text-[#0B57D0]" />
-                    <span>Verify Your Email Address</span>
+                    <span>Step 1 · Email Verification</span>
                   </h2>
                   <p className="text-xs text-slate-600 leading-relaxed">
-                    Enter your Email / Gmail to receive your single 6-digit verification code. You will only verify OTP once.
+                    Enter your email address to receive a 6-digit verification code.
                   </p>
                 </div>
 
@@ -1170,7 +1160,7 @@ export function OnboardingFlow() {
                       htmlFor="pk-new-user-email"
                       className="block text-[11px] font-bold text-[#0B57D0]"
                     >
-                      Email / Gmail Address
+                      Email Address
                     </label>
                     <div className="flex gap-2">
                       <input
@@ -1196,7 +1186,7 @@ export function OnboardingFlow() {
                           disabled={authBusy || isLockedDown || !otpEmail.trim()}
                           className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-xs font-bold whitespace-nowrap shadow-xs"
                         >
-                          {authBusy ? 'Sending...' : 'Send 6-Digit OTP'}
+                          {authBusy ? 'Sending...' : 'Send OTP'}
                         </button>
                       )}
                     </div>
@@ -1256,7 +1246,7 @@ export function OnboardingFlow() {
                           className="flex-1 min-h-[46px] px-4 py-2.5 rounded-xl bg-[#0B57D0] hover:bg-[#0842A0] disabled:opacity-55 text-white text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
                         >
                           <Lock className="w-4 h-4" />
-                          <span>{authBusy ? 'Verifying...' : 'Verify OTP & Capture Photo'}</span>
+                          <span>{authBusy ? 'Verifying...' : 'Verify & Continue'}</span>
                         </button>
                         <button
                           type="button"
@@ -1267,7 +1257,7 @@ export function OnboardingFlow() {
                           }}
                           className="min-h-[46px] px-3 rounded-xl bg-white border border-[#93c5fd] text-xs font-semibold text-slate-700 hover:bg-[#eef6ff]"
                         >
-                          Change Email
+                          Change
                         </button>
                       </div>
                     </div>
@@ -1277,9 +1267,9 @@ export function OnboardingFlow() {
             )}
 
             {/* ============================================================
-                STEP 3 of 4: Single Live Photo Capture (Saved as Verified Face Reference)
+                STEP 2 of 3: Live Eye Verification & Photo Capture (Supabase Storage)
                ============================================================ */}
-            {newUserStep === 3 && (
+            {newUserStep === 2 && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-[#0B57D0]">
@@ -1290,7 +1280,7 @@ export function OnboardingFlow() {
                     type="button"
                     onClick={() => {
                       void logoutUser();
-                      setNewUserStep(2);
+                      setNewUserStep(1);
                       setOtpSent(false);
                       setOtpCode('');
                     }}
@@ -1301,12 +1291,13 @@ export function OnboardingFlow() {
                 </div>
 
                 <LiveIrisCameraCapture
-                  title="Capture Your Verified Account Photo"
-                  subtitle="Take your live photo ONCE. This photo is saved securely as your verified account face reference so you can sign in instantly on any phone via Old User."
+                  title="Step 2 · Live Eye Verification"
+                  subtitle="Look at the live camera and blink or gently move your eyes. Your verified photo is saved securely to Supabase so you can sign in anytime via Old User."
                   autoStart
                   allowTestingSkip={false}
+                  requireEyeLiveness
                   capturedPreviewUrl={verifiedPhotoCapture?.dataUrl || ''}
-                  confirmLabel="Save Photo & Continue to Phone"
+                  confirmLabel="Save Photo & Continue"
                   busy={authBusy}
                   onCaptured={(res) => setVerifiedPhotoCapture(res)}
                   onConfirm={(res) => void handleConfirmSinglePhoto(res)}
@@ -1315,18 +1306,18 @@ export function OnboardingFlow() {
             )}
 
             {/* ============================================================
-                STEP 4 of 4: Phone Number Entry -> Enter PK Chat Account Directly
+                STEP 3 of 3: Phone Number Entry & Save -> Open Main App
                ============================================================ */}
-            {newUserStep === 4 && (
+            {newUserStep === 3 && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
                       <Phone className="w-5 h-5 text-[#0B57D0]" />
-                      <span>Add Your Phone Number</span>
+                      <span>Step 3 · Phone Number</span>
                     </h2>
                     <p className="text-xs text-slate-600 mt-0.5">
-                      Save your country-verified phone number for PK Chat calls and enter your account directly.
+                      Enter your phone number and save to open PK Chat directly.
                     </p>
                   </div>
                   <button

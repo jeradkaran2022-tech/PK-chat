@@ -239,7 +239,7 @@ export function SafetyAndDisasterView() {
   };
 
   const [hazardFilter, setHazardFilter] = useState<
-    'all' | 'earthquake' | 'tsunami' | 'flood' | 'severe_weather' | 'virus_outbreak' | 'medical_emergency'
+    'all' | 'earthquake' | 'tsunami' | 'flood' | 'cyclone' | 'severe_weather' | 'virus_outbreak' | 'medical_emergency'
   >('all');
   const [refreshingDisasters, setRefreshingDisasters] = useState(false);
   const [safetyError, setSafetyError] = useState<string | null>(null);
@@ -1215,44 +1215,25 @@ export function SafetyAndDisasterView() {
     );
   }
 
-  // Screen 18: Official Disaster, Hospital & Epidemic (Corona) Alerts Screen
-  const visibleDisasters = disasterAlerts.filter((d) => {
-    if (hazardFilter === 'all') return true;
-    const textBlob = `${d.title || ''} ${d.shelterAdvice || ''} ${d.officialSource || ''}`.toLowerCase();
-    if (hazardFilter === 'virus_outbreak') {
-      return (
-        d.hazardType === 'virus_outbreak' ||
-        /\b(virus|corona|covid|pandemic|epidemic|outbreak|dengue|influenza|flu|mpox|ebola|sars|mers)\b/i.test(textBlob)
-      );
-    }
-    if (hazardFilter === 'medical_emergency') {
-      return (
-        d.hazardType === 'medical_emergency' ||
-        d.hazardType === 'health_alert' ||
-        /\b(hospital|medical|health|who\b|cdc\b|clinical|quarantine|vaccine)\b/i.test(textBlob)
-      );
-    }
-    return d.hazardType === hazardFilter;
-  });
-
+  // Screen 18: Unified Global Verified Official Government Disaster & Weather Bulletins
   return (
     <div className="p-4 lg:p-8 space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
-            {t('alerts.title', 'Verified Official Disaster, Hospital & Epidemic Alerts')}
+            {t('alerts.title', 'Official Government Disaster & Weather Bulletins')}
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
             {t(
               'alerts.subtitle',
-              'Live feeds from USGS Earthquakes, NOAA NWS, NASA EONET, and WHO Disease Outbreak / Hospital & Corona Safety — verified via PK Chat Master Core.'
+              'Verified official national weather and disaster CAP bulletins for your current country and GPS location (including meteo.gov.lk, dmc.gov.lk, GDACS, USGS, NOAA, MeteoAlarm, JMA, BMKG & WHO). Social media and unverified sources are strictly blocked.'
             )}
           </p>
         </div>
         <button
           onClick={async () => {
             setRefreshingDisasters(true);
-            await refreshDisasterAlerts();
+            await refreshDisasterAlerts(true);
             setRefreshingDisasters(false);
           }}
           className="px-4 py-2.5 rounded-xl bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold flex items-center gap-2 self-start whitespace-nowrap"
@@ -1262,17 +1243,18 @@ export function SafetyAndDisasterView() {
         </button>
       </div>
 
-      {/* Hazard, Hospital & Epidemic (Corona) Filter Tabs */}
+      {/* Hazard Category Filter Tabs */}
       <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-[#cdeaff]/80 dark:bg-slate-800 border border-[#7dd3fc]/70 backdrop-blur-xl rounded-xl">
         {(
           [
-            { id: 'all', label: 'All Alerts' },
-            { id: 'virus_outbreak', label: 'Epidemic / Corona' },
-            { id: 'medical_emergency', label: 'Hospital & Medical' },
+            { id: 'all', label: 'All Bulletins' },
+            { id: 'severe_weather', label: 'Severe Weather' },
+            { id: 'flood', label: 'Floods' },
+            { id: 'cyclone', label: 'Cyclones' },
             { id: 'earthquake', label: 'Earthquakes' },
             { id: 'tsunami', label: 'Tsunamis' },
-            { id: 'flood', label: 'Floods' },
-            { id: 'severe_weather', label: 'Severe Weather' },
+            { id: 'virus_outbreak', label: 'Epidemic' },
+            { id: 'medical_emergency', label: 'Health' },
           ] as const
         ).map((tab) => (
           <button
@@ -1289,83 +1271,24 @@ export function SafetyAndDisasterView() {
         ))}
       </div>
 
-      {disasterFeedErrors.length > 0 && (
-        <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-xs text-amber-800 dark:text-amber-200">
-          Feed status note: {disasterFeedErrors.join(' · ')}
-        </div>
-      )}
+      {/* Unified Official Government Bulletins — Displays NOTHING when no active official bulletin matches the user's location */}
+      <MessengerDisasterAlerts
+        variant="chat_message"
+        maxVisible={20}
+        hazardFilter={hazardFilter}
+        onShareLiveLocation={() => setWazeNavOpen(true)}
+        onOpenSos={() => setActiveScreen('sos_emergency')}
+      />
 
-      <MessengerDisasterAlerts variant="chat_message" maxVisible={4} />
-
-      <div className="grid md:grid-cols-2 gap-4">
-        {visibleDisasters.length === 0 ? (
-          <div className="col-span-2 p-8 rounded-2xl bg-[#e3f3ff]/78 dark:bg-slate-900 backdrop-blur-2xl border border-[#7dd3fc]/75 dark:border-slate-800 text-center text-sm text-slate-600">
-            No active official alerts in this category from connected government agencies right now.
-          </div>
-        ) : (
-          visibleDisasters.map((alert) => {
-            const loc = localizeRedAlert(
-              alert,
-              userProfile?.preferredLanguage || appLanguage || 'en',
-              consentedLocation?.country || userProfile?.country
-            );
-            return (
-              <div
-                key={alert.alertId}
-                className={`p-5 rounded-2xl border space-y-2.5 backdrop-blur-2xl ${
-                  loc.isRedAlert
-                    ? 'bg-gradient-to-br from-rose-100/90 via-[#e8f4ff]/90 to-red-100/85 dark:from-rose-950/60 dark:via-slate-900 dark:to-red-950/50 border-rose-400 dark:border-rose-700 shadow-md'
-                    : 'bg-[#e3f3ff]/78 dark:bg-slate-900 border-[#7dd3fc]/75 dark:border-slate-800'
-                }`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full font-extrabold uppercase text-[11px] ${
-                      loc.isRedAlert
-                        ? 'bg-rose-600 text-white'
-                        : 'bg-sky-100 dark:bg-sky-950 text-[#0284c7] dark:text-[#38bdf8]'
-                    }`}
-                  >
-                    {loc.redAlertBadge}
-                  </span>
-                  <span className="capitalize text-slate-500 dark:text-slate-400 font-semibold">
-                    {loc.hazardLabel} · {alert.status}
-                  </span>
-                </div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  {loc.localizedTitle}
-                </h3>
-                <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
-                  {loc.localizedAdvice}
-                </p>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Area: {loc.areaLabel}
-                  {typeof loc.distanceKm === 'number' ? ` (${loc.distanceKm.toFixed(0)} km away)` : ''}
-                </p>
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                  <span className="font-semibold text-[#0284c7] dark:text-[#38bdf8]">
-                    ✓ {loc.agencyLabel}
-                  </span>
-                  <span className="font-mono tabular-nums shrink-0">
-                    {new Date(alert.issuedAt).toLocaleString()}
-                  </span>
-                </div>
-                {alert.sourceUrl && (
-                  <a
-                    href={alert.sourceUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-[#0284c7] dark:text-[#38bdf8] hover:underline"
-                  >
-                    <span>Verify at Official Government Agency</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
-                )}
-              </div>
-            );
-          })
-        )}
-      </div>
+      <WazeNavigationModal
+        open={wazeNavOpen}
+        onClose={() => setWazeNavOpen(false)}
+        initialLat={consentedLocation?.latitude}
+        initialLng={consentedLocation?.longitude}
+        initialMode="live_8h"
+        userId={userProfile?.uid}
+        userName={userProfile?.fullName}
+      />
     </div>
   );
 }

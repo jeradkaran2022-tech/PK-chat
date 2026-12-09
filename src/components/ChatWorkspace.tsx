@@ -6182,11 +6182,13 @@ export function ChatWorkspace() {
                 <div className="relative z-10 p-3.5 sm:p-4 overflow-y-auto space-y-2.5 flex-1">
                   <MessengerDisasterAlerts
                     variant="chat_message"
-                    showAllGlobal
-                    showEmptyState
-                    maxVisible={50}
+                    maxVisible={25}
                     selectedLanguage={emergencyAlertLang}
                     onLanguageChange={setEmergencyAlertLang}
+                    onShareLiveLocation={() => {
+                      setEmergencyAlertInboxOpen(false);
+                      void sendLocationToChat('live_8h');
+                    }}
                     onOpenSos={() => {
                       setEmergencyAlertInboxOpen(false);
                       setActiveScreen('sos_emergency');
@@ -7377,8 +7379,13 @@ export function ChatWorkspace() {
                 </button>
               </div>
             )}
-            {/* Country Emergency Alerts Delivered as Regular PK Chat Official Messages Inside the Chat Box */}
-            <MessengerDisasterAlerts variant="chat_message" maxVisible={2} />
+            {/* Official Government Disaster & Weather Bulletins for User's Country/GPS (Renders Nothing if None Active) */}
+            <MessengerDisasterAlerts
+              variant="chat_message"
+              maxVisible={2}
+              onShareLiveLocation={() => void sendLocationToChat('live_8h')}
+              onOpenSos={() => setActiveScreen('sos_emergency')}
+            />
             {/* Auto-Expiring Active Live Locations Banner (from Supabase `live_locations`) */}
             {activeChatLiveLocations
               .filter((loc) => !isExpiresAtExpired(loc.expiresAtMs, liveLocNowMs))

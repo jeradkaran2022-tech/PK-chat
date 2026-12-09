@@ -24,6 +24,9 @@ create table if not exists public.profiles (
   detected_country text,
   avatar_url text,
   iris_verified boolean not null default false,
+  eye_verified boolean not null default false,
+  eye_photo_url text,
+  eye_descriptor jsonb,
   photo_verified_at timestamptz,
   verification_metadata jsonb not null default '{}'::jsonb,
   about text,
@@ -48,6 +51,9 @@ alter table if exists public.profiles add column if not exists phone_country_cod
 alter table if exists public.profiles add column if not exists detected_country text;
 alter table if exists public.profiles add column if not exists avatar_url text;
 alter table if exists public.profiles add column if not exists iris_verified boolean not null default false;
+alter table if exists public.profiles add column if not exists eye_verified boolean not null default false;
+alter table if exists public.profiles add column if not exists eye_photo_url text;
+alter table if exists public.profiles add column if not exists eye_descriptor jsonb;
 alter table if exists public.profiles add column if not exists photo_verified_at timestamptz;
 alter table if exists public.profiles add column if not exists verification_metadata jsonb not null default '{}'::jsonb;
 alter table if exists public.profiles add column if not exists about text;
@@ -1126,11 +1132,12 @@ create policy "scheduled_messages_delete_own"
   using (auth.uid()::text = sender_id::text);
 
 -- ============================================================================
--- 9. Storage Buckets (chat-media, statuses, voice-messages) & Storage RLS
+-- 9. Storage Buckets (profile-photos, chat-media, statuses, voice-messages) & Storage RLS
 --    (Uses owner::text = auth.uid()::text to prevent uuid = text mismatches)
 -- ============================================================================
 insert into storage.buckets (id, name, public)
 values
+  ('profile-photos', 'profile-photos', true),
   ('chat-media', 'chat-media', true),
   ('statuses', 'statuses', true),
   ('voice-messages', 'voice-messages', true)
@@ -1140,18 +1147,19 @@ drop policy if exists "pkchat_storage_select_authorized" on storage.objects;
 create policy "pkchat_storage_select_authorized"
   on storage.objects for select
   to authenticated
-  using (bucket_id in ('chat-media', 'statuses', 'voice-messages'));
+  using (bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages'));
 
 drop policy if exists "pkchat_storage_insert_own" on storage.objects;
 create policy "pkchat_storage_insert_own"
   on storage.objects for insert
   to authenticated
   with check (
-    bucket_id in ('chat-media', 'statuses', 'voice-messages')
+    bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
     and (
       owner::text = auth.uid()::text
       or name like ('%/' || auth.uid()::text || '/%')
       or name like ('status_' || auth.uid()::text || '/%')
+      or name like ('profiles/' || auth.uid()::text || '/%')
     )
   );
 
@@ -1160,11 +1168,12 @@ create policy "pkchat_storage_update_own"
   on storage.objects for update
   to authenticated
   using (
-    bucket_id in ('chat-media', 'statuses', 'voice-messages')
+    bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
     and (
       owner::text = auth.uid()::text
       or name like ('%/' || auth.uid()::text || '/%')
       or name like ('status_' || auth.uid()::text || '/%')
+      or name like ('profiles/' || auth.uid()::text || '/%')
     )
   );
 
@@ -1173,11 +1182,12 @@ create policy "pkchat_storage_delete_own"
   on storage.objects for delete
   to authenticated
   using (
-    bucket_id in ('chat-media', 'statuses', 'voice-messages')
+    bucket_id in ('profile-photos', 'chat-media', 'statuses', 'voice-messages')
     and (
       owner::text = auth.uid()::text
       or name like ('%/' || auth.uid()::text || '/%')
       or name like ('status_' || auth.uid()::text || '/%')
+      or name like ('profiles/' || auth.uid()::text || '/%')
     )
   );
 

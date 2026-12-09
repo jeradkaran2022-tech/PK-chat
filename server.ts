@@ -34,8 +34,14 @@ import {
   detectExplicitSexualContent,
   inspectAttachmentForMalware,
   inspectMagicBytesBuffer,
+  isAuthenticOfficialBulletin,
+  isSafeOfficialGovHref,
   isVerifiedOfficialDisasterAgency,
 } from './src/lib/securityShield';
+import {
+  OFFICIAL_GLOBAL_SOURCES_LIST,
+  fetchAllOfficialGovernmentFeeds,
+} from './src/lib/globalOfficialBulletins';
 import type {
   AdFulfillmentRequest,
   AdFulfillmentType,
@@ -3008,12 +3014,15 @@ async function startServer() {
     'GDACS Official Disaster Feed',
     'Disaster Management Centre (Sri Lanka)',
     'Department of Meteorology (Sri Lanka)',
+    'National Building Research Organisation (Sri Lanka)',
     'National Disaster Management Authority (India)',
     'India Meteorological Department',
     'Japan Meteorological Agency',
     'BMKG Indonesia',
     'UK Met Office',
     'Bureau of Meteorology (Australia)',
+    'Environment and Climate Change Canada',
+    'MeteoAlarm (EUMETNET Official National Weather Services)',
   ]);
   interface MasterCoreVaultAlert {
     alertId: string;
@@ -3057,6 +3066,8 @@ async function startServer() {
 
   let masterCoreStrictManualHold = false;
   let rejectedUnofficialAlertsCount = 0;
+  let lastGlobalDisasterIngestAtMs = 0;
+  let lastGlobalDisasterFeedErrors: string[] = [];
   const masterCoreAlertVault = new Map<string, MasterCoreVaultAlert>();
   const DISASTER_VAULT_PERSIST_PATH = path.join(PKCHAT_DATA_DIR, 'disaster-vault.json');
 
@@ -3079,6 +3090,13 @@ async function startServer() {
       for (const item of parsed.alerts) {
         if (!item?.alertId || masterCoreAlertVault.has(item.alertId)) continue;
         if (item.expiresAt && Date.parse(item.expiresAt) <= nowMs) continue;
+        const authCheck = isAuthenticOfficialBulletin({
+          title: item.title,
+          description: item.evacuationInstructions || item.shelterAdvice || '',
+          officialSource: item.officialSource,
+          sourceUrl: item.sourceUrl,
+        });
+        if (!authCheck.authentic && item.routingStage === 'VERIFIED_DISPATCHED') continue;
         masterCoreAlertVault.set(item.alertId, item);
       }
     }
@@ -3111,6 +3129,185 @@ async function startServer() {
       .slice(0, 24);
   }
 
+  function decodeXmlEntities(raw: string): string {
+    return raw
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function extractXmlTag(block: string, tagName: string): string {
+    const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, 'i');
+    const m = block.match(regex);
+    return m ? decodeXmlEntities(m[1]) : '';
+  }
+
+  function extractXmlAttr(block: string, tagName: string, attrName: string): string {
+    const escapedTag = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedAttr = attrName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`<${escapedTag}[^>]*\\s${escapedAttr}=["']([^"']+)["'][^>]*>`, 'i');
+    const m = block.match(regex);
+    return m ? decodeXmlEntities(m[1]) : '';
+  }
+
+  function classifyOfficialHazardType(text: string): MasterCoreVaultAlert['hazardType'] {
+    const lower = text.toLowerCase();
+    if (/\b(tsunami|tidal\s*wave)\b/.test(lower)) return 'tsunami';
+    if (/\b(earthquake|seismic|tremor|quake|gempa)\b/.test(lower)) return 'earthquake';
+    if (/\b(cyclone|hurricane|typhoon|tropical\s*storm|depression)\b/.test(lower)) return 'cyclone';
+    if (/\b(landslide|mudslide|earth\s*slip|slope)\b/.test(lower)) return 'landslide';
+    if (/\b(flood|inundation|river\s*level|flash\s*flood|overflow)\b/.test(lower)) return 'flood';
+    if (/\b(wildfire|bushfire|forest\s*fire)\b/.test(lower)) return 'wildfire';
+    if (/\b(virus|covid|corona|ebola|marburg|mpox|dengue|influenza|nipah|cholera|outbreak)\b/.test(lower)) {
+      return 'virus_outbreak';
+    }
+    if (/\b(medical|health|epidemic|hospital|ministry\s*of\s*health)\b/.test(lower)) {
+      return 'medical_emergency';
+    }
+    return 'severe_weather';
+  }
+
+  const SRI_LANKA_DISTRICTS = [
+    'Colombo', 'Gampaha', 'Kalutara', 'Kandy', 'Matale', 'Nuwara Eliya',
+    'Galle', 'Matara', 'Hambantota', 'Jaffna', 'Kilinochchi', 'Mannar',
+    'Vavuniya', 'Mullaitivu', 'Batticaloa', 'Ampara', 'Trincomalee',
+    'Kurunegala', 'Puttalam', 'Anuradhapura', 'Polonnaruwa', 'Badulla',
+    'Monaragala', 'Ratnapura', 'Kegalle',
+  ];
+
+  const COUNTRY_CODE_ALIASES: Record<string, string[]> = {
+    LK: ['sri lanka', 'lk', 'lka', 'ceylon'],
+    IN: ['india', 'in', 'ind'],
+    US: ['united states', 'united states of america', 'usa', 'us'],
+    GB: ['united kingdom', 'uk', 'gb', 'great britain', 'england', 'scotland', 'wales', 'northern ireland'],
+    AU: ['australia', 'au', 'aus'],
+    CA: ['canada', 'ca', 'can'],
+    JP: ['japan', 'jp', 'jpn'],
+    ID: ['indonesia', 'id', 'idn'],
+    SG: ['singapore', 'sg', 'sgp'],
+    MY: ['malaysia', 'my', 'mys'],
+    AE: ['united arab emirates', 'uae', 'ae', 'dubai', 'abu dhabi'],
+    FR: ['france', 'fr', 'fra'],
+    DE: ['germany', 'de', 'deu', 'deutschland'],
+    IT: ['italy', 'it', 'ita', 'italia'],
+    ES: ['spain', 'es', 'esp', 'espana', 'españa'],
+    NZ: ['new zealand', 'nz', 'nzl'],
+    PH: ['philippines', 'ph', 'phl'],
+    TH: ['thailand', 'th', 'tha'],
+    BD: ['bangladesh', 'bd', 'bgd'],
+    PK: ['pakistan', 'pk', 'pak'],
+    ZA: ['south africa', 'za', 'zaf'],
+    KR: ['south korea', 'korea', 'kr', 'kor'],
+    TW: ['taiwan', 'tw', 'twn'],
+    CN: ['china', 'cn', 'chn'],
+    MX: ['mexico', 'mx', 'mex'],
+    BR: ['brazil', 'br', 'bra'],
+    AR: ['argentina', 'ar', 'arg'],
+    IE: ['ireland', 'ie', 'irl'],
+    NL: ['netherlands', 'nl', 'nld', 'holland'],
+    CH: ['switzerland', 'ch', 'che'],
+    AT: ['austria', 'at', 'aut'],
+    BE: ['belgium', 'be', 'bel'],
+    SE: ['sweden', 'se', 'swe'],
+    NO: ['norway', 'no', 'nor'],
+    FI: ['finland', 'fi', 'fin'],
+    PL: ['poland', 'pl', 'pol'],
+    GR: ['greece', 'gr', 'grc'],
+    PT: ['portugal', 'pt', 'prt'],
+    QA: ['qatar', 'qa', 'qat'],
+    SA: ['saudi arabia', 'sa', 'sau'],
+    OM: ['oman', 'om', 'omn'],
+    KW: ['kuwait', 'kw', 'kwt'],
+  };
+
+  function resolveCountryTokens(country?: string, countryCode?: string): string[] {
+    const tokens = new Set<string>();
+    const cleanCountry = (country || '').trim().toLowerCase();
+    const cleanCode = (countryCode || '').trim().toUpperCase();
+    if (cleanCountry) tokens.add(cleanCountry);
+    if (cleanCode) tokens.add(cleanCode.toLowerCase());
+    if (cleanCode && COUNTRY_CODE_ALIASES[cleanCode]) {
+      COUNTRY_CODE_ALIASES[cleanCode].forEach((a) => tokens.add(a));
+    }
+    if (cleanCountry) {
+      for (const [code, aliases] of Object.entries(COUNTRY_CODE_ALIASES)) {
+        if (aliases.includes(cleanCountry)) {
+          tokens.add(code.toLowerCase());
+          aliases.forEach((a) => tokens.add(a));
+        }
+      }
+    }
+    return Array.from(tokens).filter((t) => t.length >= 2);
+  }
+
+  function alertMatchesUserLocation(
+    rec: MasterCoreVaultAlert,
+    params: {
+      userLat: number;
+      userLng: number;
+      userCountry: string;
+      userCountryCode: string;
+      userDistrict: string;
+    }
+  ): { matched: boolean; distanceKm?: number } {
+    const hasCoords =
+      Number.isFinite(params.userLat) &&
+      Number.isFinite(params.userLng) &&
+      isValidHardenedServerGps(params.userLat, params.userLng);
+
+    const distanceKm =
+      hasCoords && typeof rec.latitude === 'number' && typeof rec.longitude === 'number'
+        ? haversineDistanceKm(params.userLat, params.userLng, rec.latitude, rec.longitude)
+        : undefined;
+
+    // 1. Direct GPS proximity match (within 450 km for physical disasters/weather bulletins)
+    if (typeof distanceKm === 'number' && distanceKm <= 450) {
+      return { matched: true, distanceKm };
+    }
+
+    // 2. Country / ISO code / District match
+    const countryTokens = resolveCountryTokens(params.userCountry, params.userCountryCode);
+    const districtClean = params.userDistrict.trim().toLowerCase();
+    const recCountryLower = (rec.country || '').trim().toLowerCase();
+    const recRegionLower = (rec.regionCode || '').trim().toLowerCase();
+    const recLocationLower = (rec.location || '').trim().toLowerCase();
+    const recTitleLower = (rec.title || '').trim().toLowerCase();
+    const recSourceLower = (rec.officialSource || '').trim().toLowerCase();
+
+    if (districtClean.length >= 3 && (recLocationLower.includes(districtClean) || recTitleLower.includes(districtClean))) {
+      return { matched: true, distanceKm };
+    }
+
+    for (const token of countryTokens) {
+      if (token.length === 2) {
+        if (recRegionLower === token) {
+          return { matched: true, distanceKm };
+        }
+        continue;
+      }
+      const wordRe = new RegExp(`\\b${token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+      if (
+        recCountryLower === token ||
+        wordRe.test(recCountryLower) ||
+        wordRe.test(recLocationLower) ||
+        wordRe.test(recTitleLower) ||
+        wordRe.test(recSourceLower)
+      ) {
+        return { matched: true, distanceKm };
+      }
+    }
+
+    return { matched: false, distanceKm };
+  }
+
   function routeAlertToMasterAdminCore(
     input: {
       alertId: string;
@@ -3135,8 +3332,8 @@ async function startServer() {
     const cleanAlertId = String(input.alertId || `core_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
     const titleFilter = sanitizeVoiceAndSubtitleText(String(input.title || 'Hazard Alert'));
     const locationFilter = sanitizeVoiceAndSubtitleText(String(input.location || 'Regional Watch Area'));
-    const cleanTitle = titleFilter.safe ? titleFilter.sanitized.slice(0, 160) : 'Blocked Unsanitized Alert';
-    const cleanLocation = locationFilter.safe ? locationFilter.sanitized.slice(0, 160) : 'Restricted Coordinate';
+    const cleanTitle = titleFilter.safe ? titleFilter.sanitized.slice(0, 220) : 'Blocked Unsanitized Alert';
+    const cleanLocation = locationFilter.safe ? locationFilter.sanitized.slice(0, 200) : 'Restricted Coordinate';
     const hasCoords =
       typeof input.latitude === 'number' &&
       typeof input.longitude === 'number' &&
@@ -3147,11 +3344,23 @@ async function startServer() {
       return existing;
     }
 
+    const bulletinCheck = isAuthenticOfficialBulletin({
+      title: cleanTitle,
+      description: input.evacuationInstructions || input.shelterAdvice || '',
+      officialSource: input.officialSource,
+      sourceUrl: input.sourceUrl,
+    });
     const agencyCheck = isVerifiedOfficialDisasterAgency(input.officialSource, input.sourceUrl);
-    const trustedAgency = OFFICIAL_TRUSTED_AGENCIES.has(input.officialSource) && agencyCheck.verified;
+    const trustedAgency =
+      bulletinCheck.authentic &&
+      agencyCheck.verified &&
+      (OFFICIAL_TRUSTED_AGENCIES.has(input.officialSource) || isSafeOfficialGovHref(input.sourceUrl));
+
     const isRejectedSocialOrFake =
-      !agencyCheck.verified &&
-      /\b(blocked|rumor|social|unofficial|non-government|malformed)\b/i.test(agencyCheck.reason);
+      !bulletinCheck.authentic &&
+      /\b(blocked|rumor|social|unofficial|non-government|malformed|dummy|placeholder|sample|blog)\b/i.test(
+        bulletinCheck.reason
+      );
 
     if (isRejectedSocialOrFake && !options?.forceHoldInVault) {
       rejectedUnofficialAlertsCount += 1;
@@ -3199,15 +3408,15 @@ async function startServer() {
       hazardType: input.hazardType,
       title: cleanTitle,
       officialSource: String(input.officialSource || 'Unverified Feed').slice(0, 120),
-      sourceUrl: String(input.sourceUrl || '').slice(0, 512),
+      sourceUrl: isSafeOfficialGovHref(input.sourceUrl) ? String(input.sourceUrl).slice(0, 512) : '',
       location: cleanLocation,
       country: input.country ? String(input.country).slice(0, 80) : undefined,
       regionCode: String(input.regionCode || existing?.regionCode || 'GLOBAL').trim().toUpperCase().slice(0, 32),
       latitude: hasCoords ? input.latitude : undefined,
       longitude: hasCoords ? input.longitude : undefined,
       expiresAt: input.expiresAt,
-      shelterAdvice: input.shelterAdvice ? String(input.shelterAdvice).slice(0, 500) : undefined,
-      evacuationInstructions: input.evacuationInstructions ? String(input.evacuationInstructions).slice(0, 500) : undefined,
+      shelterAdvice: input.shelterAdvice ? String(input.shelterAdvice).slice(0, 600) : undefined,
+      evacuationInstructions: input.evacuationInstructions ? String(input.evacuationInstructions).slice(0, 600) : undefined,
       severity: input.severity,
       issuedAt: input.issuedAt || nowTimestamp,
       status: input.status || 'active',
@@ -3267,278 +3476,28 @@ async function startServer() {
 
   async function ingestGlobalDisasterFeedsIntoMasterCore(options?: {
     forceHoldInVault?: boolean;
+    forceRefresh?: boolean;
   }): Promise<{
     routedRecords: MasterCoreVaultAlert[];
     feedErrors: string[];
   }> {
-    const routedRecords: MasterCoreVaultAlert[] = [];
-    const feedErrors: string[] = [];
-
-    // Feed 1: USGS Earthquake Hazards Program
-    try {
-      const usgsRes = await fetch(
-        'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/4.5_day.geojson',
-        { signal: AbortSignal.timeout(6000) }
-      );
-      if (usgsRes.ok) {
-        const data = (await usgsRes.json()) as {
-          features?: Array<{
-            id: string;
-            geometry?: { coordinates?: [number, number, number?] };
-            properties: {
-              title: string;
-              place: string;
-              time: number;
-              mag: number;
-              tsunami: number;
-              url: string;
-              status: string;
-            };
-          }>;
-        };
-        for (const f of (data.features || []).slice(0, 10)) {
-          const p = f.properties;
-          const coords = f.geometry?.coordinates;
-          const qLng = Array.isArray(coords) ? coords[0] : undefined;
-          const qLat = Array.isArray(coords) ? coords[1] : undefined;
-          const isTsunami = p.tsunami === 1;
-          routedRecords.push(
-            routeAlertToMasterAdminCore(
-              {
-                alertId: `usgs_${f.id}`,
-                hazardType: isTsunami ? 'tsunami' : 'earthquake',
-                title: p.title || `M${p.mag} Earthquake`,
-                officialSource: 'USGS Earthquake Hazards Program',
-                sourceUrl: p.url || 'https://earthquake.usgs.gov/',
-                location: p.place || 'Global Seismic Region',
-                regionCode: 'GLOBAL',
-                latitude: qLat,
-                longitude: qLng,
-                shelterAdvice: isTsunami
-                  ? 'Move immediately inland and to higher ground above 30m elevation away from coastal inlets.'
-                  : 'Drop, Cover, and Hold On during shaking; inspect utilities before re-entering damaged buildings.',
-                severity: p.mag >= 6.5 ? 'extreme' : p.mag >= 5.5 ? 'warning' : 'advisory',
-                issuedAt: new Date(p.time || Date.now()).toISOString(),
-                status: 'active',
-              },
-              options
-            )
-          );
-        }
-      } else {
-        feedErrors.push(`USGS returned HTTP ${usgsRes.status}`);
-      }
-    } catch (err) {
-      feedErrors.push(`USGS feed unavailable: ${err instanceof Error ? err.message : 'network error'}`);
+    const nowMs = Date.now();
+    if (
+      !options?.forceHoldInVault &&
+      !options?.forceRefresh &&
+      lastGlobalDisasterIngestAtMs > 0 &&
+      nowMs - lastGlobalDisasterIngestAtMs < 120_000
+    ) {
+      return {
+        routedRecords: Array.from(masterCoreAlertVault.values()),
+        feedErrors: lastGlobalDisasterFeedErrors,
+      };
     }
 
-    // Feed 2: NOAA / National Weather Service Extreme & Severe Alerts
-    try {
-      const noaaRes = await fetch(
-        'https://api.weather.gov/alerts/active?status=actual&severity=Extreme,Severe',
-        {
-          headers: { 'User-Agent': 'PK-CHAT-DisasterMonitor/1.0 (official-alerts)' },
-          signal: AbortSignal.timeout(6000),
-        }
-      );
-      if (noaaRes.ok) {
-        const data = (await noaaRes.json()) as {
-          features?: Array<{
-            id: string;
-            properties: {
-              event: string;
-              headline: string;
-              areaDesc: string;
-              severity: string;
-              sent: string;
-              expires?: string;
-              instruction?: string;
-              status: string;
-              '@id'?: string;
-            };
-          }>;
-        };
-        const nowMs = Date.now();
-        for (const f of (data.features || []).slice(0, 10)) {
-          const p = f.properties;
-          if (p.expires && Date.parse(p.expires) <= nowMs) {
-            continue;
-          }
-          const ev = (p.event || '').toLowerCase();
-          const hazardType = ev.includes('flood')
-            ? 'flood'
-            : ev.includes('tsunami')
-              ? 'tsunami'
-              : ev.includes('hurricane') || ev.includes('cyclone') || ev.includes('typhoon')
-                ? 'cyclone'
-                : 'severe_weather';
-          const cleanId = `noaa_${(f.id || Math.random().toString(36).slice(2)).slice(-24)}`;
-          routedRecords.push(
-            routeAlertToMasterAdminCore(
-              {
-                alertId: cleanId,
-                hazardType,
-                title: p.headline || p.event || 'Severe Weather Alert',
-                officialSource: 'NOAA National Weather Service',
-                sourceUrl: p['@id'] || 'https://www.weather.gov/',
-                location: (p.areaDesc || 'Regional Advisory Area').slice(0, 140),
-                country: 'United States',
-                regionCode: 'US',
-                expiresAt: p.expires,
-                evacuationInstructions: p.instruction ? p.instruction.slice(0, 320) : undefined,
-                severity: p.severity === 'Extreme' ? 'extreme' : 'warning',
-                issuedAt: p.sent || new Date().toISOString(),
-                status: 'active',
-              },
-              options
-            )
-          );
-        }
-      } else {
-        feedErrors.push(`NOAA NWS returned HTTP ${noaaRes.status}`);
-      }
-    } catch (err) {
-      feedErrors.push(`NOAA feed unavailable: ${err instanceof Error ? err.message : 'network error'}`);
-    }
-
-    // Feed 3: NASA EONET Earth Observatory Open Natural Events
-    try {
-      const eonetRes = await fetch('https://eonet.gsfc.nasa.gov/api/v3/events?status=open&limit=15', {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (eonetRes.ok) {
-        const eData = (await eonetRes.json()) as {
-          events?: Array<{
-            id: string;
-            title: string;
-            link?: string;
-            categories?: Array<{ id: string; title: string }>;
-            sources?: Array<{ id: string; url: string }>;
-            geometry?: Array<{ date: string; coordinates?: number[] }>;
-          }>;
-        };
-        for (const ev of (eData.events || []).slice(0, 10)) {
-          const catId = (ev.categories?.[0]?.id || '').toLowerCase();
-          const hazardType =
-            catId === 'floods'
-              ? 'flood'
-              : catId === 'severestorms'
-                ? 'cyclone'
-                : catId === 'landslides'
-                  ? 'landslide'
-                  : catId === 'wildfires'
-                    ? 'wildfire'
-                    : 'severe_weather';
-          const latestGeo = ev.geometry?.[ev.geometry.length - 1];
-          const coords = latestGeo?.coordinates;
-          const eLng = Array.isArray(coords) && typeof coords[0] === 'number' ? coords[0] : undefined;
-          const eLat = Array.isArray(coords) && typeof coords[1] === 'number' ? coords[1] : undefined;
-
-          routedRecords.push(
-            routeAlertToMasterAdminCore(
-              {
-                alertId: `eonet_${ev.id}`,
-                hazardType,
-                title: ev.title,
-                officialSource: 'NASA EONET Earth Observatory',
-                sourceUrl: ev.sources?.[0]?.url || ev.link || 'https://eonet.gsfc.nasa.gov/',
-                location:
-                  typeof eLat === 'number' && typeof eLng === 'number'
-                    ? `${eLat.toFixed(2)}, ${eLng.toFixed(2)}`
-                    : 'Global Event Track',
-                regionCode: 'GLOBAL',
-                latitude: eLat,
-                longitude: eLng,
-                severity: 'watch',
-                issuedAt: latestGeo?.date || new Date().toISOString(),
-                status: 'active',
-              },
-              options
-            )
-          );
-        }
-      } else {
-        feedErrors.push(`NASA EONET returned HTTP ${eonetRes.status}`);
-      }
-    } catch (err) {
-      feedErrors.push(`NASA EONET feed unavailable: ${err instanceof Error ? err.message : 'network error'}`);
-    }
-
-    // Feed 4: World Health Organization (WHO) Disease Outbreak News — Virus & Medical Emergencies
-    try {
-      const whoRes = await fetch(
-        'https://www.who.int/api/news/diseaseoutbreaknews?$orderby=PublicationDate%20desc&$top=8',
-        {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'PK-CHAT-EmergencyMonitor/1.0 (official-health-alerts)',
-          },
-          signal: AbortSignal.timeout(6000),
-        }
-      );
-      if (whoRes.ok) {
-        const whoData = (await whoRes.json()) as {
-          value?: Array<{
-            Id?: string;
-            DonId?: string;
-            Title?: string;
-            OverrideTitle?: string;
-            Summary?: string;
-            PublicationDate?: string;
-            UrlName?: string;
-          }>;
-        };
-        for (const item of (whoData.value || []).slice(0, 8)) {
-          const rawTitle = String(item.OverrideTitle || item.Title || '').trim();
-          if (!rawTitle) continue;
-          const lower = rawTitle.toLowerCase();
-          const isVirus =
-            /\b(virus|covid|corona|ebola|marburg|mpox|flu|influenza|dengue|zika|nipah|measles|polio|mers|sars|avian|h5n1|chikungunya|lassa)\b/i.test(
-              lower
-            );
-          const cleanSummary = String(item.Summary || '')
-            .replace(/<[^>]*>/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim()
-            .slice(0, 320);
-          // Extract country/region if title follows WHO "Disease – Country" format
-          const dashParts = rawTitle.split(/\s*[–—-]\s*/);
-          const inferredCountry =
-            dashParts.length > 1 ? dashParts[dashParts.length - 1].trim().slice(0, 80) : 'Global';
-          const donSlug = item.UrlName ? String(item.UrlName).replace(/^\/+/, '') : '';
-          routedRecords.push(
-            routeAlertToMasterAdminCore(
-              {
-                alertId: `who_${String(item.DonId || item.Id || Math.random().toString(36).slice(2)).slice(0, 60)}`,
-                hazardType: isVirus ? 'virus_outbreak' : 'medical_emergency',
-                title: rawTitle.slice(0, 160),
-                officialSource: 'WHO Disease Outbreak News',
-                sourceUrl: donSlug
-                  ? `https://www.who.int/emergencies/disease-outbreak-news/item/${donSlug}`
-                  : 'https://www.who.int/emergencies/disease-outbreak-news',
-                location: inferredCountry || 'Global Health Watch',
-                country: inferredCountry || 'Global',
-                regionCode: 'GLOBAL',
-                shelterAdvice:
-                  cleanSummary ||
-                  'Follow World Health Organization (WHO) and local Ministry of Health prevention and clinical safety guidelines.',
-                severity: 'warning',
-                issuedAt: item.PublicationDate || new Date().toISOString(),
-                status: 'active',
-              },
-              options
-            )
-          );
-        }
-      } else {
-        feedErrors.push(`WHO Disease Outbreak News returned HTTP ${whoRes.status}`);
-      }
-    } catch (err) {
-      feedErrors.push(
-        `WHO Disease Outbreak News feed unavailable: ${err instanceof Error ? err.message : 'network error'}`
-      );
-    }
-
+    const { bulletins, feedErrors } = await fetchAllOfficialGovernmentFeeds();
+    const routedRecords = bulletins.map((b) => routeAlertToMasterAdminCore(b, options));
+    lastGlobalDisasterIngestAtMs = Date.now();
+    lastGlobalDisasterFeedErrors = feedErrors;
     return { routedRecords, feedErrors };
   }
 
@@ -3752,17 +3711,32 @@ async function startServer() {
     res.json({ blocked: true, adminCoreId: MASTER_ADMIN_CORE_ID, alert: blocked });
   });
 
-  // 7b. Official Public Disaster, Hospital & Epidemic Feeds Proxy (USGS, NOAA, NASA EONET & WHO) — Always Routed via Master Admin Core First
+  // 7b. Unified Global Verified Official Government Disaster & Weather Bulletin Engine (Sri Lanka + International CAP)
   app.get('/api/disasters/official', async (req, res) => {
     try {
       const userLat = req.query.lat !== undefined ? Number(req.query.lat) : NaN;
       const userLng = req.query.lng !== undefined ? Number(req.query.lng) : NaN;
-      const userCountry = typeof req.query.country === 'string' ? req.query.country.trim().toLowerCase() : '';
-      const userRegion = typeof req.query.region === 'string' ? req.query.region.trim().toUpperCase() : '';
+      const userCountry =
+        typeof req.query.country === 'string' ? req.query.country.trim().slice(0, 80) : '';
+      const userCountryCode =
+        typeof req.query.countryCode === 'string'
+          ? req.query.countryCode.trim().toUpperCase().slice(0, 8)
+          : typeof req.query.region === 'string'
+            ? req.query.region.trim().toUpperCase().slice(0, 8)
+            : '';
+      const userDistrict =
+        typeof req.query.district === 'string' ? req.query.district.trim().slice(0, 80) : '';
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+
+      const hasLocationContext =
+        Boolean(userCountry) ||
+        Boolean(userCountryCode) ||
+        Boolean(userDistrict) ||
+        (Number.isFinite(userLat) && Number.isFinite(userLng) && isValidHardenedServerGps(userLat, userLng));
 
       let feedErrors: string[] = [];
       try {
-        const ingestResult = await ingestGlobalDisasterFeedsIntoMasterCore();
+        const ingestResult = await ingestGlobalDisasterFeedsIntoMasterCore({ forceRefresh });
         feedErrors = ingestResult.feedErrors;
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'External official alert feeds temporarily unreachable';
@@ -3770,28 +3744,47 @@ async function startServer() {
         recordServerError('/api/disasters/official', 502, msg);
       }
 
-      // Only alerts explicitly cleared/dispatched by JERAD_PRASANTH_MASTER_CORE are released to regional users
       const nowMs = Date.now();
       const dispatchedVaultRecords = Array.from(masterCoreAlertVault.values()).filter((rec) => {
         if (rec.routingStage !== 'VERIFIED_DISPATCHED' || !rec.isVerifiedByAdmin) return false;
+        if (rec.status === 'resolved') return false;
         if (rec.expiresAt && Date.parse(rec.expiresAt) <= nowMs) return false;
-        if (rec.regionCode !== 'GLOBAL' && userRegion && rec.regionCode !== userRegion) {
-          if (!userCountry || (rec.country || '').toLowerCase() !== userCountry) return false;
+
+        // Re-verify authenticity strictly so social media, blogs, or dummy alerts can NEVER leak
+        const authCheck = isAuthenticOfficialBulletin({
+          title: rec.title,
+          description: rec.evacuationInstructions || rec.shelterAdvice || '',
+          officialSource: rec.officialSource,
+          sourceUrl: rec.sourceUrl,
+        });
+        if (!authCheck.authentic) return false;
+
+        // When user country or GPS location is provided, return ONLY active official bulletins matching their location
+        if (hasLocationContext) {
+          return alertMatchesUserLocation(rec, {
+            userLat,
+            userLng,
+            userCountry,
+            userCountryCode,
+            userDistrict,
+          }).matched;
         }
+
         return true;
       });
 
       const alerts = dispatchedVaultRecords.map((rec) => formatVaultRecordForClient(rec, userLat, userLng));
 
-      // Rank area matches first when user coordinates or country provided
+      // Sort by warning severity first, then closest GPS distance, then newest timestamp
+      const severityRank: Record<string, number> = {
+        extreme: 0,
+        warning: 1,
+        watch: 2,
+        advisory: 3,
+      };
       alerts.sort((a, b) => {
-        const aCountryMatch =
-          userCountry &&
-          (a.location.toLowerCase().includes(userCountry) || (a.country || '').toLowerCase().includes(userCountry));
-        const bCountryMatch =
-          userCountry &&
-          (b.location.toLowerCase().includes(userCountry) || (b.country || '').toLowerCase().includes(userCountry));
-        if (aCountryMatch !== bCountryMatch) return aCountryMatch ? -1 : 1;
+        const sevDiff = (severityRank[a.severity] ?? 3) - (severityRank[b.severity] ?? 3);
+        if (sevDiff !== 0) return sevDiff;
         const aDist = a.distanceKm ?? Number.MAX_SAFE_INTEGER;
         const bDist = b.distanceKm ?? Number.MAX_SAFE_INTEGER;
         if (aDist !== bDist) return aDist - bDist;
@@ -3805,13 +3798,9 @@ async function startServer() {
       res.json({
         alerts,
         verifiedGovOnly: true,
+        locationFiltered: hasLocationContext,
         rejectedUnofficialSourcesCount: rejectedUnofficialAlertsCount,
-        sourcesChecked: [
-          'USGS Earthquake Hazards Program',
-          'NOAA National Weather Service',
-          'NASA EONET Earth Observatory',
-          'WHO Disease Outbreak News',
-        ],
+        sourcesChecked: OFFICIAL_GLOBAL_SOURCES_LIST,
         masterCoreRouting: {
           adminCoreId: MASTER_ADMIN_CORE_ID,
           interceptedFirst: true,
@@ -3830,20 +3819,16 @@ async function startServer() {
       res.status(200).json({
         alerts: [],
         verifiedGovOnly: true,
+        locationFiltered: true,
         rejectedUnofficialSourcesCount: rejectedUnofficialAlertsCount,
-        sourcesChecked: [
-          'USGS Earthquake Hazards Program',
-          'NOAA National Weather Service',
-          'NASA EONET Earth Observatory',
-          'WHO Disease Outbreak News',
-        ],
+        sourcesChecked: OFFICIAL_GLOBAL_SOURCES_LIST,
         masterCoreRouting: {
           adminCoreId: MASTER_ADMIN_CORE_ID,
           interceptedFirst: true,
           strictManualHold: masterCoreStrictManualHold,
           vaultLockedCount: 0,
         },
-        feedErrors: ['Safety alert feed temporarily unavailable; cached alerts will resume shortly.'],
+        feedErrors: ['Official government feeds temporarily unavailable.'],
         fetchedAt: new Date().toISOString(),
       });
     }

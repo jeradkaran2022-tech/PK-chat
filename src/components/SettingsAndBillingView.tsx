@@ -19,6 +19,7 @@ import {
   Globe,
   HelpCircle,
   Image as ImageIcon,
+  Info,
   KeyRound,
   Languages,
   Laptop,
@@ -115,6 +116,7 @@ import { GlobalSecurityOverlay } from './GlobalSecurityOverlay';
 import { StoreDownloadModal } from './StoreDownloadModal';
 import { QrCodeModal, QrModalInitialTab } from './QrCodeModal';
 import { SettingsFeatureModal, SettingsFeaturePanelId } from './SettingsFeatureModal';
+import { SettingsAboutScreen } from './SettingsAboutScreen';
 import { UserAvatar, sanitizeUserAvatarUrl } from './UserAvatar';
 import {
   BRAND_THEME_EVENT,
@@ -224,7 +226,7 @@ export function SettingsAndBillingView() {
   const [antiDebugGuard, setAntiDebugGuard] = useState(() => securityShield.isAntiDebugEnabled());
   const [storageClearMessage, setStorageClearMessage] = useState<string | null>(null);
   const [storageStatsTick, setStorageStatsTick] = useState(0);
-  const [settingsViewMode, setSettingsViewMode] = useState<'hub' | 'profile_edit'>('hub');
+  const [settingsViewMode, setSettingsViewMode] = useState<'hub' | 'profile_edit' | 'about'>('hub');
   const [settingsSearchOpen, setSettingsSearchOpen] = useState(false);
   const [settingsSearchQuery, setSettingsSearchQuery] = useState('');
   const [inviteToast, setInviteToast] = useState<string | null>(null);
@@ -321,6 +323,10 @@ export function SettingsAndBillingView() {
       const targetId = (ev as CustomEvent<string>).detail;
       if (targetId === 'hub') {
         setSettingsViewMode('hub');
+        return;
+      }
+      if (targetId === 'about') {
+        setSettingsViewMode('about');
         return;
       }
       setSettingsViewMode('profile_edit');
@@ -1779,6 +1785,13 @@ export function SettingsAndBillingView() {
         groupId: 'help_invite',
         rows: [
           {
+            key: 'about',
+            title: 'About',
+            subtitle: 'Version 1.0.0 • Classic Blue, Privacy Policy, Terms, Our Story, Licenses',
+            icon: Info,
+            onClick: () => setSettingsViewMode('about'),
+          },
+          {
             key: 'invite_contact',
             title: 'Invite a contact',
             subtitle: 'Share PK Chat with your contacts',
@@ -1801,6 +1814,19 @@ export function SettingsAndBillingView() {
         ),
       }))
       .filter((group) => group.rows.length > 0);
+
+    if (settingsViewMode === 'about') {
+      return renderSettingsShell(
+        <SettingsAboutScreen
+          onBack={() => setSettingsViewMode('hub')}
+          onOpenDeleteAccount={() => {
+            setDeleteConfirmText('');
+            setDeleteAccountError(null);
+            setShowDeleteAccountModal(true);
+          }}
+        />
+      );
+    }
 
     if (settingsViewMode === 'hub') {
       return renderSettingsShell(

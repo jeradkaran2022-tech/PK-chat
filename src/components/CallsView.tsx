@@ -262,6 +262,7 @@ export function CallsView() {
   const [noiseReduction, setNoiseReduction] = useState(true);
   const [lowBandwidth, setLowBandwidth] = useState(false);
   const [streamingEnabled, setStreamingEnabled] = useState(true);
+  const [videoHudControlsOpen, setVideoHudControlsOpen] = useState(false);
 
   // Two-way simultaneous conversation channel languages
   // speakerALangCode = MY Country / Understand Language (persisted to public.profiles)
@@ -3587,182 +3588,251 @@ export function CallsView() {
             )}
           </div>
 
-          {/* Live Video & Voice Call Two-Way Translation HUD (130+ Languages + Natural Speech Pause Buffering + Synced TTS) */}
-          {voiceLocationMode === 'external' && showCaptionsInOverlay && (
-            <div
-              aria-label="Live Call Translation HUD"
-              className="relative z-10 w-full max-w-2xl mb-3 rounded-2xl bg-[#071f3b]/80 backdrop-blur-2xl border border-[#7dd3fc]/50 px-3.5 py-2.5 text-left shadow-[0_12px_36px_rgba(2,132,199,0.38)] space-y-2"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 font-bold text-[#7dd3fc]">
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>Two-Way Translate</span>
-                  </span>
-                  <label className="inline-flex items-center gap-1 text-[10px] text-sky-200/90">
-                    <span className="font-semibold">Me:</span>
-                    <select
-                      aria-label="My Country / Understand Language"
-                      value={speakerALangCode}
-                      onChange={(e) => handleMyLanguageChange(e.target.value)}
-                      className="px-2 py-0.5 rounded-lg bg-sky-950/85 border border-sky-400/50 text-white text-[10px] font-semibold max-w-[125px]"
-                    >
-                      {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
-                        <option key={`hud_a_${l.code}`} value={l.code}>
-                          {l.name} ({l.nativeName})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <ArrowLeftRight className="w-3 h-3 text-sky-300 shrink-0" />
-                  <label className="inline-flex items-center gap-1 text-[10px] text-sky-200/90">
-                    <span className="font-semibold">
-                      Remote{remoteLangSynced ? ' ✓' : ''}:
-                    </span>
-                    <select
-                      aria-label="Remote User Understand Language"
-                      value={speakerBLangCode}
-                      onChange={(e) => {
-                        setSpeakerBLangCode(e.target.value);
-                        setRemoteLangSynced(false);
-                      }}
-                      className="px-2 py-0.5 rounded-lg bg-sky-950/85 border border-sky-400/50 text-white text-[10px] font-semibold max-w-[125px]"
-                    >
-                      {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
-                        <option key={`hud_b_${l.code}`} value={l.code}>
-                          {l.name} ({l.nativeName})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
+          {/* Live Video & Voice Call Two-Way Translation HUD (Quiet Bottom Subtitles on Video so Face Never Gets Blocked) */}
+          {voiceLocationMode === 'external' && showCaptionsInOverlay && (() => {
+            const isCompactVideoSubtitle = isVideo && !cameraOff && !videoHudControlsOpen;
+            const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setActiveSpeakerRole((r) => (r === 'speaker_a' ? 'speaker_b' : 'speaker_a'))
-                    }
-                    className="px-2 py-0.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-300/40 text-sky-100 text-[10px] font-bold"
-                  >
-                    {activeSpeakerRole === 'speaker_a' ? 'Speaking: Me' : 'Simulating: Remote'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleToggleLiveSpeechRecognition}
-                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
-                      listeningLive
-                        ? 'bg-sky-400 text-slate-950 border-white/70 animate-pulse'
-                        : 'bg-white/15 hover:bg-white/25 text-white border-white/25'
-                    }`}
-                  >
-                    <Mic className="w-3 h-3" />
-                    <span>{listeningLive ? 'Listening...' : 'Live Mic'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAudioMode((m) => (m === 'translated' ? 'original' : 'translated'))}
-                    className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[10px] font-semibold"
-                  >
-                    {audioMode === 'translated' ? 'TTS Voice ON' : 'Captions Only'}
-                  </button>
-                </div>
-              </div>
-
-              {(bufferPreview || streamingPartial || activeSpeakingTurnId) && (
-                <div className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-300/35 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-sky-100 truncate">
-                    {streamingPartial
-                      ? `Translating: ${streamingPartial}`
-                      : bufferPreview
-                        ? `Listening (waiting for natural pause): ${bufferPreview}`
-                        : `Speaking translated voice in ${speakerALangObj.name}...`}
-                  </span>
-                  {activeSpeakingTurnId && (
-                    <span className="text-[10px] font-bold text-[#7dd3fc] shrink-0">
-                      Audio Sync
-                    </span>
-                  )}
-                </div>
-              )}
-
-              <div className="max-h-28 overflow-y-auto space-y-1.5 pr-1">
-                {turns.length === 0 ? (
-                  <p className="text-[11px] text-sky-100/85">
-                    Any language spoken by remote caller translates into <span className="font-bold text-white">{speakerALangObj.name}</span> with spoken TTS; your speech translates into <span className="font-bold text-white">{speakerBLangObj.name}</span>{remotePeerCountry ? ` (${remotePeerCountry})` : ''}. Waits for natural speech pauses.
-                  </p>
-                ) : (
-                  turns.slice(-2).map((turn, idx) => (
-                    <div
-                      key={`overlay_${turn.id || turn.sequenceId || idx}_${idx}`}
-                      className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex items-start justify-between gap-2 ${
-                        activeSpeakingTurnId === turn.id
-                          ? 'bg-sky-500/30 border-[#7dd3fc]'
-                          : turn.status === 'failed'
-                            ? 'bg-amber-950/50 border-amber-400/50'
-                            : 'bg-slate-950/45 border-white/15'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <p className="text-sky-200/85 truncate">
-                          <span className="font-semibold text-white">{turn.speakerName}</span>{' '}
-                          <span className="text-[10px] text-sky-300/80">
-                            ({turn.detectedLanguageName} → {turn.targetLanguageName}):
-                          </span>{' '}
-                          {turn.originalText}
+            if (isCompactVideoSubtitle) {
+              return (
+                <div
+                  aria-label="Live Video Call Bottom Subtitles"
+                  className="relative z-10 w-full max-w-xl mb-2 px-3 py-2 rounded-2xl bg-[#041428]/70 backdrop-blur-xl border border-[#7dd3fc]/35 text-left shadow-[0_8px_24px_rgba(2,132,199,0.28)]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      {streamingPartial || bufferPreview ? (
+                        <p className="text-xs font-medium text-sky-100 truncate">
+                          {streamingPartial || bufferPreview}
                         </p>
-                        <p className="font-bold text-[#bae6fd] leading-snug">
-                          → {turn.status === 'failed' ? turn.errorMessage || 'Translation failed' : turn.translatedText}
+                      ) : latestTurn ? (
+                        <p className="text-xs sm:text-sm font-semibold text-white leading-snug line-clamp-2">
+                          <span className="text-[#7dd3fc] font-bold mr-1">
+                            {latestTurn.speakerName}:
+                          </span>
+                          {latestTurn.status === 'failed'
+                            ? latestTurn.errorMessage || 'Translation failed'
+                            : latestTurn.translatedText}
                         </p>
-                      </div>
-                      {turn.status !== 'failed' && turn.status !== 'translating' && (
-                        <button
-                          type="button"
-                          onClick={() => void handleReplayTurnAudio(turn)}
-                          aria-label="Replay translated voice"
-                          className="p-1.5 rounded-lg bg-sky-500/30 hover:bg-sky-500/50 text-white shrink-0"
-                        >
-                          <Volume2 className="w-3.5 h-3.5" />
-                        </button>
+                      ) : (
+                        <p className="text-[11px] text-sky-100/85 truncate">
+                          Live subtitles ({speakerALangObj.name} ↔ {speakerBLangObj.name}) · Noise &amp; Echo Cancel ON
+                        </p>
                       )}
                     </div>
-                  ))
-                )}
-              </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleToggleLiveSpeechRecognition}
+                        aria-label={listeningLive ? 'Pause live speech recognition' : 'Start live speech recognition'}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
+                          listeningLive
+                            ? 'bg-sky-400 text-slate-950 border-white/70'
+                            : 'bg-white/12 hover:bg-white/22 text-white border-white/20'
+                        }`}
+                      >
+                        <Mic className="w-3 h-3" />
+                        <span>{listeningLive ? 'Live' : 'Mic'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVideoHudControlsOpen(true)}
+                        aria-label="Expand translation language controls"
+                        className="px-2 py-1 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 text-sky-100 text-[10px] font-semibold"
+                      >
+                        Languages
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            }
 
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (!spokenInput.trim()) return;
-                  const text = spokenInput.trim();
-                  setSpokenInput('');
-                  sentenceBufferRef.current?.pushText(
-                    /[.!?।؟]$/.test(text) ? text : `${text}.`,
-                    50
-                  );
-                }}
-                className="flex items-center gap-1.5"
+            return (
+              <div
+                aria-label="Live Call Translation HUD"
+                className="relative z-10 w-full max-w-2xl mb-3 rounded-2xl bg-[#071f3b]/80 backdrop-blur-2xl border border-[#7dd3fc]/50 px-3.5 py-2.5 text-left shadow-[0_12px_36px_rgba(2,132,199,0.38)] space-y-2"
               >
-                <input
-                  type="text"
-                  value={spokenInput}
-                  onChange={(e) => setSpokenInput(e.target.value)}
-                  placeholder={
-                    activeSpeakerRole === 'speaker_a'
-                      ? `Speak or type in any language → translates to ${speakerBLangObj.name}...`
-                      : `Simulate remote speech in any language → translates to ${speakerALangObj.name}...`
-                  }
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-sky-950/70 border border-sky-400/35 text-[11px] text-white placeholder:text-sky-200/60 focus:outline-none focus:border-[#7dd3fc]"
-                />
-                <button
-                  type="submit"
-                  className="px-3 py-1.5 rounded-xl bg-[#0284c7] hover:bg-[#0ea5e9] text-white text-[11px] font-bold whitespace-nowrap"
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 font-bold text-[#7dd3fc]">
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>Two-Way Translate</span>
+                    </span>
+                    <label className="inline-flex items-center gap-1 text-[10px] text-sky-200/90">
+                      <span className="font-semibold">Me:</span>
+                      <select
+                        aria-label="My Country / Understand Language"
+                        value={speakerALangCode}
+                        onChange={(e) => handleMyLanguageChange(e.target.value)}
+                        className="px-2 py-0.5 rounded-lg bg-sky-950/85 border border-sky-400/50 text-white text-[10px] font-semibold max-w-[125px]"
+                      >
+                        {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
+                          <option key={`hud_a_${l.code}`} value={l.code}>
+                            {l.name} ({l.nativeName})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <ArrowLeftRight className="w-3 h-3 text-sky-300 shrink-0" />
+                    <label className="inline-flex items-center gap-1 text-[10px] text-sky-200/90">
+                      <span className="font-semibold">
+                        Remote{remoteLangSynced ? ' ✓' : ''}:
+                      </span>
+                      <select
+                        aria-label="Remote User Understand Language"
+                        value={speakerBLangCode}
+                        onChange={(e) => {
+                          setSpeakerBLangCode(e.target.value);
+                          setRemoteLangSynced(false);
+                        }}
+                        className="px-2 py-0.5 rounded-lg bg-sky-950/85 border border-sky-400/50 text-white text-[10px] font-semibold max-w-[125px]"
+                      >
+                        {WORLD_LANGUAGES_CATALOG.filter((l) => l.supported).map((l) => (
+                          <option key={`hud_b_${l.code}`} value={l.code}>
+                            {l.name} ({l.nativeName})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {isVideo && !cameraOff && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoHudControlsOpen(false)}
+                        className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[10px] font-semibold"
+                      >
+                        Compact
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveSpeakerRole((r) => (r === 'speaker_a' ? 'speaker_b' : 'speaker_a'))
+                      }
+                      className="px-2 py-0.5 rounded-lg bg-sky-500/25 hover:bg-sky-500/40 border border-sky-300/40 text-sky-100 text-[10px] font-bold"
+                    >
+                      {activeSpeakerRole === 'speaker_a' ? 'Speaking: Me' : 'Simulating: Remote'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleToggleLiveSpeechRecognition}
+                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold flex items-center gap-1 border ${
+                        listeningLive
+                          ? 'bg-sky-400 text-slate-950 border-white/70 animate-pulse'
+                          : 'bg-white/15 hover:bg-white/25 text-white border-white/25'
+                      }`}
+                    >
+                      <Mic className="w-3 h-3" />
+                      <span>{listeningLive ? 'Listening...' : 'Live Mic'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAudioMode((m) => (m === 'translated' ? 'original' : 'translated'))}
+                      className="px-2 py-0.5 rounded-lg bg-white/15 hover:bg-white/25 border border-white/25 text-white text-[10px] font-semibold"
+                    >
+                      {audioMode === 'translated' ? 'TTS Voice ON' : 'Captions Only'}
+                    </button>
+                  </div>
+                </div>
+
+                {(bufferPreview || streamingPartial || activeSpeakingTurnId) && (
+                  <div className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-300/35 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-sky-100 truncate">
+                      {streamingPartial
+                        ? `Translating: ${streamingPartial}`
+                        : bufferPreview
+                          ? `Listening (waiting for natural pause): ${bufferPreview}`
+                          : `Speaking translated voice in ${speakerALangObj.name}...`}
+                    </span>
+                    {activeSpeakingTurnId && (
+                      <span className="text-[10px] font-bold text-[#7dd3fc] shrink-0">
+                        Audio Sync
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="max-h-24 overflow-y-auto space-y-1.5 pr-1">
+                  {turns.length === 0 ? (
+                    <p className="text-[11px] text-sky-100/85">
+                      Any language spoken by remote caller translates into <span className="font-bold text-white">{speakerALangObj.name}</span> with spoken TTS; your speech translates into <span className="font-bold text-white">{speakerBLangObj.name}</span>{remotePeerCountry ? ` (${remotePeerCountry})` : ''}.
+                    </p>
+                  ) : (
+                    turns.slice(-2).map((turn, idx) => (
+                      <div
+                        key={`overlay_${turn.id || turn.sequenceId || idx}_${idx}`}
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] flex items-start justify-between gap-2 ${
+                          activeSpeakingTurnId === turn.id
+                            ? 'bg-sky-500/30 border-[#7dd3fc]'
+                            : turn.status === 'failed'
+                              ? 'bg-amber-950/50 border-amber-400/50'
+                              : 'bg-slate-950/45 border-white/15'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <p className="text-sky-200/85 truncate">
+                            <span className="font-semibold text-white">{turn.speakerName}</span>{' '}
+                            <span className="text-[10px] text-sky-300/80">
+                              ({turn.detectedLanguageName} → {turn.targetLanguageName}):
+                            </span>{' '}
+                            {turn.originalText}
+                          </p>
+                          <p className="font-bold text-[#bae6fd] leading-snug">
+                            → {turn.status === 'failed' ? turn.errorMessage || 'Translation failed' : turn.translatedText}
+                          </p>
+                        </div>
+                        {turn.status !== 'failed' && turn.status !== 'translating' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleReplayTurnAudio(turn)}
+                            aria-label="Replay translated voice"
+                            className="p-1.5 rounded-lg bg-sky-500/30 hover:bg-sky-500/50 text-white shrink-0"
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (!spokenInput.trim()) return;
+                    const text = spokenInput.trim();
+                    setSpokenInput('');
+                    sentenceBufferRef.current?.pushText(
+                      /[.!?।؟]$/.test(text) ? text : `${text}.`,
+                      50
+                    );
+                  }}
+                  className="flex items-center gap-1.5"
                 >
-                  Translate
-                </button>
-              </form>
-            </div>
-          )}
+                  <input
+                    type="text"
+                    value={spokenInput}
+                    onChange={(e) => setSpokenInput(e.target.value)}
+                    placeholder={
+                      activeSpeakerRole === 'speaker_a'
+                        ? `Speak or type in any language → translates to ${speakerBLangObj.name}...`
+                        : `Simulate remote speech in any language → translates to ${speakerALangObj.name}...`
+                    }
+                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-sky-950/70 border border-sky-400/35 text-[11px] text-white placeholder:text-sky-200/60 focus:outline-none focus:border-[#7dd3fc]"
+                  />
+                  <button
+                    type="submit"
+                    className="px-3 py-1.5 rounded-xl bg-[#0284c7] hover:bg-[#0ea5e9] text-white text-[11px] font-bold whitespace-nowrap"
+                  >
+                    Translate
+                  </button>
+                </form>
+              </div>
+            );
+          })()}
 
           {/* Bottom Bar: Exact WhatsApp-Style Audio/Video Call Controls */}
           <div className="relative z-10 w-full max-w-md pb-2 space-y-2.5">

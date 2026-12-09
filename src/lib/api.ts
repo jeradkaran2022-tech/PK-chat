@@ -314,11 +314,16 @@ export async function fetchOfficialDisasters(params?: {
   lat?: number;
   lng?: number;
   country?: string;
+  countryCode?: string;
+  district?: string;
+  refresh?: boolean;
 }): Promise<{
   alerts: DisasterAlert[];
   sourcesChecked: string[];
   feedErrors: string[];
   fetchedAt: string;
+  verifiedGovOnly?: boolean;
+  locationFiltered?: boolean;
 }> {
   const qs = new URLSearchParams();
   if (typeof params?.lat === 'number' && typeof params?.lng === 'number') {
@@ -326,6 +331,9 @@ export async function fetchOfficialDisasters(params?: {
     qs.set('lng', String(params.lng));
   }
   if (params?.country) qs.set('country', params.country);
+  if (params?.countryCode) qs.set('countryCode', params.countryCode);
+  if (params?.district) qs.set('district', params.district);
+  if (params?.refresh) qs.set('refresh', '1');
   const path = qs.toString() ? `/api/disasters/official?${qs.toString()}` : '/api/disasters/official';
   return apiFetchJson(path, {}, 14000, 'Failed to fetch official disaster feeds');
 }

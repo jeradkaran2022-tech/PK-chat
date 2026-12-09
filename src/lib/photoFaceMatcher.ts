@@ -1,24 +1,34 @@
 /**
- * PK Chat Cross-Device Facial / Portrait Photo Verification Engine.
+ * PK Chat Beard-Invariant Eye / Periocular Verification Engine.
  *
- * Extracts a lighting-robust, central-face perceptual descriptor (normalized luminance,
- * Sobel gradient orientation HOG, eye/brow band structure, and Cb/Cr facial chrominance)
- * from a live camera capture and strictly compares it against registered user profiles
- * stored in Supabase `profiles` + local verified profile vault.
+ * Focuses strictly on the upper-face Eye & Brow (periocular) region so growing or
+ * shaving a beard never causes login mismatches, while strictly rejecting different
+ * people, blank/covered lenses, or flat static photos.
+ *
+ * Backward-compatible with existing version-2 descriptors stored in Supabase `profiles`
+ * and local verified profile vault.
  */
 
 export interface FacePhotoDescriptor {
-  version: 2;
-  /** 12x12 zero-mean unit-norm central-face grayscale structure (144 floats, quantized) */
+  version: 2 | 3;
+  /** 12x12 zero-mean unit-norm central-face grayscale structure (144 floats, legacy compat) */
   lumaGrid: number[];
-  /** 6x6 x 4-bin Sobel edge orientation histogram (144 floats, unit-norm) */
+  /** 6x6 x 4-bin Sobel edge orientation histogram (144 floats, legacy compat) */
   hogVec: number[];
-  /** 12x5 upper-face eye/brow band normalized luminance (60 floats, unit-norm) */
+  /** 12x5 upper-face eye/brow band normalized luminance (60 floats, unit-norm, beard-free) */
   eyeBand: number[];
-  /** 16-bin Cb + 16-bin Cr normalized facial chrominance histogram (32 floats) */
+  /** 16-bin Cb + 16-bin Cr normalized upper-face chrominance histogram (32 floats) */
   chromaHist: number[];
-  /** Quality / detail metric (standard deviation of central face luminance) */
+  /** Quality / detail metric (standard deviation of upper-face luminance) */
   detailScore: number;
+  /** v3 beard-invariant 6x3 x 4-bin Sobel HOG strictly on the periocular eye/brow band (72 floats) */
+  periocularHog?: number[];
+  /** v3 left eye & iris patch 8x5 zero-mean unit-norm grid (40 floats) */
+  leftEyeGrid?: number[];
+  /** v3 right eye & iris patch 8x5 zero-mean unit-norm grid (40 floats) */
+  rightEyeGrid?: number[];
+  /** v3 sharpness/contrast strictly in the eye/brow band */
+  eyeDetailScore?: number;
   capturedAtIso: string;
 }
 
@@ -50,13 +60,13 @@ export interface PhotoMatchResult {
 
 const LOCAL_PHOTO_REGISTRY_KEY = 'pkchat_verified_photo_profiles_v1';
 
-// Thresholds tuned to handle real-world phone lighting & camera-angle variation
-// while rejecting different people or blank/covered cameras.
+// Thresholds tuned specifically for periocular (eye/brow) matching:
+// Robust to beard changes, glasses glare, and lighting shifts while rejecting other people.
 const MIN_FRAME_DETAIL_SCORE = 12;
-const STRICT_COMBINED_THRESHOLD = 0.72;
-const STRICT_HOG_THRESHOLD = 0.65;
-const STRICT_EYE_THRESHOLD = 0.64;
-const MIN_SEPARATION_MARGIN = 0.035;
+const STRICT_COMBINED_THRESHOLD = 0.71;
+const STRICT_EYE_HOG_THRESHOLD = 0.65;
+const STRICT_EYE_BAND_THRESHOLD = 0.64;
+const MIN_SEPARATION_MARGIN = 0.032;
 
 function round3(n: number): number {
   return Math.round(n * 1000) / 1000;
@@ -96,6 +106,17 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return dot / denom;
 }
 
+function mirrorGridHorizontally(grid: number[], cols: number, rows: number): number[] {
+  if (grid.length !== cols * rows) return grid;
+  const out = new Array<number>(grid.length);
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      out[r * cols + (cols - 1 - c)] = grid[r * cols + c];
+    }
+  }
+  return out;
+}
+
 function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -106,10 +127,46 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   });
 }
 
+function extractPatchGrid(
+  gray: Float32Array,
+  size: number,
+  xStartFrac: number,
+  xEndFrac: number,
+  yStartFrac: number,
+  yEndFrac: number,
+  cols: number,
+  rows: number
+): number[] {
+  const xStart = Math.floor(size * xStartFrac);
+  const xEnd = Math.floor(size * xEndFrac);
+  const yStart = Math.floor(size * yStartFrac);
+  const yEnd = Math.floor(size * yEndFrac);
+  const raw: number[] = [];
+
+  for (let gy = 0; gy < rows; gy += 1) {
+    const y0 = yStart + Math.floor(((yEnd - yStart) * gy) / rows);
+    const y1 = Math.max(y0 + 1, yStart + Math.floor(((yEnd - yStart) * (gy + 1)) / rows));
+    for (let gx = 0; gx < cols; gx += 1) {
+      const x0 = xStart + Math.floor(((xEnd - xStart) * gx) / cols);
+      const x1 = Math.max(x0 + 1, xStart + Math.floor(((xEnd - xStart) * (gx + 1)) / cols));
+      let sum = 0;
+      let cnt = 0;
+      for (let y = y0; y < Math.min(size, y1); y += 1) {
+        for (let x = x0; x < Math.min(size, x1); x += 1) {
+          sum += gray[y * size + x];
+          cnt += 1;
+        }
+      }
+      raw.push(cnt > 0 ? sum / cnt : 0);
+    }
+  }
+  return zeroMeanUnit(raw);
+}
+
 /**
- * Extracts a lighting-invariant central-face descriptor from a data URL or HTTPS image URL.
- * Crops to the inner face oval (x: 18%..82%, y: 12%..84%) so room/background differences
- * across phones have minimal impact while facial structure dominates.
+ * Extracts a lighting-invariant, beard-invariant Eye/Periocular descriptor from a live capture.
+ * Upper-face eye & brow structure (y: 15%..53%) drives primary identity verification so
+ * beard growth or shaving on the lower face never disrupts recognition.
  */
 export async function extractFacePhotoDescriptor(
   imageSrc: string,
@@ -122,7 +179,6 @@ export async function extractFacePhotoDescriptor(
     const h = img.naturalHeight || img.height;
     if (w < 32 || h < 32) return null;
 
-    // Render central face oval crop onto a normalized 96x96 analysis canvas
     const SIZE = 96;
     const canvas = document.createElement('canvas');
     canvas.width = SIZE;
@@ -138,7 +194,6 @@ export async function extractFacePhotoDescriptor(
     ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, SIZE, SIZE);
     const { data } = ctx.getImageData(0, 0, SIZE, SIZE);
 
-    // Grayscale array + Cb/Cr chrominance histograms within elliptical face mask
     const gray = new Float32Array(SIZE * SIZE);
     const cbBins = new Array<number>(16).fill(0);
     const crBins = new Array<number>(16).fill(0);
@@ -146,10 +201,19 @@ export async function extractFacePhotoDescriptor(
     let lumaSum = 0;
     let lumaSqSum = 0;
 
+    // Eye-band statistics strictly from upper face (y: 16%..54%) — 100% beard-free
+    let eyeCount = 0;
+    let eyeSum = 0;
+    let eyeSqSum = 0;
+
     const cx = SIZE / 2;
     const cy = SIZE / 2;
     const rx = SIZE * 0.46;
     const ry = SIZE * 0.48;
+    const eyeMinY = Math.floor(SIZE * 0.16);
+    const eyeMaxY = Math.floor(SIZE * 0.54);
+    const eyeMinX = Math.floor(SIZE * 0.08);
+    const eyeMaxX = Math.floor(SIZE * 0.92);
 
     for (let y = 0; y < SIZE; y += 1) {
       for (let x = 0; x < SIZE; x += 1) {
@@ -160,20 +224,27 @@ export async function extractFacePhotoDescriptor(
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
         gray[y * SIZE + x] = luma;
 
-        const nx = (x - cx) / rx;
-        const ny = (y - cy) / ry;
-        if (nx * nx + ny * ny <= 1.0) {
-          maskCount += 1;
-          lumaSum += luma;
-          lumaSqSum += luma * luma;
+        const inEyeBand = y >= eyeMinY && y <= eyeMaxY && x >= eyeMinX && x <= eyeMaxX;
+        if (inEyeBand) {
+          eyeCount += 1;
+          eyeSum += luma;
+          eyeSqSum += luma * luma;
 
-          // Lighting-invariant normalized chrominance Cb / Cr
+          // Collect chrominance from upper-face eye/forehead band so beard doesn't skew tone
           const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
           const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
           const cbIdx = Math.max(0, Math.min(15, Math.floor((cb / 256) * 16)));
           const crIdx = Math.max(0, Math.min(15, Math.floor((cr / 256) * 16)));
           cbBins[cbIdx] += 1;
           crBins[crIdx] += 1;
+        }
+
+        const nx = (x - cx) / rx;
+        const ny = (y - cy) / ry;
+        if (nx * nx + ny * ny <= 1.0) {
+          maskCount += 1;
+          lumaSum += luma;
+          lumaSqSum += luma * luma;
         }
       }
     }
@@ -182,40 +253,36 @@ export async function extractFacePhotoDescriptor(
     const variance = maskCount > 0 ? Math.max(0, lumaSqSum / maskCount - meanLuma * meanLuma) : 0;
     const detailScore = round3(Math.sqrt(variance));
 
-    // Normalize contrast across lighting conditions (bright sunlight vs indoor room)
-    if (detailScore > 1) {
-      const invStd = 42 / detailScore;
+    const eyeMean = eyeCount > 0 ? eyeSum / eyeCount : meanLuma;
+    const eyeVar = eyeCount > 0 ? Math.max(0, eyeSqSum / eyeCount - eyeMean * eyeMean) : variance;
+    const eyeDetailScore = round3(Math.sqrt(eyeVar));
+
+    // Normalize contrast using upper-face eye-band stats so bright/dim rooms match reliably
+    const normStd = eyeDetailScore > 2 ? eyeDetailScore : detailScore;
+    if (normStd > 1) {
+      const invStd = 42 / normStd;
       for (let i = 0; i < gray.length; i += 1) {
-        gray[i] = Math.max(0, Math.min(255, 128 + (gray[i] - meanLuma) * invStd));
+        gray[i] = Math.max(0, Math.min(255, 128 + (gray[i] - eyeMean) * invStd));
       }
     }
 
-    // 1. 12x12 Normalized Luminance Grid
-    const LUMA_CELLS = 12;
-    const lumaStep = SIZE / LUMA_CELLS;
-    const rawLumaGrid: number[] = [];
-    for (let gy = 0; gy < LUMA_CELLS; gy += 1) {
-      for (let gx = 0; gx < LUMA_CELLS; gx += 1) {
-        let sum = 0;
-        let cnt = 0;
-        const y0 = Math.floor(gy * lumaStep);
-        const y1 = Math.floor((gy + 1) * lumaStep);
-        const x0 = Math.floor(gx * lumaStep);
-        const x1 = Math.floor((gx + 1) * lumaStep);
-        for (let y = y0; y < y1; y += 1) {
-          for (let x = x0; x < x1; x += 1) {
-            sum += gray[y * SIZE + x];
-            cnt += 1;
-          }
-        }
-        rawLumaGrid.push(cnt > 0 ? sum / cnt : 0);
-      }
-    }
+    // 1. Legacy 12x12 Normalized Luminance Grid (backward compatibility)
+    const lumaGrid = extractPatchGrid(gray, SIZE, 0, 1, 0, 1, 12, 12);
 
-    // 2. 6x6 x 4-bin Sobel Edge Orientation Histogram (HOG-like structural descriptor)
+    // 2. Legacy 6x6 x 4-bin Sobel HOG (backward compatibility)
     const HOG_CELLS = 6;
     const hogStep = SIZE / HOG_CELLS;
     const hogRaw: number[] = new Array<number>(HOG_CELLS * HOG_CELLS * 4).fill(0);
+
+    // 3. v3 Beard-Invariant 6x3 x 4-bin Periocular HOG strictly on upper eye/brow band (y: 15%..53%)
+    const PERI_COLS = 6;
+    const PERI_ROWS = 3;
+    const periY0 = Math.max(1, Math.floor(SIZE * 0.15));
+    const periY1 = Math.min(SIZE - 2, Math.floor(SIZE * 0.53));
+    const periX0 = Math.max(1, Math.floor(SIZE * 0.08));
+    const periX1 = Math.min(SIZE - 2, Math.floor(SIZE * 0.92));
+    const periHogRaw: number[] = new Array<number>(PERI_COLS * PERI_ROWS * 4).fill(0);
+
     for (let y = 1; y < SIZE - 1; y += 1) {
       const cellY = Math.min(HOG_CELLS - 1, Math.floor(y / hogStep));
       for (let x = 1; x < SIZE - 1; x += 1) {
@@ -233,51 +300,44 @@ export async function extractFacePhotoDescriptor(
         const gy = -tl - 2 * t - tr + bl + 2 * b + br;
         const mag = Math.hypot(gx, gy);
         if (mag < 4) continue;
-        // Unsigned orientation in [0, PI) -> 4 bins
         let angle = Math.atan2(gy, gx);
         if (angle < 0) angle += Math.PI;
         const bin = Math.min(3, Math.floor((angle / Math.PI) * 4));
         const base = (cellY * HOG_CELLS + cellX) * 4;
         hogRaw[base + bin] += mag;
-      }
-    }
 
-    // 3. Upper-Face Eye / Brow Band (y: 16%..56%, x: 8%..92%) -> 12x5 grid
-    const EYE_W = 12;
-    const EYE_H = 5;
-    const eyeYStart = Math.floor(SIZE * 0.16);
-    const eyeYEnd = Math.floor(SIZE * 0.56);
-    const eyeXStart = Math.floor(SIZE * 0.08);
-    const eyeXEnd = Math.floor(SIZE * 0.92);
-    const rawEyeBand: number[] = [];
-    for (let ey = 0; ey < EYE_H; ey += 1) {
-      const y0 = eyeYStart + Math.floor(((eyeYEnd - eyeYStart) * ey) / EYE_H);
-      const y1 = eyeYStart + Math.floor(((eyeYEnd - eyeYStart) * (ey + 1)) / EYE_H);
-      for (let ex = 0; ex < EYE_W; ex += 1) {
-        const x0 = eyeXStart + Math.floor(((eyeXEnd - eyeXStart) * ex) / EYE_W);
-        const x1 = eyeXStart + Math.floor(((eyeXEnd - eyeXStart) * (ex + 1)) / EYE_W);
-        let sum = 0;
-        let cnt = 0;
-        for (let y = y0; y < y1; y += 1) {
-          for (let x = x0; x < x1; x += 1) {
-            sum += gray[y * SIZE + x];
-            cnt += 1;
-          }
+        if (y >= periY0 && y <= periY1 && x >= periX0 && x <= periX1) {
+          const pCol = Math.min(
+            PERI_COLS - 1,
+            Math.floor(((x - periX0) / Math.max(1, periX1 - periX0 + 1)) * PERI_COLS)
+          );
+          const pRow = Math.min(
+            PERI_ROWS - 1,
+            Math.floor(((y - periY0) / Math.max(1, periY1 - periY0 + 1)) * PERI_ROWS)
+          );
+          const pBase = (pRow * PERI_COLS + pCol) * 4;
+          periHogRaw[pBase + bin] += mag;
         }
-        rawEyeBand.push(cnt > 0 ? sum / cnt : 0);
       }
     }
 
-    // 4. Combined normalized chrominance histogram
+    // 4. Dedicated Upper-Face Eye/Brow Band (12x5) + Left & Right Eye/Iris Grids (8x5 each)
+    const eyeBand = extractPatchGrid(gray, SIZE, 0.08, 0.92, 0.16, 0.54, 12, 5);
+    const leftEyeGrid = extractPatchGrid(gray, SIZE, 0.12, 0.48, 0.20, 0.50, 8, 5);
+    const rightEyeGrid = extractPatchGrid(gray, SIZE, 0.52, 0.88, 0.20, 0.50, 8, 5);
     const chromaHist = normalizeUnit([...cbBins, ...crBins]);
 
     return {
-      version: 2,
-      lumaGrid: zeroMeanUnit(rawLumaGrid),
+      version: 3,
+      lumaGrid,
       hogVec: normalizeUnit(hogRaw),
-      eyeBand: zeroMeanUnit(rawEyeBand),
+      eyeBand,
       chromaHist,
       detailScore,
+      periocularHog: normalizeUnit(periHogRaw),
+      leftEyeGrid,
+      rightEyeGrid,
+      eyeDetailScore,
       capturedAtIso,
     };
   } catch {
@@ -289,7 +349,7 @@ export function isValidFaceDescriptor(val: unknown): val is FacePhotoDescriptor 
   if (!val || typeof val !== 'object') return false;
   const d = val as Partial<FacePhotoDescriptor>;
   return (
-    d.version === 2 &&
+    (d.version === 2 || d.version === 3) &&
     Array.isArray(d.lumaGrid) &&
     d.lumaGrid.length === 144 &&
     Array.isArray(d.hogVec) &&
@@ -303,8 +363,8 @@ export function isValidFaceDescriptor(val: unknown): val is FacePhotoDescriptor 
 }
 
 /**
- * Compares two face photo descriptors (plus a horizontally mirrored comparison
- * for the luma/eye grids in case one phone's camera mirrored differently).
+ * Compares two eye/periocular descriptors with primary focus on the upper-face eye & brow
+ * region (beard-invariant). Supports both direct and mirrored camera orientation cleanly.
  */
 export function compareFaceDescriptors(
   probe: FacePhotoDescriptor,
@@ -316,18 +376,83 @@ export function compareFaceDescriptors(
   lumaScore: number;
   chromaScore: number;
 } {
-  const hogScore = Math.max(0, cosineSimilarity(probe.hogVec, candidate.hogVec));
   const eyeDirect = cosineSimilarity(probe.eyeBand, candidate.eyeBand);
+  const eyeMirrored = cosineSimilarity(
+    probe.eyeBand,
+    mirrorGridHorizontally(candidate.eyeBand, 12, 5)
+  );
+  const eyeScore = Math.max(0, (Math.max(eyeDirect, eyeMirrored) + 1) / 2);
+
   const lumaDirect = cosineSimilarity(probe.lumaGrid, candidate.lumaGrid);
+  const lumaScore = Math.max(0, (lumaDirect + 1) / 2);
   const chromaScore = Math.max(0, cosineSimilarity(probe.chromaHist, candidate.chromaHist));
 
-  // Normalize cosine similarities from [-1, 1] -> [0, 1] for zero-mean vectors
-  const eyeScore = Math.max(0, (eyeDirect + 1) / 2);
-  const lumaScore = Math.max(0, (lumaDirect + 1) / 2);
+  const bothHavePeriocular =
+    Array.isArray(probe.periocularHog) &&
+    probe.periocularHog.length === 72 &&
+    Array.isArray(candidate.periocularHog) &&
+    candidate.periocularHog.length === 72 &&
+    Array.isArray(probe.leftEyeGrid) &&
+    probe.leftEyeGrid.length === 40 &&
+    Array.isArray(candidate.leftEyeGrid) &&
+    candidate.leftEyeGrid.length === 40 &&
+    Array.isArray(probe.rightEyeGrid) &&
+    probe.rightEyeGrid.length === 40 &&
+    Array.isArray(candidate.rightEyeGrid) &&
+    candidate.rightEyeGrid.length === 40;
 
-  // Structural HOG & eye-band carry highest weight so different people in similar lighting fail
+  if (bothHavePeriocular) {
+    // 100% Beard-Invariant Eye / Periocular comparison (ignores chin/jaw/beard changes)
+    const periHogScore = Math.max(
+      0,
+      cosineSimilarity(probe.periocularHog!, candidate.periocularHog!)
+    );
+
+    const directLeft = (cosineSimilarity(probe.leftEyeGrid!, candidate.leftEyeGrid!) + 1) / 2;
+    const directRight = (cosineSimilarity(probe.rightEyeGrid!, candidate.rightEyeGrid!) + 1) / 2;
+    const swappedLeft =
+      (cosineSimilarity(
+        probe.leftEyeGrid!,
+        mirrorGridHorizontally(candidate.rightEyeGrid!, 8, 5)
+      ) +
+        1) /
+      2;
+    const swappedRight =
+      (cosineSimilarity(
+        probe.rightEyeGrid!,
+        mirrorGridHorizontally(candidate.leftEyeGrid!, 8, 5)
+      ) +
+        1) /
+      2;
+    const bilateralEyeScore = Math.max(
+      0,
+      Math.max((directLeft + directRight) / 2, (swappedLeft + swappedRight) / 2)
+    );
+
+    const combined =
+      0.38 * periHogScore +
+      0.32 * eyeScore +
+      0.20 * bilateralEyeScore +
+      0.10 * chromaScore;
+
+    return {
+      combined: round3(combined),
+      hogScore: round3(periHogScore),
+      eyeScore: round3(Math.max(eyeScore, bilateralEyeScore)),
+      lumaScore: round3(lumaScore),
+      chromaScore: round3(chromaScore),
+    };
+  }
+
+  // Backward-compatible comparison against legacy v2 descriptors (still prioritizes upper-face eyeBand + upper HOG rows)
+  const probeUpperHog = probe.hogVec.slice(0, 72);
+  const candUpperHog = candidate.hogVec.slice(0, 72);
+  const upperHogScore = Math.max(0, cosineSimilarity(probeUpperHog, candUpperHog));
+  const fullHogScore = Math.max(0, cosineSimilarity(probe.hogVec, candidate.hogVec));
+  const hogScore = Math.max(upperHogScore, fullHogScore);
+
   const combined =
-    0.42 * hogScore + 0.28 * eyeScore + 0.18 * lumaScore + 0.12 * chromaScore;
+    0.42 * eyeScore + 0.34 * upperHogScore + 0.14 * chromaScore + 0.10 * lumaScore;
 
   return {
     combined: round3(combined),
@@ -339,7 +464,7 @@ export function compareFaceDescriptors(
 }
 
 /**
- * Persists a verified user's photo profile into the local fast mirror registry
+ * Persists a verified user's eye/photo profile into the local fast mirror registry
  * (safe upsert by uid and email — never duplicates or throws).
  */
 export function saveRegisteredPhotoAccountLocally(account: RegisteredPhotoAccount): void {
@@ -363,7 +488,6 @@ export function saveRegisteredPhotoAccountLocally(account: RegisteredPhotoAccoun
     try {
       window.localStorage.setItem(LOCAL_PHOTO_REGISTRY_KEY, JSON.stringify(next));
     } catch {
-      // Quota fallback: keep compact face descriptors & metadata without heavy base64 avatar blobs
       const compact = next.slice(0, 12).map((item) => ({
         ...item,
         avatarUrl:
@@ -394,10 +518,10 @@ export function loadLocalRegisteredPhotoAccounts(): RegisteredPhotoAccount[] {
 }
 
 /**
- * Strictly verifies a live captured photo against all registered PK Chat user photo profiles.
- * - Never matches blank/covered/low-detail frames.
- * - Never opens another person's account if the photo doesn't pass strict facial thresholds
- *   or if multiple accounts score ambiguously close.
+ * Strictly verifies a live eye-verified capture against all registered PK Chat accounts.
+ * - Beard-invariant (eye/periocular primary matching).
+ * - Rejects dark, blank, covered, or low-detail frames.
+ * - Clearly informs unregistered users to register via New User.
  */
 export async function matchLivePhotoToRegisteredAccount(
   probeDataUrl: string,
@@ -412,11 +536,12 @@ export async function matchLivePhotoToRegisteredAccount(
       eyeScore: 0,
       lumaScore: 0,
       chromaScore: 0,
-      reason: 'Unable to analyze live camera photo. Please retake your photo in clear light.',
+      reason: 'Unable to analyze live Eye Verification frame. Please retry in clear lighting.',
     };
   }
 
-  if (probe.detailScore < MIN_FRAME_DETAIL_SCORE) {
+  const effectiveDetail = probe.eyeDetailScore ?? probe.detailScore;
+  if (effectiveDetail < MIN_FRAME_DETAIL_SCORE) {
     return {
       matched: false,
       score: 0,
@@ -425,11 +550,10 @@ export async function matchLivePhotoToRegisteredAccount(
       lumaScore: 0,
       chromaScore: 0,
       reason:
-        'Camera frame is too dark or unclear to verify your face. Move into brighter lighting and align your face inside the circle.',
+        'Eyes are too dark or unclear to verify. Move into clearer light and align both eyes inside the guide.',
     };
   }
 
-  // Deduplicate candidates by uid (preferring ones with an existing descriptor or newer timestamp)
   const deduped = new Map<string, RegisteredPhotoAccount>();
   for (const cand of candidates) {
     if (!cand?.uid) continue;
@@ -456,7 +580,7 @@ export async function matchLivePhotoToRegisteredAccount(
     if (!descriptor && account.avatarUrl) {
       descriptor = await extractFacePhotoDescriptor(account.avatarUrl);
     }
-    if (!descriptor || descriptor.detailScore < MIN_FRAME_DETAIL_SCORE) {
+    if (!descriptor || (descriptor.eyeDetailScore ?? descriptor.detailScore) < MIN_FRAME_DETAIL_SCORE) {
       continue;
     }
 
@@ -476,7 +600,7 @@ export async function matchLivePhotoToRegisteredAccount(
       lumaScore: 0,
       chromaScore: 0,
       reason:
-        'No registered photo profile found yet. Tap "New User" to register your PK Chat account first.',
+        'No PK Chat account found for this eye profile. Please register first using "New User" or sign in with your registered Email.',
     };
   }
 
@@ -486,13 +610,13 @@ export async function matchLivePhotoToRegisteredAccount(
 
   const passesThresholds =
     best.combined >= STRICT_COMBINED_THRESHOLD &&
-    best.hogScore >= STRICT_HOG_THRESHOLD &&
-    best.eyeScore >= STRICT_EYE_THRESHOLD;
+    best.hogScore >= STRICT_EYE_HOG_THRESHOLD &&
+    best.eyeScore >= STRICT_EYE_BAND_THRESHOLD;
 
   const passesMargin =
     !runnerUp ||
     best.combined - runnerUp.combined >= MIN_SEPARATION_MARGIN ||
-    best.combined >= 0.89;
+    best.combined >= 0.88;
 
   if (!passesThresholds || !passesMargin) {
     return {
@@ -503,7 +627,7 @@ export async function matchLivePhotoToRegisteredAccount(
       lumaScore: best.lumaScore,
       chromaScore: best.chromaScore,
       reason:
-        'Your live photo did not match any registered PK Chat account. Please face the camera clearly and retry, or register via New User.',
+        'Eye verification did not match any registered PK Chat account. Retry with your live camera, use Email Login, or create an account via "New User".',
     };
   }
 

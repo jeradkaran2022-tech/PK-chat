@@ -7,7 +7,12 @@ import type {
   StatusUpdate,
   StatusViewerRecord,
 } from '../types/pkchat';
-import { CHAT_MEDIA_BUCKET, getSupabaseClient, VOICE_MESSAGES_BUCKET } from './supabaseClient';
+import {
+  CHAT_MEDIA_BUCKET,
+  getSupabaseClient,
+  PROFILE_PHOTOS_BUCKET,
+  VOICE_MESSAGES_BUCKET,
+} from './supabaseClient';
 import { sanitizeLocalPhoneNumber } from './pkLocalProfile';
 import { isVipFounderFreeNumber } from './subscriptionBilling';
 import {
@@ -323,6 +328,9 @@ export interface SupabaseProfileRecord {
   detectedCountry?: string;
   avatarUrl?: string;
   irisVerified?: boolean;
+  eyeVerified?: boolean;
+  eyePhotoUrl?: string;
+  eyeDescriptor?: unknown;
   photoVerifiedAtIso?: string;
   verificationMetadata?: Record<string, unknown>;
   about?: string;
@@ -334,6 +342,72 @@ export interface SupabaseProfileRecord {
   preferredLanguageName?: string;
   lastSeenIso?: string;
   updatedAtIso?: string;
+}
+
+const PROFILE_PHOTO_BUCKETS = [PROFILE_PHOTOS_BUCKET, CHAT_MEDIA_BUCKET] as const;
+const MAX_EYE_PHOTO_UPLOAD_BYTES = 2 * 1024 * 1024;
+const ALLOWED_EYE_PHOTO_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+/**
+ * Uploads a live-captured Eye Verification / Profile photo directly to Supabase Storage
+ * (`profile-photos` bucket with `chat-media` fallback) under `profiles/<uid>/...` so RLS
+ * policies allow authenticated owners to persist lightweight HTTPS references cleanly.
+ */
+export async function uploadVerifiedEyePhotoToSupabaseStorage(params: {
+  uid: string;
+  dataUrl: string;
+  kind?: 'eye' | 'avatar' | 'cover';
+}): Promise<{ publicUrl: string; storagePath: string } | null> {
+  const safeUid = sanitizeSupabaseChannelKey(params.uid);
+  const raw = (params.dataUrl || '').trim();
+  if (!safeUid || !raw) return null;
+
+  if (isValidHttpsMediaUrl(raw)) {
+    return { publicUrl: raw, storagePath: '' };
+  }
+
+  const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
+  if (!match) return null;
+
+  const normalizedMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+  if (!ALLOWED_EYE_PHOTO_MIMES.has(normalizedMime)) return null;
+
+  try {
+    const binary = atob(match[2]);
+    if (!binary.length || binary.length > MAX_EYE_PHOTO_UPLOAD_BYTES) return null;
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: normalizedMime });
+    const ext = normalizedMime === 'image/png' ? 'png' : normalizedMime === 'image/webp' ? 'webp' : 'jpg';
+    const prefix = params.kind === 'cover' ? 'cover' : params.kind === 'avatar' ? 'avatar' : 'eye';
+    const objectKey = `profiles/${safeUid}/${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const client = getSupabaseClient();
+
+    for (const bucket of PROFILE_PHOTO_BUCKETS) {
+      try {
+        const { error } = await client.storage.from(bucket).upload(objectKey, blob, {
+          contentType: normalizedMime,
+          cacheControl: '31536000',
+          upsert: true,
+        });
+        if (error) continue;
+        const { data } = client.storage.from(bucket).getPublicUrl(objectKey);
+        if (data?.publicUrl && isValidHttpsMediaUrl(data.publicUrl)) {
+          return {
+            publicUrl: data.publicUrl,
+            storagePath: `${bucket}/${objectKey}`,
+          };
+        }
+      } catch {
+        // Try next bucket
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return null;
 }
 
 function sanitizeSafeAvatarForDb(raw?: string): string | undefined {
@@ -385,6 +459,17 @@ export async function saveProfileToSupabase(
       ...(cleanDetectedCountry ? { detected_country: cleanDetectedCountry } : {}),
       ...(safeAvatar !== undefined ? { avatar_url: safeAvatar } : {}),
       ...(typeof profile.irisVerified === 'boolean' ? { iris_verified: profile.irisVerified } : {}),
+      ...(typeof profile.eyeVerified === 'boolean'
+        ? { eye_verified: profile.eyeVerified }
+        : typeof profile.irisVerified === 'boolean'
+          ? { eye_verified: profile.irisVerified }
+          : {}),
+      ...(profile.eyePhotoUrl && sanitizeSafeAvatarForDb(profile.eyePhotoUrl)
+        ? { eye_photo_url: sanitizeSafeAvatarForDb(profile.eyePhotoUrl) }
+        : safeAvatar !== undefined && (profile.eyeVerified || profile.irisVerified)
+          ? { eye_photo_url: safeAvatar }
+          : {}),
+      ...(profile.eyeDescriptor ? { eye_descriptor: profile.eyeDescriptor } : {}),
       ...(profile.photoVerifiedAtIso ? { photo_verified_at: profile.photoVerifiedAtIso } : {}),
       ...(profile.verificationMetadata
         ? { verification_metadata: profile.verificationMetadata }
@@ -669,12 +754,18 @@ export async function fetchRegisteredPhotoProfilesFromSupabase(): Promise<Regist
         row.verification_metadata && typeof row.verification_metadata === 'object'
           ? (row.verification_metadata as Record<string, unknown>)
           : null;
-      const descriptor =
-        meta && isValidFaceDescriptor(meta.faceDescriptor) ? meta.faceDescriptor : null;
+      const descriptor = isValidFaceDescriptor(row.eye_descriptor)
+        ? row.eye_descriptor
+        : meta && isValidFaceDescriptor(meta.eyeDescriptor)
+          ? meta.eyeDescriptor
+          : meta && isValidFaceDescriptor(meta.faceDescriptor)
+            ? meta.faceDescriptor
+            : null;
       const avatarUrl =
-        typeof row.avatar_url === 'string' ? sanitizeSafeAvatarForDb(row.avatar_url) : undefined;
+        (typeof row.eye_photo_url === 'string' && sanitizeSafeAvatarForDb(row.eye_photo_url)) ||
+        (typeof row.avatar_url === 'string' ? sanitizeSafeAvatarForDb(row.avatar_url) : undefined);
 
-      // Only include accounts that actually have a registered photo or face descriptor
+      // Only include accounts that actually have a registered eye descriptor or photo
       if (!descriptor && !avatarUrl) continue;
 
       const rawPhone =

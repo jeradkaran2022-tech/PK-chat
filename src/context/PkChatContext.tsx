@@ -66,6 +66,7 @@ import {
   updateSosAlertInSupabase,
   updateStatusInSupabase,
   updateUserLastSeenInSupabase,
+  uploadVerifiedEyePhotoToSupabaseStorage,
   verifyEmailOtpWithSupabase,
   type ChatActivityEvent,
   type ChatActivityKind,
@@ -87,6 +88,7 @@ import {
 import { PK_BACKUP_RESTORED_EVENT } from '../lib/backupRestore';
 import {
   isValidFaceDescriptor,
+  loadLocalRegisteredPhotoAccounts,
   saveRegisteredPhotoAccountLocally,
   type RegisteredPhotoAccount,
 } from '../lib/photoFaceMatcher';
@@ -207,6 +209,7 @@ import {
   verifyGmailApprovalReply,
 } from '../lib/api';
 import { getSecurityCopyForLanguage } from '../lib/securityTranslations';
+import { isAuthenticOfficialBulletin } from '../lib/securityShield';
 import { announceSecurityStatusVoice } from '../lib/securityTts';
 import { playNotificationTone, startUrgentSosSiren, stopUrgentSosSiren } from '../lib/audioTones';
 import {
@@ -456,6 +459,9 @@ interface PkChatContextValue {
     phoneCountryCode?: string;
     detectedCountry?: string;
     irisVerified?: boolean;
+    eyeVerified?: boolean;
+    eyePhotoUrl?: string;
+    eyeDescriptor?: Record<string, unknown> | null;
     photoVerifiedAtIso?: string;
     verificationMetadata?: Record<string, unknown>;
     allowPhoneDiscovery?: boolean;
@@ -614,7 +620,7 @@ interface PkChatContextValue {
   sosAlerts: SosAlert[];
   disasterAlerts: DisasterAlert[];
   disasterFeedErrors: string[];
-  refreshDisasterAlerts: () => Promise<void>;
+  refreshDisasterAlerts: (forceRefresh?: boolean) => Promise<void>;
   addEmergencyContact: (contact: Omit<EmergencyContact, 'id' | 'userId' | 'createdAt'>) => Promise<void>;
   removeEmergencyContact: (id: string) => Promise<void>;
   clearAllEmergencyContacts: () => Promise<number>;
@@ -3676,22 +3682,46 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
     persistLocationConsentDoc,
   ]);
 
-  const refreshDisasterAlerts = useCallback(async () => {
+  const refreshDisasterAlerts = useCallback(async (forceRefresh = false) => {
     try {
       const data = await fetchOfficialDisasters({
         lat: consentedLocation?.latitude,
         lng: consentedLocation?.longitude,
         country: consentedLocation?.country || userProfile?.country || selectedCountryRef.current.name,
+        countryCode: consentedLocation?.countryCode || userProfile?.countryCode || selectedCountryRef.current.code,
+        district: consentedLocation?.district || consentedLocation?.city || consentedLocation?.province || '',
+        refresh: forceRefresh,
       });
-      setOfficialFeedDisasters(data.alerts || []);
+      const verifiedOnly = (data.alerts || []).filter(
+        (a) =>
+          a.verifiedOfficial === true &&
+          a.status !== 'resolved' &&
+          isAuthenticOfficialBulletin({
+            title: a.title,
+            description: a.evacuationInstructions || a.shelterAdvice || '',
+            officialSource: a.officialSource,
+            sourceUrl: a.sourceUrl,
+          }).authentic
+      );
+      setOfficialFeedDisasters(verifiedOnly);
       setDisasterFeedErrors(data.feedErrors || []);
     } catch (err) {
       setDisasterFeedErrors([err instanceof Error ? err.message : 'Unable to reach official feeds']);
     }
-  }, [consentedLocation?.country, consentedLocation?.latitude, consentedLocation?.longitude, userProfile?.country]);
+  }, [
+    consentedLocation?.city,
+    consentedLocation?.country,
+    consentedLocation?.countryCode,
+    consentedLocation?.district,
+    consentedLocation?.latitude,
+    consentedLocation?.longitude,
+    consentedLocation?.province,
+    userProfile?.country,
+    userProfile?.countryCode,
+  ]);
 
   useEffect(() => {
-    refreshDisasterAlerts();
+    void refreshDisasterAlerts(false);
   }, [refreshDisasterAlerts]);
 
   const logSecurityEvent = useCallback(
@@ -4355,7 +4385,39 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
         // Non-fatal storage restriction
       }
 
-      const isReturningUser = Boolean(seqAlreadyDone || existingRemote?.phoneNumber);
+      const localPhotoMatch = loadLocalRegisteredPhotoAccounts().some(
+        (acc) =>
+          acc.uid === verifiedUser.id ||
+          (cleanEmail && acc.email && acc.email.trim().toLowerCase() === cleanEmail)
+      );
+      const createdAtRaw = (verifiedUser as { created_at?: unknown }).created_at;
+      const createdAtMs = typeof createdAtRaw === 'string' ? Date.parse(createdAtRaw) : Number.NaN;
+      const isEstablishedAuthAccount =
+        Number.isFinite(createdAtMs) && Date.now() - createdAtMs > 90_000;
+      const isReturningUser = Boolean(
+        seqAlreadyDone ||
+          existingRemote?.phoneNumber ||
+          existingRemote?.eyeVerified ||
+          existingRemote?.irisVerified ||
+          existingRemote?.displayName ||
+          localPhotoMatch ||
+          isEstablishedAuthAccount
+      );
+
+      if (params.mode === 'old_user' && !isReturningUser) {
+        try {
+          await getSupabaseClient().auth.signOut();
+        } catch {
+          // Non-fatal
+        }
+        const msg =
+          'No registered PK Chat account found for this email. Please register via New User first.';
+        setOtpStatusMessage(null);
+        setOtpErrorCode('old_user_account_not_found');
+        setOtpError(msg);
+        return { ok: false, error: msg, isReturningUser: false };
+      }
+
       const shouldEnterChatsNow = Boolean(
         params.enterChatsImmediately === true ||
           params.mode === 'old_user' ||
@@ -4731,6 +4793,9 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
       phoneCountryCode?: string;
       detectedCountry?: string;
       irisVerified?: boolean;
+      eyeVerified?: boolean;
+      eyePhotoUrl?: string;
+      eyeDescriptor?: Record<string, unknown> | null;
       photoVerifiedAtIso?: string;
       verificationMetadata?: Record<string, unknown>;
       allowPhoneDiscovery?: boolean;
@@ -4806,12 +4871,36 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           preferredLanguage: params.preferredLanguageCode,
           preferredLanguageName: params.preferredLanguageName,
         });
+        let resolvedEyePhotoUrl =
+          params.eyePhotoUrl && /^https?:\/\//i.test(params.eyePhotoUrl)
+            ? params.eyePhotoUrl
+            : /^https?:\/\//i.test(cleanAvatar)
+              ? cleanAvatar
+              : '';
+        if (!resolvedEyePhotoUrl && cleanAvatar && cleanAvatar.startsWith('data:image/')) {
+          const uploaded = await uploadVerifiedEyePhotoToSupabaseStorage({
+            uid: sbUid,
+            dataUrl: cleanAvatar,
+            kind: 'eye',
+          }).catch(() => null);
+          if (uploaded?.publicUrl) {
+            resolvedEyePhotoUrl = uploaded.publicUrl;
+          }
+        }
+        const effectiveAvatarUrl = resolvedEyePhotoUrl || cleanAvatar || undefined;
         const descriptorFromMeta =
-          params.verificationMetadata &&
+          (params.eyeDescriptor && isValidFaceDescriptor(params.eyeDescriptor)
+            ? params.eyeDescriptor
+            : null) ||
+          (params.verificationMetadata &&
+          isValidFaceDescriptor(params.verificationMetadata.eyeDescriptor)
+            ? params.verificationMetadata.eyeDescriptor
+            : null) ||
+          (params.verificationMetadata &&
           isValidFaceDescriptor(params.verificationMetadata.faceDescriptor)
             ? params.verificationMetadata.faceDescriptor
-            : null;
-        if (cleanAvatar || descriptorFromMeta) {
+            : null);
+        if (effectiveAvatarUrl || descriptorFromMeta) {
           saveRegisteredPhotoAccountLocally({
             uid: sbUid,
             displayName: cleanName,
@@ -4822,7 +4911,7 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
             dialCode: params.country.dialCode,
             preferredLanguage: params.preferredLanguageCode,
             preferredLanguageName: params.preferredLanguageName,
-            avatarUrl: cleanAvatar || undefined,
+            avatarUrl: effectiveAvatarUrl,
             faceDescriptor: descriptorFromMeta,
             updatedAtIso: nowIso,
           });
@@ -4834,10 +4923,17 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
           phoneNumber: validPhone || undefined,
           phoneCountryCode: params.phoneCountryCode || params.country.dialCode,
           detectedCountry: params.detectedCountry || params.country.name,
-          avatarUrl: cleanAvatar || undefined,
-          irisVerified: params.irisVerified ?? Boolean(cleanAvatar),
-          photoVerifiedAtIso: params.photoVerifiedAtIso || (cleanAvatar ? nowIso : undefined),
-          verificationMetadata: params.verificationMetadata,
+          avatarUrl: effectiveAvatarUrl,
+          irisVerified: params.eyeVerified ?? params.irisVerified ?? Boolean(effectiveAvatarUrl),
+          eyeVerified: params.eyeVerified ?? params.irisVerified ?? Boolean(effectiveAvatarUrl),
+          eyePhotoUrl: resolvedEyePhotoUrl || effectiveAvatarUrl,
+          eyeDescriptor: descriptorFromMeta ? (descriptorFromMeta as unknown as Record<string, unknown>) : undefined,
+          photoVerifiedAtIso: params.photoVerifiedAtIso || (effectiveAvatarUrl ? nowIso : undefined),
+          verificationMetadata: {
+            ...(params.verificationMetadata || {}),
+            ...(resolvedEyePhotoUrl ? { eyePhotoUrl: resolvedEyePhotoUrl } : {}),
+            ...(descriptorFromMeta ? { eyeDescriptor: descriptorFromMeta, faceDescriptor: descriptorFromMeta } : {}),
+          },
           country: params.country.name,
           dialCode: params.country.dialCode,
           preferredLanguage: params.preferredLanguageCode,
@@ -8583,10 +8679,22 @@ export function PkChatProvider({ children }: { children: React.ReactNode }) {
   );
 
   const disasterAlerts = useMemo(() => {
+    const nowMs = Date.now();
     const combined = [...firestoreDisasters, ...officialFeedDisasters];
     const seen = new Set<string>();
     return combined.filter((a) => {
-      if (seen.has(a.alertId)) return false;
+      if (!a || !a.alertId || seen.has(a.alertId)) return false;
+      if (a.verifiedOfficial !== true || a.status === 'resolved') return false;
+      if (a.expiresAt && Number.isFinite(Date.parse(a.expiresAt)) && Date.parse(a.expiresAt) <= nowMs) {
+        return false;
+      }
+      const authentic = isAuthenticOfficialBulletin({
+        title: a.title,
+        description: a.evacuationInstructions || a.shelterAdvice || '',
+        officialSource: a.officialSource,
+        sourceUrl: a.sourceUrl,
+      }).authentic;
+      if (!authentic) return false;
       seen.add(a.alertId);
       return true;
     });

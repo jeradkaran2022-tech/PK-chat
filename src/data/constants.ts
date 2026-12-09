@@ -184,22 +184,22 @@ export interface IntegrationChecklistItem {
 
 export const INTEGRATION_CHECKLIST: IntegrationChecklistItem[] = [
   {
-    area: 'Cloud Database & Rules',
-    component: 'Cloud Firestore (pkchat-41ef3 · zero-delete lockdown rules)',
+    area: 'Cloud Database & Storage (100% Supabase)',
+    component: 'Supabase PostgreSQL + Storage (profile-photos & chat-media) + RLS Policies',
     status: 'configured',
-    notes: 'Provisioned on project pkchat-41ef3 and deployed with server-controlled lockdown blocking and zero-delete data preservation.',
+    notes: '100% Supabase architecture with row-level security, beard-invariant eye verification storage, and Realtime sync across chats, statuses, calls, and SOS.',
+  },
+  {
+    area: 'Identity & Eye Verification',
+    component: 'Supabase Email OTP + Live Camera Eye Liveness & Beard-Invariant Matching',
+    status: 'configured',
+    notes: '3-step New User flow (Email OTP -> Live Eye Verification -> Phone) and instant Old User eye/email sign-in with zero gallery uploads.',
   },
   {
     area: 'Security Shield & Lockdown',
     component: 'Lockdown / Recovering State Machine + 10s Auto-Recheck + Multi-Language Banner/Voice',
     status: 'configured',
-    notes: 'Live Express backend detection, 10-second verification loop, static/automated tests, and Tamil/Sinhala/English/Hindi/Arabic voice & text banner.',
-  },
-  {
-    area: 'Gmail Owner Approval Flow',
-    component: 'Gmail REST API OAuth (gmail.send + gmail.readonly, memory-only token)',
-    status: 'configured',
-    notes: 'Sends structured approval requests to Jeradprasanth27@gmail.com and verifies single-use APPROVE/REJECT codes on the same thread.',
+    notes: 'Live Express backend detection, 10-second verification loop, and multi-language voice & text banner.',
   },
   {
     area: 'Installable Mobile/Desktop App (PWA)',
@@ -208,27 +208,15 @@ export const INTEGRATION_CHECKLIST: IntegrationChecklistItem[] = [
     notes: 'Ready for direct home-screen install via in-app Install App button on Android Chrome, desktop browsers, and iPhone Safari.',
   },
   {
-    area: 'Translation, Voice & Disasters',
-    component: 'PKC Cloud Translation/TTS + USGS & NOAA Feeds',
+    area: '130+ Languages, Tanglish & Live Calls',
+    component: 'STT -> Translate -> Reply / TTS Pipeline + Noise Suppression & Echo Cancellation',
     status: 'configured',
-    notes: 'Active on Express backend for live multi-language chat translation, speech synthesis, and official disaster feeds.',
+    notes: 'Supports Tamil, Tanglish, English, Sinhala, and 170+ languages across messages and quiet bottom-edge video call subtitles.',
   },
   {
-    area: 'Firebase Cloud Functions (/functions)',
-    component: 'Serverless triggers (evaluateSecurityEvent, recheckSecurityStatus, heartbeat)',
-    status: 'external_setup_required',
-    notes: 'Complete TypeScript source written in /functions/src/index.ts. Deploy to Firebase Blaze plan with: cd functions && npm install && npm run build && firebase deploy --only functions.',
-  },
-  {
-    area: 'Android Jetpack Compose Module (/android)',
-    component: 'PkChatSecurityManager + SecurityNotificationBanner + TTS',
-    status: 'external_setup_required',
-    notes: 'Complete Kotlin/Compose security source in /android/pkchat_security/. Requires Android Studio build with your google-services.json.',
-  },
-  {
-    area: 'Google Play Store Packaging & Billing',
-    component: 'Google Play TWA / APK (.aab) & Google Play Billing 8.0.0+ Payouts',
+    area: 'Android Packaging & Billing',
+    component: 'Google Play TWA / APK (.aab) & Google Play Billing 8.0.0+',
     status: 'test_mode',
-    notes: 'All payments (90-day free trial -> $10/yr subscription, $5/$10 ads, and $100/yr Unlimited Ads & Videos) run strictly via Google Play Store Billing and link to Google Play Console merchant bank payouts.',
+    notes: 'Packaged for com.pkset.app with 90-day free trial and Google Play Store Billing support.',
   },
 ];
